@@ -235,7 +235,12 @@ class NativeArmyElixir:
                         for d in datas
                         for m in ('deathSpawnCharacter', 'deathSpawnCharacter2', 'spawnPathfindMorph')
                     )
-                    category = 'split_troop' if (is_split and 'split_troop' in factors) else 'troop'
+                    if len(units) >= 4 and 'swarm' in factors:
+                        category = 'swarm'
+                    elif is_split and 'split_troop' in factors:
+                        category = 'split_troop'
+                    else:
+                        category = 'troop'
             except Exception:
                 category = 'troop'
         self._conserved_card_cache[key] = category

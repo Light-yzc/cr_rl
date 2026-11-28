@@ -9,7 +9,7 @@ param(
     [string]$Serial = '127.0.0.1:16416',
     [string]$Checkpoint = '',
     [ValidateSet('auto','persistent','shell')]
-    [string]$TouchTransport = 'shell',
+    [string]$TouchTransport = 'auto',
     [ValidateSet('hazard','policy_sample','confidence','argmax')]
     [string]$SelectionMode = 'hazard',
     [double]$PlayThreshold = 0.45,

@@ -1731,6 +1731,10 @@ def main() -> None:
     parser.add_argument('--replay-start-late-prob', type=float, default=0.55)
     parser.add_argument('--replay-start-late-min-steps', type=int, default=260)
     parser.add_argument('--replay-start-live-prob', type=float, default=0.35)
+    parser.add_argument('--action-delay-min', type=int, default=0,
+                        help='Minimum simulated server actuation delay in 8-tick steps (e.g. 2 = 0.8s)')
+    parser.add_argument('--action-delay-max', type=int, default=0,
+                        help='Maximum simulated server actuation delay in 8-tick steps (e.g. 4 = 1.6s)')
     args = parser.parse_args()
     if (args.critic_fp16_resume_scale_cap is not None and
             not (np.isfinite(args.critic_fp16_resume_scale_cap) and args.critic_fp16_resume_scale_cap>=1)):

@@ -138,6 +138,9 @@ def ppo_command(root, config, *, out=None, resume=None):
         ):
             if config.get(key) is not None:
                 command += ['--' + key.replace('_', '-'), str(config[key])]
+    for key in ('action_delay_min', 'action_delay_max'):
+        if config.get(key) is not None:
+            command += ['--' + key.replace('_', '-'), str(config[key])]
     if config.get('validation_decks') and '--validation-decks' not in command:
         command += ['--validation-decks', str(config['validation_decks'])]
     if config.get('validation_history') and '--validation-history' not in command:

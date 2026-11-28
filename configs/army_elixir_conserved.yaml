@@ -9,14 +9,29 @@ universal_direct_units: true
 # selling a 5-elixir unit costs -0.090 (2.4x harsher than original beta=0.010), while
 # 6-elixir cores (Sparky/Collector) avoid excessive immediate deployment tax under GAE.
 category_factors:
+  tank: 0.85
   troop: 0.78
   split_troop: 0.68
+  swarm: 0.42
   collector: 0.88
   building: 0.72
   spawner: 0.60
   spell_summon: 0.74
 cards:
   Elixir Collector: collector
+  Giant: tank
+  Golem: tank
+  ElectroGiant: tank
+  GoblinGiant: tank
+  LavaHound: tank
+  RoyalGiant: tank
+  MinionHorde: swarm
+  SkeletonArmy: swarm
+  Bats: swarm
+  Minions: swarm
+  GoblinGang: swarm
+  SpearGoblins: swarm
+  Skeletons: swarm
 fallback:
   reference_level: 11
   hp_threshold: 350

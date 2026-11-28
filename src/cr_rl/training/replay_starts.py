@@ -18,6 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import time
 from typing import Sequence
 
 import numpy as np
@@ -162,6 +163,41 @@ class ReplayStartPool:
         self.late_min_steps = max(self.min_steps, int(late_min_steps))
         self.live_prob = float(np.clip(live_prob, 0.0, 1.0))
 
+        self._schema_ref = schema
+        self._train_only = bool(train_only)
+        self._last_reload_check = time.monotonic()
+        self._manifest_mtimes: dict[Path, int] = {}
+        self._load_all_roots()
+
+    def _current_manifest_mtimes(self) -> dict[Path, int]:
+        out: dict[Path, int] = {}
+        for root_dir in self.roots:
+            mp = root_dir / "dataset.manifest.json"
+            if mp.is_file():
+                try:
+                    out[root_dir] = int(mp.stat().st_mtime_ns)
+                except OSError:
+                    pass
+        return out
+
+    def maybe_reload(self, *, check_interval_sec: float = 45.0) -> bool:
+        """Hot-reload datasets atomically without restarting training when manifest mtime updates."""
+        now = time.monotonic()
+        if (now - self._last_reload_check) < check_interval_sec:
+            return False
+        self._last_reload_check = now
+        cur = self._current_manifest_mtimes()
+        if cur and cur != self._manifest_mtimes:
+            try:
+                self._load_all_roots()
+                return True
+            except Exception:
+                return False
+        return False
+
+    def _load_all_roots(self) -> None:
+        schema = self._schema_ref
+        train_only = self._train_only
         self.snapshot_ids: list[str] = []
         self.episodes: list[ReplayEpisode] = []
         self.by_cohort: dict[str, list[ReplayEpisode]] = {}
@@ -171,6 +207,7 @@ class ReplayStartPool:
         self.late_live_episodes: list[ReplayEpisode] = []
         skipped = 0
         global_shard_idx = 0
+        self._manifest_mtimes = self._current_manifest_mtimes()
 
         for root_dir in self.roots:
             manifest = json.loads((root_dir / "dataset.manifest.json").read_text(encoding="utf-8"))
@@ -333,6 +370,7 @@ class ReplayStartPool:
 
     def sample(self, rng: np.random.Generator) -> ReplayStartPlan:
         """Sample a human/live replay episode, seat, and mid/late-game takeover cutpoint."""
+        self.maybe_reload()
         want_late = bool(self.late_episodes and float(rng.random()) < self.late_game_prob)
         want_live = bool(self.live_episodes and float(rng.random()) < self.live_prob)
         cohort_map = self.late_by_cohort if want_late else self.by_cohort

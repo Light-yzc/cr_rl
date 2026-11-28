@@ -1087,6 +1087,30 @@ class PersistentStateSelfplay:
             base_league = _merge_expansion_decks(base_league, Path(expand_path), self.env.paths.tables)
         self.league, self.deck_names, self.decks, self.forms = _league_to_tuples(base_league, deck_path)
         self.deck_probabilities = deck_probabilities(self.league, self.deck_names)
+        # Boost anti-swarm spell/splash opponent decks when learner plays focal decks so
+        # fragile swarms (e.g. MinionHorde) cannot exploit spell-less mirror self-play.
+        swarm_counters = {
+            "Arrows", "Zap", "Fireball", "GiantSnowball", "Snowball", "Poison",
+            "Witch", "Executioner", "AxeMan", "ElectroDragon", "Wizard",
+            "Valkyrie", "Firecracker", "Bowler", "BabyDragon",
+        }
+        base_p = (
+            np.asarray(self.deck_probabilities, dtype=np.float64).copy()
+            if self.deck_probabilities is not None
+            else np.ones(len(self.decks), dtype=np.float64) / max(1, len(self.decks))
+        )
+        opp_w = base_p.copy()
+        for d_i, d_cards in enumerate(self.decks):
+            n_cnt = sum(1 for c in d_cards if str(c) in swarm_counters)
+            if n_cnt >= 2:
+                opp_w[d_i] *= 3.0
+            elif n_cnt == 1:
+                opp_w[d_i] *= 1.8
+        self.opp_deck_probabilities = opp_w / max(float(opp_w.sum()), 1e-12)
+        self.action_delay_min = max(0, int(getattr(args, "action_delay_min", 0) or 0))
+        self.action_delay_max = max(self.action_delay_min, int(getattr(args, "action_delay_max", 0) or 0))
+        self._inflight_action = np.zeros((args.envs, 2), dtype=np.int32)
+        self._inflight_rem = np.zeros((args.envs, 2), dtype=np.int32)
         self.tower_troop_mixture = _parse_tower_troop_mixture(
             getattr(args, "tower_troop_mixture", None)
         )
@@ -1519,10 +1543,16 @@ class PersistentStateSelfplay:
             learner_seat = int(self.rng.integers(0, 2))
             if getattr(self, "focal_deck_indices", None) and self.rng.random() < self.args.focal_deck_prob:
                 focal_idx = int(self.rng.choice(self.focal_deck_indices))
+                opp_probs = getattr(self, "opp_deck_probabilities", self.deck_probabilities)
+                opp_idx = (
+                    int(self.rng.choice(len(self.decks), p=opp_probs))
+                    if opp_probs is not None
+                    else int(self.rng.integers(len(self.decks)))
+                )
                 if learner_seat == 0:
-                    d0 = focal_idx
+                    d0, d1 = focal_idx, opp_idx
                 else:
-                    d1 = focal_idx
+                    d0, d1 = opp_idx, focal_idx
             towers_arg = None
             if getattr(self, "tower_troop_mixture", None) is not None:
                 t_names, t_probs = self.tower_troop_mixture
@@ -1552,6 +1582,9 @@ class PersistentStateSelfplay:
         self.role_draws[actual_role] = int(self.role_draws.get(actual_role, 0)) + 1
 
         self.episode_ids[env_idx] = self.next_episode
+        if hasattr(self, "_inflight_action"):
+            self._inflight_action[env_idx] = 0
+            self._inflight_rem[env_idx] = 0
         if getattr(self,'army_elixir',None) is not None:
             self.army_elixir.reset_lane(env_idx)
             self.army_phi[env_idx]=0
@@ -2196,7 +2229,21 @@ class PersistentStateSelfplay:
                     self._publisher.check()
 
             raw = self.env.observations.copy()
-            masks = self.env.masks.copy()
+            native_env_masks = self.env.masks
+            masks = native_env_masks.copy()
+            use_delay = int(getattr(self, "action_delay_max", 0)) > 0
+            if use_delay:
+                # Mirror real Null's Royale `pending_confirmation`: while an action is in flight
+                # to the server (16..32 ticks), the seat sees forced-WAIT mask [True, False, ...].
+                for e in np.flatnonzero(active):
+                    ei = int(e)
+                    plan = self._lane_replay_plan[ei]
+                    if plan is not None and int(self._lane_replay_step[ei]) < plan.cut_step:
+                        continue
+                    for s_i in (0, 1):
+                        if self._inflight_rem[ei, s_i] > 0:
+                            masks[ei, s_i, 1:] = False
+                            masks[ei, s_i, 0] = True
             collect_step_stats = (step % 64 == 0) or (step == args.steps - 1)
             model_step_began = time.perf_counter()
             if curriculum is not None:
@@ -2249,12 +2296,44 @@ class PersistentStateSelfplay:
                 for k, v in step_stats.items():
                     rollout_stat_accum[k] += v
 
+            env_actions = actions.copy()
+            if use_delay:
+                from cr_rl.data.replay_repair import nearest_legal_action
+                d_lo = int(self.action_delay_min)
+                d_hi = int(self.action_delay_max)
+                for e in np.flatnonzero(active):
+                    ei = int(e)
+                    if (ei, 0) in prefix_excluded:
+                        continue
+                    for s_i in (0, 1):
+                        if self._inflight_rem[ei, s_i] > 0:
+                            self._inflight_rem[ei, s_i] -= 1
+                            if self._inflight_rem[ei, s_i] == 0:
+                                pend_a = int(self._inflight_action[ei, s_i])
+                                self._inflight_action[ei, s_i] = 0
+                                rmask = native_env_masks[ei, s_i]
+                                if 0 <= pend_a < len(rmask) and rmask[pend_a]:
+                                    env_actions[ei, s_i] = pend_a
+                                elif 1 <= pend_a < 2305:
+                                    snapped = nearest_legal_action(pend_a, rmask, 3)
+                                    env_actions[ei, s_i] = int(snapped[0]) if snapped is not None else 0
+                                else:
+                                    env_actions[ei, s_i] = 0
+                            else:
+                                env_actions[ei, s_i] = 0
+                        elif actions[ei, s_i] > 0:
+                            d_steps = int(self.rng.integers(d_lo, d_hi + 1))
+                            if d_steps > 0:
+                                self._inflight_action[ei, s_i] = int(actions[ei, s_i])
+                                self._inflight_rem[ei, s_i] = d_steps
+                                env_actions[ei, s_i] = 0
+
             env_step_began = time.perf_counter()
             if full_episode and hasattr(self.env.vector, "step_lanes"):
-                self.env.actions[:] = actions
+                self.env.actions[:] = env_actions
                 self.env.vector.step_lanes(np.flatnonzero(active))
             else:
-                self.env.step(actions)
+                self.env.step(env_actions)
             env_step_seconds += time.perf_counter() - env_step_began
             following = self.env.observations.copy()
             next_masks = self.env.masks.copy() if save_rollout_buffer else None

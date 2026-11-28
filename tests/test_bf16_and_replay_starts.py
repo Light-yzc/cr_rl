@@ -202,6 +202,10 @@ def test_bf16_amp_helpers_and_colab_pipeline_forwarding(tmp_path):
         "replay_start_counter_prob": 0.60,
         "replay_start_late_prob": 0.55,
         "replay_start_late_min_steps": 260,
+        "princess_reward": 0.12,
+        "crown_reward": 0.04,
+        "action_delay_min": 2,
+        "action_delay_max": 4,
         "validation_history": "/content/crrl_training/prepared/validation_history.pt",
     }
     cmd = ppo_command(tmp_path, cfg)
@@ -212,7 +216,17 @@ def test_bf16_amp_helpers_and_colab_pipeline_forwarding(tmp_path):
     assert cmd[cmd.index("--replay-start-counter-prob") + 1] == "0.6"
     assert cmd[cmd.index("--replay-start-late-prob") + 1] == "0.55"
     assert cmd[cmd.index("--replay-start-late-min-steps") + 1] == "260"
+    assert cmd[cmd.index("--princess-reward") + 1] == "0.12"
+    assert cmd[cmd.index("--crown-reward") + 1] == "0.04"
+    assert cmd[cmd.index("--action-delay-min") + 1] == "2"
+    assert cmd[cmd.index("--action-delay-max") + 1] == "4"
     assert cmd[cmd.index("--validation-history") + 1] == "/content/crrl_training/prepared/validation_history.pt"
+
+    from cr_rl.training.army_elixir import load_values
+    vals = load_values(Path(__file__).resolve().parents[1] / "configs/army_elixir_conserved.yaml")
+    assert vals["cards"]["MinionHorde"] == "swarm"
+    assert vals["cards"]["Giant"] == "tank"
+    assert vals["category_factors"]["swarm"] < 0.50 < vals["category_factors"]["tank"]
 
 
 def test_replay_start_pool_late_game_weighted_sampling(tmp_path):
