@@ -73,8 +73,8 @@ def ppo_command(root, config, *, out=None, resume=None):
                     '--army-elixir-config', str(elixir_cfg)]
         if config.get('army_elixir_bar_factor') is not None:
             command += ['--army-elixir-bar-factor', str(config['army_elixir_bar_factor'])]
-        if config.get('allow_reward_migration'):
-            command.append('--allow-reward-migration')
+    if config.get('allow_reward_migration'):
+        command.append('--allow-reward-migration')
     ppo_only = config.get('ppo_only', False)
     if ppo_only:
         command.append('--ppo-only')
