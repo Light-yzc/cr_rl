@@ -310,6 +310,78 @@ def test_replay_start_pool_multi_dataset_and_live_loss_priority(tmp_path):
     assert sum(1 for p in loss_plans if p.learner_seat == 1) / max(1, len(loss_plans)) >= 0.82
 
 
+def test_afk_and_second_half_giveup_truncation(tmp_path):
+    """Verify full-AFK opponents are rejected and second-half give-ups truncate cleanly before AFK elixir leak."""
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    from build_live_replay_starts import detect_active_cutoff_ticks, truncate_crforge_afk_steps
+
+    # 1. Full AFK (<4 opp plays) -> rejected
+    afk_plays = {
+        0: [{"submit_tick": t} for t in (120, 340, 560, 800, 1020)],
+        1: [{"submit_tick": 200}],
+    }
+    cut, trunc, err = detect_active_cutoff_ticks(afk_plays, 1400, own_seat=0)
+    assert cut is None and err == "opponent_afk"
+
+    # 2. Second-half give-up: opponent plays competitively up to tick=1530 (76.5s), then quits until tick=2950 (147.5s)
+    giveup_plays = {
+        0: [{"submit_tick": t} for t in (160, 420, 700, 980, 1260, 1500, 1820, 2140, 2460, 2780)],
+        1: [{"submit_tick": t} for t in (200, 460, 740, 1020, 1290, 1530)],
+    }
+    cut, trunc, err = detect_active_cutoff_ticks(giveup_plays, 2950, own_seat=0)
+    assert err is None and trunc is True
+    assert cut == 1530 + 48  # Truncated right after opponent's last real play!
+
+    # 3. CrForge elixir-leak guard: opponent leaks >=9.8 elixir from step 195..320 with 0 plays
+    T = 320
+    obs0 = np.zeros((T, 8), dtype=np.int32)
+    obs1 = np.zeros((T, 8), dtype=np.int32)
+    acts0 = np.zeros(T, dtype=np.int32)
+    acts1 = np.zeros(T, dtype=np.int32)
+    obs0[:, 4] = 60000
+    obs1[:, 4] = 60000
+    for st in (15, 45, 80, 115, 150, 188, 225, 265, 300):
+        acts0[st] = 10
+    for st in (18, 50, 88, 125, 160, 190):
+        acts1[st] = 12
+    obs1[195:, 4] = 99500  # Opponent gave up & sat capped at 9.95 elixir!
+    t_clean, crf_trunc, crf_err = truncate_crforge_afk_steps(
+        obs0, obs1, acts0, acts1, own_seat=0, elix_idx=4
+    )
+    assert crf_err is None and crf_trunc is True
+    assert 191 <= t_clean <= 198  # Never includes the AFK snowball tail!
+
+    # 4. ReplayStartPool online guard also clamps AFK elixir-leak tails automatically
+    ds_afk = tmp_path / "afk_guard_ds"
+    base_schema = _make_synthetic_bc_snapshot(ds_afk, num_train_sparky=1, num_train_general=0)
+    # Add elixir column (col 23 reused or extend header) to test online guard
+    meta_p = ds_afk / "dataset_metadata.json"
+    meta = json.loads(meta_p.read_text())
+    meta["schema"]["header"]["elixir"] = [23]
+    meta_p.write_text(json.dumps(meta))
+    sh_p = ds_afk / "games/000000.npz"
+    with np.load(sh_p) as old:
+        obs = old["observations"].copy()
+        acts = old["actions"].copy()
+        ticks = old["ticks"].copy()
+        seats = old["seats"].copy()
+    # Seat 1 plays at 38 and 52, then sits at 99000 elixir from 53..119 (66 steps idle!)
+    T_sh = 120
+    acts[T_sh:] = 0
+    acts[T_sh + 38] = 6
+    acts[T_sh + 52] = 8
+    obs[T_sh + 53 :, 23] = 99000
+    np.savez_compressed(sh_p, observations=obs, actions=acts, ticks=ticks, seats=seats)
+
+    ext_schema = SimpleNamespace(header={**base_schema.header, "elixir": (23,)}, seat_ints=24)
+    pool = ReplayStartPool(ds_afk, schema=ext_schema, min_steps=35, max_steps=100, min_tail_steps=15)
+    rng = np.random.default_rng(99)
+    for _ in range(50):
+        pl = pool.sample(rng)
+        assert pl.cut_step <= 55, f"Sampled into AFK tail: cut_step={pl.cut_step}"
+
+
 def test_crforge_set_hand_order_exact_opening():
     tdir = Path.home() / ".crforge/tables/16.635.3"
     if not tdir.is_dir():

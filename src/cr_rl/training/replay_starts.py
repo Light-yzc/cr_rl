@@ -45,6 +45,7 @@ class ReplayEpisode:
     preferred_seats: tuple[int, ...]
     counter_cutpoints_seat0: np.ndarray  # int32 sorted valid cut steps for seat 0
     counter_cutpoints_seat1: np.ndarray  # int32 sorted valid cut steps for seat 1
+    max_cut_step: int = 0
 
 
 @dataclass(frozen=True)
@@ -226,7 +227,32 @@ class ReplayStartPool:
                     skipped += 1
                     continue
                 t_len = min(len(seat_rows[0]), len(seat_rows[1]))
-                max_cut = min(self.max_steps, t_len - self.min_tail_steps)
+                acts0 = acts_all[seat_rows[0][:t_len]].astype(np.int32, copy=True)
+                acts1 = acts_all[seat_rows[1][:t_len]].astype(np.int32, copy=True)
+
+                # Guard against opponent AFK / give-up tails: if shard carries an explicit
+                # pre-giveup `max_cut_step`, honor it; and if `elixir` is in header, clamp
+                # before any post-combat >=9.8-elixir AFK tail where a seat stopped playing.
+                shard_max_cut = shard.get("max_cut_step")
+                if shard_max_cut is not None:
+                    max_cut = min(self.max_steps, int(shard_max_cut), t_len - 4)
+                else:
+                    max_cut = min(self.max_steps, t_len - self.min_tail_steps)
+
+                elix_hdr = header.get("elixir")
+                if elix_hdr:
+                    e_col = int(elix_hdr[0])
+                    for s_chk, a_chk in ((0, acts0), (1, acts1)):
+                        p_steps = np.flatnonzero(a_chk > 0)
+                        if len(p_steps) == 0:
+                            max_cut = -1
+                            break
+                        last_p = int(p_steps[-1])
+                        if (t_len - 1 - last_p) >= 26:
+                            el_tail = obs_all[seat_rows[s_chk][last_p + 1 : t_len], e_col]
+                            if int((el_tail >= 98000).sum()) >= 10 or (t_len - 1 - last_p) >= 45:
+                                max_cut = min(max_cut, last_p + 3)
+
                 if max_cut < self.min_steps:
                     skipped += 1
                     continue
@@ -237,9 +263,10 @@ class ReplayStartPool:
                     skipped += 1
                     continue
 
-                acts0 = acts_all[seat_rows[0][:t_len]].astype(np.int32, copy=True)
-                acts1 = acts_all[seat_rows[1][:t_len]].astype(np.int32, copy=True)
-                # Require at least some real card plays before max_cut so prefixes are non-trivial.
+                # Require at least some real card plays from BOTH seats so AFK games never enter.
+                if int((acts0[:max_cut] > 0).sum()) < 1 or int((acts1[:max_cut] > 0).sum()) < 1:
+                    skipped += 1
+                    continue
                 if int((acts0[:max_cut] > 0).sum() + (acts1[:max_cut] > 0).sum()) < 2:
                     skipped += 1
                     continue
@@ -260,11 +287,12 @@ class ReplayStartPool:
                     hand_order0=open0[2],
                     hand_order1=open1[2],
                     towers=(PRINCESS_TOWER_GROUP, PRINCESS_TOWER_GROUP),
-                    actions0=acts0,
-                    actions1=acts1,
+                    actions0=acts0[: max_cut + 4],
+                    actions1=acts1[: max_cut + 4],
                     preferred_seats=pref,
                     counter_cutpoints_seat0=c0,
                     counter_cutpoints_seat1=c1,
+                    max_cut_step=int(max_cut),
                 )
                 self.episodes.append(ep)
                 self.by_cohort.setdefault(cohort, []).append(ep)
@@ -340,7 +368,11 @@ class ReplayStartPool:
         else:
             learner_seat = int(rng.integers(0, 2))
 
-        max_cut = min(self.max_steps, len(ep.actions0) - self.min_tail_steps)
+        max_cut = (
+            ep.max_cut_step
+            if ep.max_cut_step > 0
+            else min(self.max_steps, len(ep.actions0) - self.min_tail_steps)
+        )
         eff_min = self.late_min_steps if (want_late and max_cut >= self.late_min_steps) else self.min_steps
         counter_cuts = (
             ep.counter_cutpoints_seat0 if learner_seat == 0 else ep.counter_cutpoints_seat1
