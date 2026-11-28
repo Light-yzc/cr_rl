@@ -1873,7 +1873,11 @@ def main() -> None:
     if args.army_elixir_beta is None:
         args.army_elixir_beta=saved.get('reward_config',{}).get('army_elixir_beta',.004)
     if args.army_elixir_bar_factor is None:
-        args.army_elixir_bar_factor = saved.get('reward_config', {}).get('army_elixir_bar_factor', 0.)
+        args.army_elixir_bar_factor = (
+            saved.get('reward_config', {}).get('army_elixir_bar_factor', 0.)
+            if args.army_reward_mode == 'elixir_potential'
+            else 0.0
+        )
     if args.army_elixir_config is None:
         args.army_elixir_config=Path(previous.get('army_elixir_config') or 'configs/army_elixir_values.yaml')
     if args.resume:
