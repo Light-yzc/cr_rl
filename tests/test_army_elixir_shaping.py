@@ -277,7 +277,7 @@ def test_conserved_v2_covers_sparky_deck_and_evolutions_without_empty_drop_freeb
     with native_env() as env:
         schema = env.vector.schema
         # 1. Verify Elixir Collector (drawn after 1 cycle play per CR rules!), Wizard, DarkPrince, MinionHorde all register conserved ledger entries (< 0.75 * cost)
-        for target, expected_cat in [('Elixir Collector', 'collector'), ('Wizard', 'troop'), ('DarkPrince', 'troop'), ('MinionHorde', 'troop')]:
+        for target, expected_cat in [('Elixir Collector', 'collector'), ('Wizard', 'troop'), ('DarkPrince', 'troop'), ('MinionHorde', 'swarm')]:
             target_id = env.vector.vocabulary.index(target)
             for seed in range(10, 80):
                 env.vector.reset([seed], [sparky_deck], [evo_deck], [[0]*8], [evo_forms])

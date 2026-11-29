@@ -416,7 +416,7 @@ def select_live_action(
         skills = p[S.FIRST_ABILITY :]
         valid_non_wait = float(slots.sum()) + float(skills.sum())
         elixir_bars = float(obs[S.H_ELIXIR]) / float(S.ELIXIR_SCALE) if len(obs) > S.H_ELIXIR else 0.0
-        near_full = int(obs[S.H_ELIXIR]) >= 95000 and valid_non_wait >= 0.05
+        near_full = int(obs[S.H_ELIXIR]) >= 98500 and valid_non_wait >= 0.12
 
         lethal = _lethal_tower_spell_action(hand_cards, legal, tiles, slots, obs)
         if lethal is not None:
