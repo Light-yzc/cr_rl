@@ -30,7 +30,7 @@ import time
 import zlib
 
 
-DEFAULT_RUN_NAME = "longrun_sparky_pure_win_v1"
+DEFAULT_RUN_NAME = "longrun_sparky_gauntlet_v1"
 SEED_SOURCE_RUN_NAME = "longrun_sparky_u1740_deepmcts"
 
 OVERLAY_SYNC_RELPATHS: tuple[str, ...] = (
@@ -679,18 +679,81 @@ if cfg.get("focal_decks") and (ROOT / "configs/decks_eval_focal.yaml").is_file()
 if (PREP / "validation_history.pt").is_file():
     cfg["validation_history"] = str(PREP / "validation_history.pt")
 
-# Clean u=0 pure win/loss retraining: ZERO army_elixir potential bias (protects Rage/Collector/Sparky), zero rushing bias, diverse opponents, frequent High-MMR Live Human BC
+# Clean u=0 Gauntlet League retraining: PFSP seeded with historical PPO exploiters + ZERO army_elixir/princess bias + tighter anchor KL + High-MMR Live Human BC
+gauntlet_manifest = None
+if use_clean_u0_bc:
+    import hashlib as _hl
+    import torch as _th
+    _candidates = [
+        DRIVE / "preparation/anchor_actor_old_u929.pt",
+        DRIVE / "preparation/validation_history_u2080.pt",
+        DRIVE / "training/longrun_sparky_u1940_conserved/best_validation/actor_best_val.pt",
+        DRIVE / "training/longrun_sparky_u1940_conserved/generations/update_002140/actor_export.pt",
+        DRIVE / "training/longrun_sparky_clean_v1/generations/update_000170/actor_export.pt",
+        DRIVE / "training/longrun_sparky_pure_win_v1/best_validation/actor_best_val.pt",
+        DRIVE / "training/longrun_sparky_pure_win_v1/generations/update_000110/actor_export.pt",
+    ]
+    _ref_prov = None
+    for _p in reversed(_candidates):
+        if _p.is_file():
+            try:
+                _st = _th.load(_p, map_location="cpu", weights_only=False, mmap=True)
+                if _st.get("backend_commit") and _st.get("data_version") and _st.get("content_sha"):
+                    _ref_prov = (_st.get("backend_commit"), _st.get("data_version"), _st.get("content_sha"))
+                    break
+            except Exception:
+                pass
+    _policies = []
+    _seen_gen = set()
+    _seed_dir = RUN_DIR / "gauntlet_seeds"
+    _seed_dir.mkdir(parents=True, exist_ok=True)
+    for _p in _candidates:
+        if not _p.is_file():
+            continue
+        try:
+            _st = _th.load(_p, map_location="cpu", weights_only=False, mmap=True)
+            _gen = _st.get("updates", _st.get("progress", {{}}).get("update"))
+            if _gen is None or int(_gen) <= 0 or int(_gen) in _seen_gen:
+                continue
+            if _ref_prov is not None:
+                _prov = (_st.get("backend_commit"), _st.get("data_version"), _st.get("content_sha"))
+                if _prov != _ref_prov:
+                    print(f"[gauntlet] skip provenance mismatch: {{_p.name}} {{_prov}} != {{_ref_prov}}", flush=True)
+                    continue
+            _dst = _seed_dir / f"seed_u{{int(_gen):06d}}.pt"
+            if not _dst.is_file():
+                shutil.copyfile(_p, _dst)
+            _h = _hl.sha256()
+            with _dst.open("rb") as _f:
+                for _blk in iter(lambda: _f.read(4 * 1024 * 1024), b""):
+                    _h.update(_blk)
+            _policies.append(dict(checkpoint=str(_dst), generation=int(_gen), sha256=_h.hexdigest()))
+            _seen_gen.add(int(_gen))
+        except Exception as _exc:
+            print(f"[gauntlet] skip {{_p.name}}: {{_exc}}", flush=True)
+    if _policies:
+        _mf_path = _seed_dir / "gauntlet_seed_manifest.json"
+        _mf_path.write_text(json.dumps(dict(policies=_policies), indent=2))
+        gauntlet_manifest = str(_mf_path)
+        print(f"[gauntlet] seeded {{len(_policies)}} historical PPO opponents: {{[x['generation'] for x in _policies]}}", flush=True)
+
 cfg.update(
     expand_decks=str(ROOT / "configs/decks_expansion_full_meta.yaml"),
     tower_troop_mixture="King_PrincessTowers:0.55,King_KnifeTowers:0.15,King_CannonTowers:0.15,King_ChefTowers:0.15",
     validation_pairs=24,
     trainer_max_restarts=20,
+    pool_capacity=14,
+    current_opponent_fraction=0.25,
+    historical_opponent_fraction=0.60,
+    anchor_opponent_fraction=0.15,
+    history_seed_manifest=gauntlet_manifest,
+    gamma=0.998,
     army_reward_mode="uniform",
     army_reward=0.0,
     army_elixir_beta=0.0,
     army_elixir_bar_factor=0.0,
-    princess_reward=0.04,
-    king_reward=0.03,
+    princess_reward=0.0,
+    king_reward=0.02,
     crown_reward=0.02,
     action_delay_min=2,
     action_delay_max=4,
@@ -701,7 +764,7 @@ cfg.update(
     entropy_coef=0.0,
     card_entropy_coef=0.0,
     tile_entropy_coef=0.0,
-    anchor_kl_coef=0.008,
+    anchor_kl_coef=0.025,
     critic_warmup_updates=6 if use_clean_u0_bc else None,
     critic_learning_rate=1.5e-5,
     awbc=False,

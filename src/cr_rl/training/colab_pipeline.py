@@ -13,6 +13,8 @@ def ppo_command(root, config, *, out=None, resume=None):
     using_init_from_bc = bool(resume is None and not (output/'ppo_latest.pt').exists() and config.get('init_from_bc'))
     if using_init_from_bc:
         command += ['--init-from-bc', str(config['init_from_bc'])]
+        if config.get('history_seed_manifest'):
+            command += ['--history-seed-manifest', str(config['history_seed_manifest'])]
     else:
         command += ['--resume', str(resume or (output/'ppo_latest.pt' if (output/'ppo_latest.pt').exists()
                                                else root/'prepared/input/ppo_latest.pt'))]
