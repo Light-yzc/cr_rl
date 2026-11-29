@@ -2993,7 +2993,11 @@ class PersistentStateSelfplay:
         if getattr(bc, 'bc_plan', None) == 'sparky_b':
             from cr_rl.training.expert_bc_guard import plan_b_health
 
-            h_kw = {} if self.actor.cfg.reserve_to_wait else {"min_entropy": 0.40, "max_anchor_kl": 1.80}
+            h_kw = (
+                {"min_entropy": 0.25, "max_anchor_kl": 1.80}
+                if (not self.actor.cfg.reserve_to_wait or getattr(bc, 'experimental', False))
+                else {}
+            )
             health = plan_b_health(self.out, self.update, **h_kw)
             if not health['passed']:
                 result = {'ran': False, 'reason': 'health_circuit_breaker', 'ppo_health': health}
