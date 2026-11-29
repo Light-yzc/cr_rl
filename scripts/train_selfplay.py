@@ -2054,8 +2054,8 @@ def main() -> None:
         parser.error("Independent Critic GAE lambda requires v2 or v3 and a finite value in [0, 1]")
     if args.resume and args.init_from_bc:
         parser.error("Choose --resume or --init-from-bc")
-    if args.expand_decks and (not args.resume or not v2_or_v3):
-        parser.error("--expand-decks requires a v2 or v3 checkpoint resume")
+    if args.expand_decks and (not (args.resume or args.init_from_bc) or not v2_or_v3):
+        parser.error("--expand-decks requires a v2 or v3 checkpoint resume or --init-from-bc")
     if args.forced_wait_fastpath and not v2_or_v3:
         parser.error("--forced-wait-fastpath requires v2 or v3")
     if args.v3:

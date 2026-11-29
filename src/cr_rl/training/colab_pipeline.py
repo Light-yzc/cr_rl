@@ -9,10 +9,15 @@ def ppo_command(root, config, *, out=None, resume=None):
     saved=json.loads((root/'prepared/source_metadata.json').read_text())['training_args']
     output=Path(out or root/'runs'/config['run_name'])
     entry=config.get('trainer_entry') or root/'scripts/train_selfplay.py'
-    command=[sys.executable,str(entry),'--v3','--role-league',
-        '--resume',str(resume or (output/'ppo_latest.pt' if (output/'ppo_latest.pt').exists()
-                                 else root/'prepared/input/ppo_latest.pt')),
-        '--bc-anchor',str(root/'prepared/anchor_actor.pt'),'--out',str(output),
+    command=[sys.executable,str(entry),'--v3','--role-league']
+    using_init_from_bc = bool(resume is None and not (output/'ppo_latest.pt').exists() and config.get('init_from_bc'))
+    if using_init_from_bc:
+        command += ['--init-from-bc', str(config['init_from_bc'])]
+    else:
+        command += ['--resume', str(resume or (output/'ppo_latest.pt' if (output/'ppo_latest.pt').exists()
+                                               else root/'prepared/input/ppo_latest.pt'))]
+    command += [
+        '--bc-anchor',str(config.get('bc_anchor') or (root/'prepared/anchor_actor.pt')),'--out',str(output),
         '--device','cuda:0','--critic-device','cuda:0','--opponent-device','cuda:0',
         '--precision',str(config.get('precision','fp16')),'--decks',str(root/'prepared/source_league.yaml'),
         '--pool-capacity',str(config.get('pool_capacity',4)),
@@ -44,12 +49,17 @@ def ppo_command(root, config, *, out=None, resume=None):
                 'king_reward','crown_reward','overflow_penalty','entropy_coef',
                 'card_entropy_coef','tile_entropy_coef','anchor_kl_coef','reference_kl_coef',
                 'temporal_checkpoint_mode','tbptt_chunk','target_kl','target_card_kl','target_tile_kl',
-                'learning_rate','resume_actor_learning_rate','resume_critic_learning_rate',
+                'learning_rate','critic_learning_rate','critic_warmup_updates','critic_warmup_games',
+                'resume_actor_learning_rate','resume_critic_learning_rate',
                 'actor_effective_batch_size','critic_effective_batch_size'):
+        if using_init_from_bc and key in ('resume_actor_learning_rate', 'resume_critic_learning_rate'):
+            continue
         if key == 'army_reward' and config.get('army_reward_mode') == 'elixir_potential':
             value = config.get(key, 0.0)
         else:
             value = config.get(key, saved.get(key))
+        if key in ('critic_warmup_updates', 'critic_warmup_games') and (value is None or int(value) < 1):
+            continue
         if value is not None: command+=['--'+key.replace('_','-'),str(value)]
     for key in ('ppo_actor_fp32','cache_state_frames','reserve_to_wait','tower_shaping','continue_after_kl_reject'):
         if config.get(key, saved.get(key)): command.append('--'+key.replace('_','-'))

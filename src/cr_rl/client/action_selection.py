@@ -407,8 +407,8 @@ def select_live_action(
         tiles = p[1 : S.FIRST_ABILITY].reshape(4, S.TILES)
         slots = tiles.sum(-1)
         skills = p[S.FIRST_ABILITY :]
-        valid_non_wait = float(slots.sum()) + float(skills.sum())
-        if legal[0] and wait_mass >= valid_non_wait:
+        best_single_non_wait = max(float(slots.max()), float(skills.max()))
+        if legal[0] and wait_mass >= best_single_non_wait:
             return 0, {
                 "selection_mode": selection_mode,
                 "proposed_action": 0,

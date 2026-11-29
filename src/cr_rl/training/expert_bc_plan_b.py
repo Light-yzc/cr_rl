@@ -18,7 +18,7 @@ TILE_COUNT = 576
 PLACEMENT_END = 1 + 4 * TILE_COUNT
 
 
-def frame_weights(episode, schema, sparky_id):
+def frame_weights(episode, schema, sparky_id, *, unbiased_wait: bool = False):
     """Weight only decisions with a usable expert label and a legal choice."""
     raw = episode['raw_obs']
     actions = episode['actions']
@@ -37,10 +37,17 @@ def frame_weights(episode, schema, sparky_id):
         has_heavy = has_heavy | (hand_costs >= cost_thresh).any(axis=-1)
     zone = (has_heavy & (elixir >= 0) & (reserved >= 0)
             & (10 * available >= 48 * scale) & (available < 6 * scale))
-    weights = np.where(actions > 0, 1., np.where(zone, .6, .30))
-    deploy_rows = np.flatnonzero((actions > 0) & (actions < PLACEMENT_END))
-    deploy_slots = (actions[deploy_rows] - 1) // TILE_COUNT
-    weights[deploy_rows[hand[deploy_rows, deploy_slots] == sparky_id]] = 1.5
+    if unbiased_wait:
+        # True 1:1 high-MMR human WAIT/PLAY distribution (never down-weight human patience to 0.30)
+        weights = np.where(actions > 0, 1.0, np.where(zone, 1.05, 1.0))
+        deploy_rows = np.flatnonzero((actions > 0) & (actions < PLACEMENT_END))
+        deploy_slots = (actions[deploy_rows] - 1) // TILE_COUNT
+        weights[deploy_rows[hand[deploy_rows, deploy_slots] == sparky_id]] = 1.15
+    else:
+        weights = np.where(actions > 0, 1., np.where(zone, .6, .30))
+        deploy_rows = np.flatnonzero((actions > 0) & (actions < PLACEMENT_END))
+        deploy_slots = (actions[deploy_rows] - 1) // TILE_COUNT
+        weights[deploy_rows[hand[deploy_rows, deploy_slots] == sparky_id]] = 1.5
     return np.where(keep, weights, 0.).astype(np.float32)
 
 
@@ -199,6 +206,7 @@ class PlanBExpertBC(ExpertBC):
     bc_plan = PLAN
 
     def __init__(self, dataset, actor, *, seed=20261117, state=None, experimental=False):
+        self.experimental = bool(experimental)
         super().__init__(dataset, actor, seed=seed, experimental=experimental)
         if self.metadata.get('bc_plan') != PLAN or not self.validation_enabled or self.focus_card is not None:
             raise ValueError('Plan B requires a mixed sparky_b snapshot with validation enabled')
@@ -264,16 +272,23 @@ class PlanBExpertBC(ExpertBC):
             return dict(ran=False, reason='no_ppo_choice_probes')
         if update <= self.last_update:
             return dict(ran=False, reason='already_processed')
-        if placement or sequences != 12:
-            raise ValueError('Plan B requires readout-only BC with 12 training sequences')
-        if not 0 < lr <= 1e-6 or not 0 < max_kl <= MAX_KL:
-            raise ValueError('Plan B requires a positive learning rate <= 1e-6 and KL cap <= 0.005')
+        if self.experimental:
+            if placement or sequences % 2 or not (4 <= sequences <= 24):
+                raise ValueError('Experimental Plan B requires even sequence count in [4, 24]')
+            if not (0 < lr <= 2e-5) or not (0 < max_kl <= 0.030):
+                raise ValueError('Experimental Plan B requires lr <= 2e-5 and KL cap <= 0.030')
+        else:
+            if placement or sequences != 12:
+                raise ValueError('Plan B requires readout-only BC with 12 training sequences')
+            if not 0 < lr <= 1e-6 or not 0 < max_kl <= MAX_KL:
+                raise ValueError('Plan B requires a positive learning rate <= 1e-6 and KL cap <= 0.005')
         descriptors = self.draw(sequences)
         validation_descriptors = self.validation
         train = self.load(descriptors)
         holdout = self.load(validation_descriptors)
-        train_weights = [frame_weights(ep, adapter.schema, self.sparky_id) for ep in train]
-        holdout_weights = [frame_weights(ep, adapter.schema, self.sparky_id) for ep in holdout]
+        use_unbiased = bool(self.experimental)
+        train_weights = [frame_weights(ep, adapter.schema, self.sparky_id, unbiased_wait=use_unbiased) for ep in train]
+        holdout_weights = [frame_weights(ep, adapter.schema, self.sparky_id, unbiased_wait=use_unbiased) for ep in holdout]
         parameters = dict(actor.named_parameters())
         original_requires = {name: p.requires_grad for name, p in parameters.items()}
         mode = actor.training
@@ -288,12 +303,21 @@ class PlanBExpertBC(ExpertBC):
                     if lp_name.startswith('learned_placement.') and not lp_name.endswith('.anchor') and lp_name not in names:
                         lp_param.requires_grad_(True)
                         names.append(lp_name)
+            if self.experimental and hasattr(actor, 'temporal') and hasattr(actor.temporal, 'blocks') and len(actor.temporal.blocks) > 0:
+                top_prefix = f'temporal.blocks.{len(actor.temporal.blocks) - 1}.'
+                for tb_name, tb_param in actor.named_parameters():
+                    if tb_name.startswith(top_prefix) and tb_name not in names:
+                        tb_param.requires_grad_(True)
+                        names.append(tb_name)
             originals = {name: parameters[name].detach().clone() for name in names}
-            head_params = [parameters[n] for n in names if not n.startswith('learned_placement.')]
+            head_params = [parameters[n] for n in names if not n.startswith(('learned_placement.', 'temporal.blocks.'))]
             tile_params = [parameters[n] for n in names if n.startswith('learned_placement.')]
+            temp_params = [parameters[n] for n in names if n.startswith('temporal.blocks.')]
             opt_groups = [{'params': head_params, 'lr': lr}]
             if tile_params:
-                opt_groups.append({'params': tile_params, 'lr': lr * 0.2})
+                opt_groups.append({'params': tile_params, 'lr': lr * 0.35})
+            if temp_params:
+                opt_groups.append({'params': temp_params, 'lr': lr * 0.25})
             optimizer = torch.optim.AdamW(opt_groups, weight_decay=0.)
             scaler = torch.amp.GradScaler('cuda', enabled=torch.device(device).type == 'cuda' and precision == 'fp16', init_scale=128.)
             if torch.device(device).type == 'cuda':
@@ -301,9 +325,10 @@ class PlanBExpertBC(ExpertBC):
             actor.eval()
             baseline, _ = _score(actor, adapter, holdout, device, precision, weights=holdout_weights)
             probe_before, reference = _score(actor, adapter, probes, device, precision, capture=True)
-            for start in range(0, sequences, 6):
-                _train_accumulated(actor, adapter, train[start:start + 6],
-                                   train_weights[start:start + 6], optimizer, scaler, device, precision)
+            step_chunk = max(2, min(6, sequences // 2))
+            for start in range(0, sequences, step_chunk):
+                _train_accumulated(actor, adapter, train[start:start + step_chunk],
+                                   train_weights[start:start + step_chunk], optimizer, scaler, device, precision)
                 steps += 1
             validation, _ = _score(actor, adapter, holdout, device, precision, weights=holdout_weights)
             probe_after, _ = _score(actor, adapter, probes, device, precision, reference=reference)
@@ -319,7 +344,12 @@ class PlanBExpertBC(ExpertBC):
                 reasons.append('heldout_unweighted_nll_not_improved')
             if probe_after['reference_forward_kl'] > max_kl:
                 reasons.append('ppo_forward_kl_limit')
-            if probe_after['mean_p_wait'] - probe_before['mean_p_wait'] > MAX_WAIT_DRIFT:
+            if self.experimental:
+                # Forbid downward WAIT collapse (< -0.015), allow upward patience recovery up to 0.92
+                if (probe_after['mean_p_wait'] - probe_before['mean_p_wait'] < -0.015
+                        or probe_after['mean_p_wait'] > 0.92):
+                    reasons.append('mean_p_wait_drift')
+            elif probe_after['mean_p_wait'] - probe_before['mean_p_wait'] > MAX_WAIT_DRIFT:
                 reasons.append('mean_p_wait_drift')
         except FloatingPointError:
             reasons.append('nonfinite_candidate')
@@ -331,14 +361,14 @@ class PlanBExpertBC(ExpertBC):
                 parameter.requires_grad_(original_requires[name])
                 parameter.grad = None
             actor.train(mode)
-        accepted = not reasons and steps == 2
+        accepted = not reasons and steps > 0
         invalidated = bool(steps)
         if not accepted and originals:
             self._restore(actor, parameters, originals)
             invalidated = True
         self.last_update = int(update)
         self.phase_count += 1
-        self.optimized_sequences += steps * 6
+        self.optimized_sequences += sequences if steps > 0 else 0
         before_wait = probe_before['mean_p_wait'] if probe_before is not None else None
         after_wait = probe_after['mean_p_wait'] if probe_after is not None else None
         return dict(
@@ -353,7 +383,7 @@ class PlanBExpertBC(ExpertBC):
             mean_p_wait_before=before_wait, mean_p_wait_after=after_wait,
             mean_p_wait_delta=None if after_wait is None else after_wait - before_wait,
             wait_prob_delta=None if after_wait is None else after_wait - before_wait,
-            optimizer_steps=steps, trained_sequences=steps * 6,
+            optimizer_steps=steps, trained_sequences=sequences if steps > 0 else 0,
             phase_count=self.phase_count, ppo_critic_updated=False, backbone_updated=False,
         )
 

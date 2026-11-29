@@ -104,18 +104,26 @@ def test_zero_heuristic_pure_argmax_and_pure_sample():
     act_w, info_w = select_live_action(p, mask, obs, ("Rage", None, None, None), selection_mode="pure_argmax")
     assert act_w == 0 and info_w["selection_reason"] == "policy_wait"
 
-    # When play_mass > wait_mass: exact peak tile is chosen (not 3x3 cluster neighbor) and Rage is never vetoed on empty board
+    # Even if 2 unrelated slots sum to 0.52 > wait=0.48, pure_argmax waits because WAIT (0.48) > max_slot (0.30)
+    slot1_act = S.play(1, 3, 5)
+    mask[slot1_act] = True
     p[:] = 0.0
-    p[0] = 0.20
+    p[0] = 0.48
+    p[rage_act] = 0.30
+    p[slot1_act] = 0.22
+    act_w2, info_w2 = select_live_action(p, mask, obs, ("Rage", "Giant", None, None), selection_mode="pure_argmax")
+    assert act_w2 == 0 and info_w2["selection_reason"] == "policy_wait"
+
+    # When a single card slot beats WAIT: exact peak tile is chosen (not 3x3 cluster neighbor) and Rage is never vetoed on empty board
+    p[:] = 0.0
+    p[0] = 0.10
     p[rage_act] = 0.30
     p[nb1] = 0.26
     p[nb2] = 0.24
-    # Put neighbor cluster center at nb1 by adding another neighbor next to nb1
     nb3 = S.play(0, 6, 14)
     mask[nb3] = True
-    p[0] = 0.10
     p[nb3] = 0.10
-    act_r, info_r = select_live_action(p, mask, obs, ("Rage", None, None, None), selection_mode="pure_argmax")
+    act_r, info_r = select_live_action(p, mask, obs, ("Rage", "Giant", None, None), selection_mode="pure_argmax")
     assert act_r == rage_act and info_r["spell_vetoed"] is False and info_r["selection_reason"] == "play"
 
     act_s, info_s = select_live_action(

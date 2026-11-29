@@ -30,12 +30,13 @@ import time
 import zlib
 
 
-DEFAULT_RUN_NAME = "longrun_sparky_u1940_conserved"
+DEFAULT_RUN_NAME = "longrun_sparky_clean_v1"
 SEED_SOURCE_RUN_NAME = "longrun_sparky_u1740_deepmcts"
 
 OVERLAY_SYNC_RELPATHS: tuple[str, ...] = (
     "src/cr_rl/client/action_selection.py",
     "src/cr_rl/training/ppo.py",
+    "src/cr_rl/training/expert_bc.py",
     "src/cr_rl/training/expert_bc_plan_b.py",
     "src/cr_rl/training/test_time_search.py",
     "src/cr_rl/training/lookahead_distiller.py",
@@ -51,6 +52,7 @@ OVERLAY_SYNC_RELPATHS: tuple[str, ...] = (
     "scripts/run_nulls_policy.py",
     "scripts/cr_train_pipeline.py",
     "configs/army_elixir_conserved.yaml",
+    "configs/decks_augmented.yaml",
     "configs/decks_expansion_full_meta.yaml",
     "configs/decks_eval_focal.yaml",
 )
@@ -485,6 +487,8 @@ copy_jobs = [
     (base_code_src, Path("/content/crrl_base_code.zip")),
     (DRIVE / "preparation/anchor_actor.pt", PREP / "anchor_actor.pt"),
 ]
+if (DRIVE / "preparation/best_with_v3_critic_v2.pt").is_file() and not (RUN_DIR / "ppo_latest.pt").is_file():
+    copy_jobs.append((DRIVE / "preparation/best_with_v3_critic_v2.pt", PREP / "best_with_v3_critic_v2.pt"))
 if rt_overlay_src.is_file():
     copy_jobs.append((rt_overlay_src, Path("/content/crrl_rt_overlay.zip")))
 if mcts_overlay_src.is_file():
@@ -567,7 +571,16 @@ from cr_rl.training.fast_publication import restore_latest
 run_drv = DRIVE / "training" / RUN_NAME
 ckpt_path = (RUN_DIR / "ppo_latest.pt") if (RUN_DIR / "ppo_latest.pt").is_file() else (restore_latest(run_drv, RUN_DIR) if (run_drv / "latest.json").is_file() else None)
 seeded_fresh_from_u1940 = False
-if ckpt_path is None or not Path(ckpt_path).is_file():
+clean_u0_seed = PREP / "best_with_v3_critic_v2.pt"
+use_clean_u0_bc = False
+if (ckpt_path is None or not Path(ckpt_path).is_file()) and clean_u0_seed.is_file():
+    use_clean_u0_bc = True
+    restored_update = 0
+    if not (PREP / "source_metadata.json").is_file():
+        (PREP / "source_metadata.json").write_text(json.dumps({{"updates": 0, "model_architecture_version": 3, "decision_ticks": 8, "training_args": {{}}}}, indent=2) + "\\n")
+    if not (PREP / "source_league.yaml").is_file() and (ROOT / "configs/decks_augmented.yaml").is_file():
+        shutil.copyfile(ROOT / "configs/decks_augmented.yaml", PREP / "source_league.yaml")
+elif ckpt_path is None or not Path(ckpt_path).is_file():
     # Bootstrap fresh conserved-reward run from latest SEED_SOURCE_RUN generation (avoiding stale u=1740 best_validation!)
     src_drv = DRIVE / "training" / SEED_SOURCE_RUN
     ssd_stage = Path("/content/crrl_u1950_stage")
@@ -634,33 +647,39 @@ if ckpt_path is None or not Path(ckpt_path).is_file():
     del raw_seed
     seeded_fresh_from_u1940 = True
 
-snap = torch.load(RUN_DIR / "ppo_latest.pt", map_location="cpu", mmap=True, weights_only=False)
-restored_update = int(snap["updates"])
-(PREP / "source_metadata.json").write_text(json.dumps({{k: snap.get(k) for k in ("updates", "model_architecture_version", "decision_ticks", "training_args", "reward_config", "level_profile")}}, indent=2) + "\\n")
-(PREP / "source_league.yaml").write_text(yaml.safe_dump(snap["league_config"]))
-del snap
-ckpt_dir = RUN_DIR / "checkpoints"
-ckpt_dir.mkdir(parents=True, exist_ok=True)
-seed_ckpt = ckpt_dir / f"update_{{restored_update:06d}}.pt"
-seed_pool = ckpt_dir / f"update_{{restored_update:06d}}.pool.json"
-if seeded_fresh_from_u1940 and seed_ckpt.exists():
-    seed_ckpt.unlink()
-if not seed_ckpt.is_file():
-    os.link(RUN_DIR / "ppo_latest.pt", seed_ckpt)
-if (RUN_DIR / "opponent_pool.json").is_file() and (seeded_fresh_from_u1940 or not seed_pool.is_file()):
-    shutil.copyfile(RUN_DIR / "opponent_pool.json", seed_pool)
+if not use_clean_u0_bc:
+    snap = torch.load(RUN_DIR / "ppo_latest.pt", map_location="cpu", mmap=True, weights_only=False)
+    restored_update = int(snap["updates"])
+    (PREP / "source_metadata.json").write_text(json.dumps({{k: snap.get(k) for k in ("updates", "model_architecture_version", "decision_ticks", "training_args", "reward_config", "level_profile")}}, indent=2) + "\\n")
+    (PREP / "source_league.yaml").write_text(yaml.safe_dump(snap["league_config"]))
+    del snap
+    ckpt_dir = RUN_DIR / "checkpoints"
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    seed_ckpt = ckpt_dir / f"update_{{restored_update:06d}}.pt"
+    seed_pool = ckpt_dir / f"update_{{restored_update:06d}}.pool.json"
+    if seeded_fresh_from_u1940 and seed_ckpt.exists():
+        seed_ckpt.unlink()
+    if not seed_ckpt.is_file():
+        os.link(RUN_DIR / "ppo_latest.pt", seed_ckpt)
+    if (RUN_DIR / "opponent_pool.json").is_file() and (seeded_fresh_from_u1940 or not seed_pool.is_file()):
+        shutil.copyfile(RUN_DIR / "opponent_pool.json", seed_pool)
 
 drv_cfg_path = DRIVE / "preparation/sparky_value_bc_v2/cr_train_config_g4.json"
 cfg = json.loads(drv_cfg_path.read_text())
 cfg["run_name"] = RUN_NAME
 cfg["trainer_entry"] = str(ROOT / "scripts/train_selfplay.py")
 cfg["expert_bc_dataset"] = str(BC_PLAN_B)
+if use_clean_u0_bc:
+    cfg["init_from_bc"] = str(clean_u0_seed)
+    cfg.pop("resume_actor_learning_rate", None)
+    cfg.pop("resume_critic_learning_rate", None)
+cfg["bc_anchor"] = str(PREP / "anchor_actor.pt")
 if cfg.get("focal_decks") and (ROOT / "configs/decks_eval_focal.yaml").is_file():
     cfg["validation_decks"] = str(ROOT / "configs/decks_eval_focal.yaml")
 if (PREP / "validation_history.pt").is_file():
     cfg["validation_history"] = str(PREP / "validation_history.pt")
 
-# Shared conserved elixir-trade unit-preservation reward + full-roster meta deck expansion + anti-stall MCTS
+# Clean u=0 human-BC grounded retraining: gentle unit-preservation potential, zero rushing bias, diverse opponents, frequent High-MMR Human BC
 cfg.update(
     expand_decks=str(ROOT / "configs/decks_expansion_full_meta.yaml"),
     tower_troop_mixture="King_PrincessTowers:0.55,King_KnifeTowers:0.15,King_CannonTowers:0.15,King_ChefTowers:0.15",
@@ -679,18 +698,22 @@ cfg.update(
     overflow_penalty=0.0,
     allow_reward_migration=True,
     reserve_to_wait=True,
-    focal_deck_prob=0.50,
-    anchor_kl_coef=0.002,
-    card_entropy_coef=0.0003,
-    tile_entropy_coef=0.00005,
-    lookahead_distill=True,
-    lookahead_distill_placement=True,
-    lookahead_distill_temporal_blocks=1,
-    lookahead_distill_trigger_elixir=6.0,
-    lookahead_distill_interval=3,
-    lookahead_distill_offset=0,
-    lookahead_distill_learning_rate=3.5e-6,
-    lookahead_distill_max_kl=0.005,
+    focal_deck_prob=0.55,
+    entropy_coef=0.0,
+    card_entropy_coef=0.0,
+    tile_entropy_coef=0.0,
+    anchor_kl_coef=0.008,
+    critic_warmup_updates=6 if use_clean_u0_bc else None,
+    critic_learning_rate=1.5e-5,
+    awbc=False,
+    lookahead_distill=False,
+    macro_search=False,
+    expert_bc=True,
+    expert_bc_plan_b=True,
+    expert_bc_interval=4,
+    expert_bc_sequences=12,
+    expert_bc_learning_rate=5e-6,
+    expert_bc_max_kl=0.015,
 )
 
 props = torch.cuda.get_device_properties(0)
@@ -714,19 +737,19 @@ if vram_gib >= 70.0:
         cache_state_frames=True,
         cache_reference=True,
         pool_capacity=12,
-        current_opponent_fraction=0.55,
-        historical_opponent_fraction=0.35,
-        anchor_opponent_fraction=0.10,
+        current_opponent_fraction=0.35,
+        historical_opponent_fraction=0.30,
+        anchor_opponent_fraction=0.35,
         learning_rate=2e-6,
-        adaptive_actor_lr_max=3e-6,
+        adaptive_actor_lr_max=2.5e-6,
         expert_bc=True,
-        expert_bc_interval=15,
+        expert_bc_interval=4,
         replay_start_dataset=(
             f"{{BC_PLAN_B}},{{LIVE_STARTS}}"
             if (LIVE_STARTS / "dataset.manifest.json").is_file()
             else str(BC_PLAN_B)
         ),
-        replay_start_prob=0.35,
+        replay_start_prob=0.45,
         replay_start_min_steps=35,
         replay_start_max_steps=560,
         replay_start_counter_prob=0.60,

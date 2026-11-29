@@ -27,6 +27,7 @@ def cpu_copy(value):
 
 class ExpertBC:
     def __init__(self, dataset, actor, *, seed=20261117, state=None, experimental=False):
+        self.experimental = bool(experimental)
         self.root = Path(dataset).resolve()
         if self.root.is_file():
             self.root = self.root.parent
