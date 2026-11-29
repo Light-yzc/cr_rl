@@ -377,8 +377,8 @@ def select_live_action(
     selection_mode="confidence",
     tempo_state: HazardTempoState | None = None,
 ):
-    """Select an action directly from model probabilities with physical empty-spell veto."""
-    if selection_mode not in ("policy_sample", "confidence", "argmax", "hazard"):
+    """Select an action directly from model probabilities (`pure_argmax` / `pure_sample` use zero heuristics)."""
+    if selection_mode not in ("pure_argmax", "pure_sample", "policy_sample", "confidence", "argmax", "hazard"):
         raise ValueError("Unknown live selection mode")
     p = np.asarray(probabilities, dtype=np.float64).copy()
     legal = np.asarray(legal_mask, dtype=bool)
@@ -388,6 +388,68 @@ def select_live_action(
     if p.sum() <= 0:
         return 0, {"spell_vetoed": False, "selection_reason": "no_legal_mass"}
     p /= p.sum()
+
+    if selection_mode == "pure_sample":
+        rng = np.random.default_rng() if rng is None else rng
+        proposed = int(rng.choice(S.ACTIONS, p=p))
+        decoded = S.decode_action(proposed)
+        reason = "policy_wait" if proposed == 0 else ("ability" if decoded["kind"] == "ability" else "play")
+        return proposed, {
+            "selection_mode": selection_mode,
+            "proposed_action": proposed,
+            "proposed_action_probability": float(p[proposed]),
+            "spell_vetoed": False,
+            "selection_reason": reason,
+        }
+
+    if selection_mode == "pure_argmax":
+        wait_mass = float(p[0])
+        tiles = p[1 : S.FIRST_ABILITY].reshape(4, S.TILES)
+        slots = tiles.sum(-1)
+        skills = p[S.FIRST_ABILITY :]
+        valid_non_wait = float(slots.sum()) + float(skills.sum())
+        if legal[0] and wait_mass >= valid_non_wait:
+            return 0, {
+                "selection_mode": selection_mode,
+                "proposed_action": 0,
+                "proposed_action_probability": wait_mass,
+                "spell_vetoed": False,
+                "selection_reason": "policy_wait",
+            }
+        skill = int(skills.argmax())
+        if skills[skill] >= float(slots.max()) and skills[skill] > 0 and legal[S.FIRST_ABILITY + skill]:
+            ab_act = S.FIRST_ABILITY + skill
+            return ab_act, {
+                "selection_mode": selection_mode,
+                "proposed_action": ab_act,
+                "proposed_action_probability": float(p[ab_act]),
+                "spell_vetoed": False,
+                "selection_reason": "ability",
+            }
+        for slot in np.argsort(-slots):
+            slot = int(slot)
+            if slots[slot] <= 0:
+                break
+            slot_legal = legal[1 + slot * S.TILES : 1 + (slot + 1) * S.TILES]
+            if not slot_legal.any():
+                continue
+            tile = int(np.argmax(np.where(slot_legal, tiles[slot], -np.inf)))
+            proposed = S.play_tile(slot, tile)
+            return proposed, {
+                "selection_mode": selection_mode,
+                "proposed_action": proposed,
+                "proposed_action_probability": float(p[proposed]),
+                "selected_slot_probability": float(slots[slot]),
+                "spell_vetoed": False,
+                "selection_reason": "play",
+            }
+        return 0, {
+            "selection_mode": selection_mode,
+            "proposed_action": 0,
+            "proposed_action_probability": wait_mass,
+            "spell_vetoed": False,
+            "selection_reason": "policy_wait",
+        }
 
     if selection_mode == "policy_sample":
         rng = np.random.default_rng() if rng is None else rng
@@ -416,7 +478,7 @@ def select_live_action(
         skills = p[S.FIRST_ABILITY :]
         valid_non_wait = float(slots.sum()) + float(skills.sum())
         elixir_bars = float(obs[S.H_ELIXIR]) / float(S.ELIXIR_SCALE) if len(obs) > S.H_ELIXIR else 0.0
-        near_full = int(obs[S.H_ELIXIR]) >= 98500 and valid_non_wait >= 0.12
+        near_full = int(obs[S.H_ELIXIR]) >= 97000 and valid_non_wait >= 0.12
 
         lethal = _lethal_tower_spell_action(hand_cards, legal, tiles, slots, obs)
         if lethal is not None:

@@ -88,3 +88,39 @@ def test_pure_hierarchical_argmax_and_leak_guard():
         p, mask, obs, ("ZapMachine", "MiniPekka", "Elixir Collector", "Rage"), selection_mode="argmax"
     )
     assert act_p == act_slot1 and info_p["selection_reason"] == "leak_guard_play"
+
+
+def test_zero_heuristic_pure_argmax_and_pure_sample():
+    obs, p = inputs()
+    obs[S.H_ELIXIR] = 99500  # Even near 10 elixir, pure_argmax strictly obeys wait_mass >= play_mass
+    mask = np.zeros(S.ACTIONS, dtype=bool)
+    mask[0] = True
+    rage_act = S.play(0, 8, 14)
+    nb1 = S.play(0, 7, 14)
+    nb2 = S.play(0, 8, 13)
+    mask[[rage_act, nb1, nb2]] = True
+    p[0] = 0.60
+    p[rage_act] = 0.40
+    act_w, info_w = select_live_action(p, mask, obs, ("Rage", None, None, None), selection_mode="pure_argmax")
+    assert act_w == 0 and info_w["selection_reason"] == "policy_wait"
+
+    # When play_mass > wait_mass: exact peak tile is chosen (not 3x3 cluster neighbor) and Rage is never vetoed on empty board
+    p[:] = 0.0
+    p[0] = 0.20
+    p[rage_act] = 0.30
+    p[nb1] = 0.26
+    p[nb2] = 0.24
+    # Put neighbor cluster center at nb1 by adding another neighbor next to nb1
+    nb3 = S.play(0, 6, 14)
+    mask[nb3] = True
+    p[0] = 0.10
+    p[nb3] = 0.10
+    act_r, info_r = select_live_action(p, mask, obs, ("Rage", None, None, None), selection_mode="pure_argmax")
+    assert act_r == rage_act and info_r["spell_vetoed"] is False and info_r["selection_reason"] == "play"
+
+    act_s, info_s = select_live_action(
+        p, mask, obs, ("Fireball", None, None, None), selection_mode="pure_sample", rng=np.random.default_rng(7)
+    )
+    assert info_s["spell_vetoed"] is False
+    assert mask[act_s]
+

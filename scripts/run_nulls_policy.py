@@ -145,10 +145,10 @@ def parse_args(argv=None):
     p.add_argument('--max-state-age',type=float,default=.4)
     p.add_argument('--seed',type=int,default=20261115)
     p.add_argument('--touch-transport',choices=['auto','persistent','shell'],default='auto')
-    p.add_argument('--selection-mode',choices=['policy_sample','confidence','argmax','hazard'],default='policy_sample',
-                   help='Sample the trained joint policy, take pure argmax, use cumulative hazard tempo, or confidence thresholds')
-    p.add_argument('--action-mode',choices=['argmax','policy_sample','confidence','hazard'],default=None,
-                   help='Alias overriding --selection-mode (e.g. --action-mode hazard)')
+    p.add_argument('--selection-mode',choices=['pure_argmax','pure_sample','policy_sample','confidence','argmax','hazard'],default='pure_argmax',
+                   help='Pure zero-heuristic model selection (pure_argmax / pure_sample) or legacy heuristic modes')
+    p.add_argument('--action-mode',choices=['pure_argmax','pure_sample','argmax','policy_sample','confidence','hazard'],default=None,
+                   help='Alias overriding --selection-mode')
     p.add_argument('--play-threshold',type=float,default=.45)
     p.add_argument('--slot-threshold',type=float,default=.28)
     p.add_argument('--tile-temperature',type=float,default=0.0)
