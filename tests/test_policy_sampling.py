@@ -127,8 +127,11 @@ def test_zero_heuristic_pure_argmax_and_pure_sample():
     assert act_r == rage_act and info_r["spell_vetoed"] is False and info_r["selection_reason"] == "play"
 
     act_s, info_s = select_live_action(
-        p, mask, obs, ("Fireball", None, None, None), selection_mode="pure_sample", rng=np.random.default_rng(7)
+        p, mask, obs, ("Fireball", None, None, None), selection_mode="pure_sample", tile_temperature=0.0, rng=np.random.default_rng(7)
     )
     assert info_s["spell_vetoed"] is False
     assert mask[act_s]
+    if act_s != 0:
+        assert act_s == rage_act  # At tile_temperature=0.0, pure_sample picks the model's peak tile without 576-tile tail noise
+
 

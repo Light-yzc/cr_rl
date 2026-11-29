@@ -391,15 +391,48 @@ def select_live_action(
 
     if selection_mode == "pure_sample":
         rng = np.random.default_rng() if rng is None else rng
-        proposed = int(rng.choice(S.ACTIONS, p=p))
-        decoded = S.decode_action(proposed)
-        reason = "policy_wait" if proposed == 0 else ("ability" if decoded["kind"] == "ability" else "play")
+        wait_mass = float(p[0])
+        tiles = p[1 : S.FIRST_ABILITY].reshape(4, S.TILES)
+        slots = tiles.sum(-1)
+        skills = p[S.FIRST_ABILITY :]
+        head_probs = np.array([wait_mass, *slots.tolist(), *skills.tolist()], dtype=np.float64)
+        head_probs /= head_probs.sum()
+        head_choice = int(rng.choice(len(head_probs), p=head_probs))
+        if head_choice == 0:
+            return 0, {
+                "selection_mode": selection_mode,
+                "proposed_action": 0,
+                "proposed_action_probability": wait_mass,
+                "spell_vetoed": False,
+                "selection_reason": "policy_wait",
+            }
+        if head_choice >= 5:
+            ab_idx = head_choice - 5
+            proposed = S.FIRST_ABILITY + ab_idx
+            return proposed, {
+                "selection_mode": selection_mode,
+                "proposed_action": proposed,
+                "proposed_action_probability": float(p[proposed]),
+                "spell_vetoed": False,
+                "selection_reason": "ability",
+            }
+        slot = head_choice - 1
+        slot_legal = legal[1 + slot * S.TILES : 1 + (slot + 1) * S.TILES]
+        if tile_temperature <= 0:
+            tile = int(np.argmax(np.where(slot_legal, tiles[slot], -np.inf)))
+        else:
+            tp = np.where(slot_legal, tiles[slot], 0.0)
+            tp = np.power(np.maximum(tp, 0.0), 1.0 / max(1e-6, float(tile_temperature)))
+            tp /= tp.sum()
+            tile = int(rng.choice(S.TILES, p=tp))
+        proposed = S.play_tile(slot, tile)
         return proposed, {
             "selection_mode": selection_mode,
             "proposed_action": proposed,
             "proposed_action_probability": float(p[proposed]),
+            "selected_slot_probability": float(slots[slot]),
             "spell_vetoed": False,
-            "selection_reason": reason,
+            "selection_reason": "play",
         }
 
     if selection_mode == "pure_argmax":
