@@ -30,7 +30,7 @@ import time
 import zlib
 
 
-DEFAULT_RUN_NAME = "longrun_sparky_clean_v1"
+DEFAULT_RUN_NAME = "longrun_sparky_pure_win_v1"
 SEED_SOURCE_RUN_NAME = "longrun_sparky_u1740_deepmcts"
 
 OVERLAY_SYNC_RELPATHS: tuple[str, ...] = (
@@ -679,20 +679,19 @@ if cfg.get("focal_decks") and (ROOT / "configs/decks_eval_focal.yaml").is_file()
 if (PREP / "validation_history.pt").is_file():
     cfg["validation_history"] = str(PREP / "validation_history.pt")
 
-# Clean u=0 human-BC grounded retraining: gentle unit-preservation potential, zero rushing bias, diverse opponents, frequent High-MMR Human BC
+# Clean u=0 pure win/loss retraining: ZERO army_elixir potential bias (protects Rage/Collector/Sparky), zero rushing bias, diverse opponents, frequent High-MMR Live Human BC
 cfg.update(
     expand_decks=str(ROOT / "configs/decks_expansion_full_meta.yaml"),
     tower_troop_mixture="King_PrincessTowers:0.55,King_KnifeTowers:0.15,King_CannonTowers:0.15,King_ChefTowers:0.15",
     validation_pairs=24,
     trainer_max_restarts=20,
-    army_reward_mode="elixir_potential",
+    army_reward_mode="uniform",
     army_reward=0.0,
-    army_elixir_beta=0.005,
-    army_elixir_bar_factor=0.90,
-    army_elixir_config=str(ROOT / "configs/army_elixir_conserved.yaml"),
-    princess_reward=0.06,
-    king_reward=0.05,
-    crown_reward=0.03,
+    army_elixir_beta=0.0,
+    army_elixir_bar_factor=0.0,
+    princess_reward=0.04,
+    king_reward=0.03,
+    crown_reward=0.02,
     action_delay_min=2,
     action_delay_max=4,
     overflow_penalty=0.0,
