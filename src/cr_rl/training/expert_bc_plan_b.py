@@ -22,7 +22,7 @@ TILE_COUNT = 576
 PLACEMENT_END = 1 + 4 * TILE_COUNT
 
 
-def frame_weights(episode, schema, sparky_id, *, unbiased_wait: bool = False):
+def frame_weights(episode, schema, sparky_id, *, unbiased_wait: bool = False, collector_id: int = -1):
     """Weight only decisions with a usable expert label and a legal choice."""
     raw = episode['raw_obs']
     actions = episode['actions']
@@ -47,11 +47,15 @@ def frame_weights(episode, schema, sparky_id, *, unbiased_wait: bool = False):
         deploy_rows = np.flatnonzero((actions > 0) & (actions < PLACEMENT_END))
         deploy_slots = (actions[deploy_rows] - 1) // TILE_COUNT
         weights[deploy_rows[hand[deploy_rows, deploy_slots] == sparky_id]] = 1.15
+        if collector_id >= 0:
+            weights[deploy_rows[hand[deploy_rows, deploy_slots] == collector_id]] = 3.5
     else:
         weights = np.where(actions > 0, 1., np.where(zone, .6, .30))
         deploy_rows = np.flatnonzero((actions > 0) & (actions < PLACEMENT_END))
         deploy_slots = (actions[deploy_rows] - 1) // TILE_COUNT
         weights[deploy_rows[hand[deploy_rows, deploy_slots] == sparky_id]] = 1.5
+        if collector_id >= 0:
+            weights[deploy_rows[hand[deploy_rows, deploy_slots] == collector_id]] = 3.5
     return np.where(keep, weights, 0.).astype(np.float32)
 
 
@@ -215,7 +219,9 @@ class PlanBExpertBC(ExpertBC):
         if self.metadata.get('bc_plan') != PLAN or not self.validation_enabled or self.focus_card is not None:
             raise ValueError('Plan B requires a mixed sparky_b snapshot with validation enabled')
         vocab = self.metadata['vocabulary']
-        self.sparky_id = (vocab['names'] if isinstance(vocab, dict) else vocab).index('ZapMachine')
+        vocab_names = vocab['names'] if isinstance(vocab, dict) else vocab
+        self.sparky_id = vocab_names.index('ZapMachine')
+        self.collector_id = next((vocab_names.index(c) for c in ('Elixir Collector', 'ElixirCollector') if c in vocab_names), -1)
         self.train_by_cohort = self._cohorts(self.train)
         self.validation_by_cohort = self._cohorts(self.validation)
         self.samplers = {cohort: dict(order=[], cursor=0) for cohort in COHORTS}
@@ -447,8 +453,9 @@ class PlanBExpertBC(ExpertBC):
             train = plan_b_train
         holdout = self.load(validation_descriptors) + live_val_eps
         use_unbiased = bool(self.experimental)
-        train_weights = [frame_weights(ep, adapter.schema, self.sparky_id, unbiased_wait=use_unbiased) for ep in train]
-        holdout_weights = [frame_weights(ep, adapter.schema, self.sparky_id, unbiased_wait=use_unbiased) for ep in holdout]
+        col_id = self.collector_id if self.experimental else -1
+        train_weights = [frame_weights(ep, adapter.schema, self.sparky_id, unbiased_wait=use_unbiased, collector_id=col_id) for ep in train]
+        holdout_weights = [frame_weights(ep, adapter.schema, self.sparky_id, unbiased_wait=use_unbiased, collector_id=col_id) for ep in holdout]
         parameters = dict(actor.named_parameters())
         original_requires = {name: p.requires_grad for name, p in parameters.items()}
         mode = actor.training

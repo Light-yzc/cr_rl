@@ -772,7 +772,7 @@ cfg.update(
     macro_search=False,
     expert_bc=True,
     expert_bc_plan_b=True,
-    expert_bc_interval=4,
+    expert_bc_interval=2,
     expert_bc_sequences=12,
     expert_bc_learning_rate=5e-6,
     expert_bc_max_kl=0.015,
@@ -805,7 +805,7 @@ if vram_gib >= 70.0:
         learning_rate=2e-6,
         adaptive_actor_lr_max=2.5e-6,
         expert_bc=True,
-        expert_bc_interval=4,
+        expert_bc_interval=2,
         replay_start_dataset=(
             f"{{BC_PLAN_B}},{{LIVE_STARTS}}"
             if (LIVE_STARTS / "dataset.manifest.json").is_file()
