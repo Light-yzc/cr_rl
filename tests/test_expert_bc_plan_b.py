@@ -194,3 +194,41 @@ def test_plan_b_accepts_weighted_nll_improvement_even_when_wait_heavy_unweighted
     result = bc.run_phase(actor, ToyAdapter(), probes, update=5, device='cpu')
     assert result['accepted'] is True
     assert result['rejected_reasons'] == []
+
+
+def test_experimental_plan_b_blends_live_high_mmr_human_bc(snapshot, tmp_path, monkeypatch):
+    root, actor = snapshot
+    live_root = tmp_path / 'live_bc'
+    (live_root / 'shards').mkdir(parents=True)
+    T = 48
+    mask_full = np.zeros((T * 2, 2307), dtype=np.uint8)
+    mask_full[:, 0] = 1
+    mask_full[:, 1] = 1
+    packed = np.packbits(mask_full, axis=1)
+    obs = np.tile(np.array([[0, 1, 1, 1, 60000, 0]], dtype=np.int32), (T * 2, 1))
+    acts0 = np.zeros(T, dtype=np.int32)
+    acts1 = np.zeros(T, dtype=np.int32)
+    acts1[5:13] = 1  # Human opponent (seat=1) played 8 cards
+    acts = np.concatenate([acts0, acts1])
+    ticks = np.concatenate([np.arange(T, dtype=np.int32) * 8, np.arange(T, dtype=np.int32) * 8])
+    seats = np.concatenate([np.zeros(T, dtype=np.int32), np.ones(T, dtype=np.int32)])
+
+    replays = []
+    shards = []
+    for idx in range(15):
+        rel = f'shards/live_{idx:05d}.npz'
+        np.savez_compressed(live_root / rel, observations=obs, packed_masks=packed, actions=acts, ticks=ticks, seats=seats)
+        sig = f'live_sig_{idx:03d}'
+        replays.append({'canonical_game_signature': sig, 'own_seat': 0, 'human_seat': 1, 'cohort': 'live_loss'})
+        shards.append({'path': rel, 'replay_offset': idx, 'cohort': 'live_loss', 'selected_seats': [0], 'human_seat': 1})
+    (live_root / 'dataset_metadata.json').write_text(json.dumps({'replays': replays}))
+    (live_root / 'dataset.manifest.json').write_text(json.dumps({'metadata': 'dataset_metadata.json', 'shards': shards}))
+
+    monkeypatch.setenv('CRRL_LIVE_BC_PATH', str(live_root))
+    bc = plan.PlanBExpertBC(root, actor, experimental=True)
+    probes = bc.load(bc.validation[:1])
+    result = bc.run_phase(actor, ToyAdapter(), probes, update=5, device='cpu', sequences=12, lr=5e-6, max_kl=0.015)
+    assert result['ran'] is True
+    assert result['live_human_sequences'] >= 4
+    assert result['live_val_sequences'] >= 2
+

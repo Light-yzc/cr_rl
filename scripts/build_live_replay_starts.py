@@ -500,6 +500,8 @@ def _replay_in_crforge(vector, spec: dict, *, max_delay_ticks: int = 120):
 
     obs_s0: list[np.ndarray] = []
     obs_s1: list[np.ndarray] = []
+    masks_s0: list[np.ndarray] = []
+    masks_s1: list[np.ndarray] = []
     acts_s0: list[int] = []
     acts_s1: list[int] = []
     ticks_list: list[int] = []
@@ -542,8 +544,13 @@ def _replay_in_crforge(vector, spec: dict, *, max_delay_ticks: int = 120):
                 q.popleft()
                 executed += 1
 
+        for s_chk in (0, 1):
+            if chosen[s_chk] == 0 and not vector.masks[0, s_chk, 0]:
+                chosen[s_chk] = int(np.flatnonzero(vector.masks[0, s_chk])[0])
         obs_s0.append(vector.observations[0, 0].copy())
         obs_s1.append(vector.observations[0, 1].copy())
+        masks_s0.append(np.packbits(vector.masks[0, 0].astype(np.uint8)))
+        masks_s1.append(np.packbits(vector.masks[0, 1].astype(np.uint8)))
         acts_s0.append(chosen[0])
         acts_s1.append(chosen[1])
         ticks_list.append(cur_tick)
@@ -558,6 +565,8 @@ def _replay_in_crforge(vector, spec: dict, *, max_delay_ticks: int = 120):
 
     obs0_np = np.stack(obs_s0)
     obs1_np = np.stack(obs_s1)
+    masks0_np = np.stack(masks_s0)
+    masks1_np = np.stack(masks_s1)
     acts0_np = np.asarray(acts_s0, dtype=np.int32)
     acts1_np = np.asarray(acts_s1, dtype=np.int32)
     elix_idx = int(schema.header["elixir"][0])
@@ -573,6 +582,14 @@ def _replay_in_crforge(vector, spec: dict, *, max_delay_ticks: int = 120):
     if t_clean is None:
         return None, afk_err or "opponent_afk"
 
+    own_s = int(spec["own_seat"])
+    own_plays = int(((acts0_np if own_s == 0 else acts1_np)[:t_clean] > 0).sum())
+    opp_plays = int(((acts1_np if own_s == 0 else acts0_np)[:t_clean] > 0).sum())
+    if own_plays < 3:
+        return None, "own_afk"
+    if opp_plays < 5:
+        return None, "opponent_afk"
+
     last_tk = ticks_list[t_clean - 1]
     exec_in_window = int((acts0_np[:t_clean] > 0).sum() + (acts1_np[:t_clean] > 0).sum())
     due_in_window = sum(
@@ -583,6 +600,7 @@ def _replay_in_crforge(vector, spec: dict, *, max_delay_ticks: int = 120):
         return None, f"low_exec_ratio:{exec_in_window}/{due_in_window}"
 
     obs_arr = np.concatenate([obs0_np[:t_clean], obs1_np[:t_clean]], axis=0).astype(np.int32)
+    masks_arr = np.concatenate([masks0_np[:t_clean], masks1_np[:t_clean]], axis=0).astype(np.uint8)
     acts_arr = np.concatenate([acts0_np[:t_clean], acts1_np[:t_clean]], axis=0).astype(np.int32)
     tks_sub = np.asarray(ticks_list[:t_clean], dtype=np.int32)
     tks_arr = np.concatenate([tks_sub, tks_sub], axis=0)
@@ -590,6 +608,7 @@ def _replay_in_crforge(vector, spec: dict, *, max_delay_ticks: int = 120):
     was_truncated = bool(spec.get("truncated_giveup") or crf_truncated)
     return {
         "observations": obs_arr,
+        "packed_masks": masks_arr,
         "actions": acts_arr,
         "ticks": tks_arr,
         "seats": seats_arr,
@@ -664,6 +683,7 @@ def build_live_dataset(
             np.savez_compressed(
                 out_dir / rel_path,
                 observations=replayed["observations"],
+                packed_masks=replayed["packed_masks"],
                 actions=replayed["actions"],
                 ticks=replayed["ticks"],
                 seats=replayed["seats"],
@@ -672,6 +692,7 @@ def build_live_dataset(
             is_loss = spec["outcome"] == "loss"
             cohort = "live_loss" if is_loss else "live_win"
             selected_seats = [spec["own_seat"]] if is_loss else [0, 1]
+            human_seat = int(1 - int(spec["own_seat"]))
             was_trunc = bool(replayed.get("truncated_giveup"))
 
             replays_meta.append({
@@ -679,6 +700,7 @@ def build_live_dataset(
                 "session_id": spec["session_id"],
                 "outcome": spec["outcome"],
                 "own_seat": spec["own_seat"],
+                "human_seat": human_seat,
                 "cohort": cohort,
                 "decks": spec["decks"],
                 "steps": replayed["steps"],
@@ -691,6 +713,7 @@ def build_live_dataset(
                 "replay_offset": idx,
                 "cohort": cohort,
                 "selected_seats": selected_seats,
+                "human_seat": human_seat,
             }
             if was_trunc:
                 shard_item["truncated_giveup"] = True

@@ -1,7 +1,11 @@
 """Balanced, transactional readout BC for the Sparky Plan B snapshot."""
 
 import copy
+import hashlib
+import json
 import math
+import os
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -215,6 +219,12 @@ class PlanBExpertBC(ExpertBC):
         self.train_by_cohort = self._cohorts(self.train)
         self.validation_by_cohort = self._cohorts(self.validation)
         self.samplers = {cohort: dict(order=[], cursor=0) for cohort in COHORTS}
+        live_env = os.environ.get('CRRL_LIVE_BC_PATH', '/content/crrl_live_starts')
+        self.live_root = Path(live_env) if (self.experimental and live_env) else None
+        self.live_mtime_ns = -1
+        self.live_train_items = []
+        self.live_val_items = []
+        self.live_sampler = dict(order=[], cursor=0)
         if state:
             if (state.get('bc_plan') != PLAN or state['snapshot_id'] != self.snapshot_id
                     or state['train'] != self.train):
@@ -266,6 +276,130 @@ class PlanBExpertBC(ExpertBC):
         half = count // 2
         return [item for pair in zip(chosen[:half], chosen[half:], strict=True) for item in pair]
 
+    def _maybe_reload_live_pool(self):
+        if not self.experimental or self.live_root is None:
+            return
+        mf_path = self.live_root / 'dataset.manifest.json'
+        if not mf_path.is_file():
+            return
+        try:
+            mtime_ns = mf_path.stat().st_mtime_ns
+            if mtime_ns == self.live_mtime_ns:
+                return
+            manifest = json.loads(mf_path.read_text(encoding='utf-8'))
+            meta = json.loads((self.live_root / manifest['metadata']).read_text(encoding='utf-8'))
+            shards = manifest.get('shards') or []
+            replays = meta.get('replays') or []
+            if not shards or not replays:
+                return
+            first_p = (self.live_root / shards[0]['path']).resolve()
+            if not first_p.is_file():
+                return
+            with np.load(first_p, allow_pickle=False) as arr0:
+                if 'packed_masks' not in arr0 and 'masks' not in arr0:
+                    return
+            train_items = []
+            val_items = []
+            for sh in shards:
+                r_idx = int(sh['replay_offset'])
+                if not (0 <= r_idx < len(replays)):
+                    continue
+                rep = replays[r_idx]
+                sig = str(rep.get('canonical_game_signature', f'live_{r_idx}'))
+                human_seat = int(sh.get('human_seat', rep.get('human_seat', 1 - int(rep.get('own_seat', 0)))))
+                item = dict(path=sh['path'], replay_offset=r_idx, human_seat=human_seat,
+                            cohort=sh.get('cohort', rep.get('cohort', 'live_loss')), sig=sig)
+                bucket = int(hashlib.md5(sig.encode('utf-8')).hexdigest()[:8], 16) % 5
+                if bucket == 0:
+                    val_items.append(item)
+                else:
+                    train_items.append(item)
+                    # Upweight High-MMR humans who defeated our bot (live_loss) 2x in sampling
+                    if item['cohort'] == 'live_loss':
+                        train_items.append(item)
+            self.live_train_items = train_items
+            self.live_val_items = val_items
+            self.live_sampler = dict(order=[], cursor=0)
+            self.live_mtime_ns = mtime_ns
+        except Exception:
+            return
+
+    def _load_live_episode(self, item):
+        try:
+            path = (self.live_root / item['path']).resolve()
+            if not path.is_relative_to(self.live_root.resolve()) or not path.is_file():
+                return None
+            with np.load(path, allow_pickle=False) as arrays:
+                obs_all = arrays['observations']
+                acts_all = arrays['actions']
+                tks_all = arrays['ticks']
+                seats_all = arrays['seats']
+                has_packed = 'packed_masks' in arrays
+                raw_masks = arrays['packed_masks'] if has_packed else arrays['masks']
+            seat = int(item['human_seat'])
+            rows = np.flatnonzero(seats_all == seat)
+            if len(rows) < 40:
+                return None
+            rows = rows[np.argsort(tks_all[rows], kind='stable')]
+            ticks = tks_all[rows]
+            if ticks[0] != 0 or (len(ticks) > 1 and not np.all(np.diff(ticks) == 8)):
+                return None
+            raw = obs_all[rows]
+            actions = acts_all[rows].astype(np.int64)
+            if int((actions > 0).sum()) < 5:
+                return None
+            masks = (
+                np.unpackbits(raw_masks[rows], axis=1)[:, :2307].astype(bool)
+                if has_packed else raw_masks[rows].astype(bool)
+            )
+            seat_ints = int(self.metadata['schema']['seat_ints'])
+            if (raw.shape != (len(rows), seat_ints) or masks.shape != (len(rows), 2307)
+                    or not masks.any(-1).all() or ((actions < 0) | (actions >= 2307)).any()):
+                return None
+            if not masks[np.arange(len(rows)), actions].all():
+                return None
+            keep = masks.sum(-1) > 1
+            if not keep.any():
+                return None
+            return dict(
+                raw_obs=raw,
+                legal_masks=masks,
+                actions=actions,
+                actor_keep=keep,
+                descriptor=('live', int(item['replay_offset']), seat),
+                game_identity=item['sig'],
+            )
+        except Exception:
+            return None
+
+    def _draw_live_episodes(self, target_even_count):
+        if target_even_count < 2 or not self.live_train_items:
+            return []
+        unique_sigs = {it['sig'] for it in self.live_train_items}
+        cap = (min(target_even_count, len(unique_sigs)) // 2) * 2
+        if cap < 2:
+            return []
+        picked = []
+        seen = set()
+        attempts = 0
+        max_attempts = len(self.live_train_items) * 3
+        while len(picked) < cap and attempts < max_attempts:
+            attempts += 1
+            if self.live_sampler['cursor'] >= len(self.live_sampler['order']):
+                self.live_sampler['order'] = self.rng.permutation(len(self.live_train_items)).tolist()
+                self.live_sampler['cursor'] = 0
+            it = self.live_train_items[self.live_sampler['order'][self.live_sampler['cursor']]]
+            self.live_sampler['cursor'] += 1
+            if it['sig'] in seen:
+                continue
+            ep = self._load_live_episode(it)
+            if ep is not None:
+                seen.add(it['sig'])
+                picked.append(ep)
+        if len(picked) % 2 == 1:
+            picked.pop()
+        return picked
+
     def run_phase(self, actor, adapter, probes, *, update, device, precision='fp32',
                   sequences=12, lr=1e-6, max_kl=MAX_KL, placement=False):
         if not probes or not any(np.any(episode['actor_keep']) for episode in probes):
@@ -282,10 +416,36 @@ class PlanBExpertBC(ExpertBC):
                 raise ValueError('Plan B requires readout-only BC with 12 training sequences')
             if not 0 < lr <= 1e-6 or not 0 < max_kl <= MAX_KL:
                 raise ValueError('Plan B requires a positive learning rate <= 1e-6 and KL cap <= 0.005')
-        descriptors = self.draw(sequences)
+        self._maybe_reload_live_pool()
+        live_train_eps = []
+        live_val_eps = []
+        if self.experimental and len(self.live_train_items) >= 4 and len(self.live_val_items) >= 2:
+            live_target = (min(sequences // 2, len({it['sig'] for it in self.live_train_items})) // 2) * 2
+            if live_target >= 2 and sequences - live_target >= 2:
+                cand_val = [ep for it in self.live_val_items[:8] if (ep := self._load_live_episode(it)) is not None]
+                if len(cand_val) >= 2:
+                    cand_train = self._draw_live_episodes(live_target)
+                    if len(cand_train) >= 2 and (sequences - len(cand_train)) >= 2:
+                        live_train_eps = cand_train
+                        live_val_eps = cand_val
+        plan_b_count = sequences - len(live_train_eps)
+        descriptors = self.draw(plan_b_count)
         validation_descriptors = self.validation
-        train = self.load(descriptors)
-        holdout = self.load(validation_descriptors)
+        plan_b_train = self.load(descriptors)
+        if live_train_eps:
+            # Interleave Live High-MMR Human Opponent episodes with Sparky Plan B episodes across chunks
+            train = []
+            li = pi = 0
+            while li < len(live_train_eps) or pi < len(plan_b_train):
+                if li < len(live_train_eps):
+                    train.append(live_train_eps[li])
+                    li += 1
+                if pi < len(plan_b_train):
+                    train.append(plan_b_train[pi])
+                    pi += 1
+        else:
+            train = plan_b_train
+        holdout = self.load(validation_descriptors) + live_val_eps
         use_unbiased = bool(self.experimental)
         train_weights = [frame_weights(ep, adapter.schema, self.sparky_id, unbiased_wait=use_unbiased) for ep in train]
         holdout_weights = [frame_weights(ep, adapter.schema, self.sparky_id, unbiased_wait=use_unbiased) for ep in holdout]
@@ -384,6 +544,8 @@ class PlanBExpertBC(ExpertBC):
             mean_p_wait_delta=None if after_wait is None else after_wait - before_wait,
             wait_prob_delta=None if after_wait is None else after_wait - before_wait,
             optimizer_steps=steps, trained_sequences=sequences if steps > 0 else 0,
+            live_human_sequences=len(live_train_eps),
+            live_val_sequences=len(live_val_eps),
             phase_count=self.phase_count, ppo_critic_updated=False, backbone_updated=False,
         )
 
