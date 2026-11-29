@@ -325,14 +325,21 @@ def run_episode_losses(
 
     for start in range(0, n_steps, chunk):
         span = slice(start, start + chunk)
-        raw = raw_all[None, span]
         leg = masks_all[None, span]
-        header, entities, ent_mask = adapter(raw)
+        if "cached_header" in ep:
+            header = ep["cached_header"][None, span]
+            entities = ep["cached_entities"][None, span]
+            ent_mask = ep["cached_ent_mask"][None, span]
+            hc_np = ep["cached_hand_cards"][None, span]
+        else:
+            raw = raw_all[None, span]
+            header, entities, ent_mask = adapter(raw)
+            hc_np = raw[..., hands_idx]
         h_t = torch.as_tensor(header, device=device)
         e_t = torch.as_tensor(entities, device=device)
         m_t = torch.as_tensor(ent_mask, device=device)
         l_t = torch.as_tensor(leg, device=device)
-        hc_t = torch.as_tensor(raw[..., hands_idx], device=device)
+        hc_t = torch.as_tensor(hc_np, device=device)
 
         with torch.no_grad(), amp(device, precision):
             ref_logp, _, ref_state = ref_actor.forward_state(
@@ -353,23 +360,46 @@ def run_episode_losses(
         neg_w_t = torch.as_tensor(neg_w_all[span], dtype=torch.float32, device=device)
         kl_m_t = torch.as_tensor(kl_m_all[span], dtype=torch.float32, device=device)
 
-        # Forward KL(pi_ref || pi_theta) over legal actions only
+        # Count legal card slots per frame: lock P(WAIT) when >=2 cards are playable,
+        # while still allowing solo empty-Rage frames (1 legal slot) to push back to WAIT.
+        multi_slot = (
+            l_t[0, :, 1 : 1 + 4 * 576].reshape(-1, 4, 576).any(dim=-1).sum(dim=-1) >= 2
+        )
+
+        # Forward KL(pi_ref || pi_theta) over legal actions + explicit binary WAIT lock on multi-slot frames
         ref_p = torch.where(l_t[0], ref_lp.exp(), torch.zeros_like(ref_lp))
         kl_per_frame = (ref_p * (ref_lp - lp).clamp(-20.0, 20.0)).sum(dim=-1)
-        kl_term = (kl_per_frame * kl_m_t).sum() / max(1.0, total_kl_n)
+        p_w = lp[:, 0].exp().clamp(1e-6, 1.0 - 1e-6)
+        ref_p_w = ref_lp[:, 0].exp().clamp(1e-6, 1.0 - 1e-6)
+        wait_bin_kl = (
+            ref_p_w * (ref_p_w.log() - p_w.log())
+            + (1.0 - ref_p_w) * ((1.0 - ref_p_w).log() - (1.0 - p_w).log())
+        )
+        wait_lock_mask = kl_m_t * multi_slot.float()
+        kl_term = (kl_per_frame * kl_m_t + 12.0 * wait_bin_kl * wait_lock_mask).sum() / max(1.0, total_kl_n)
 
         chunk_loss = kl_coef * kl_term
 
         if total_pos_w > 0.0 and float(pos_w_t.sum()) > 0.0:
+            # On own_win / human_pos, slightly downweight WAIT frames (0.35) vs PLAY frames (1.0)
+            # so positive BC doesn't over-inflate WAIT on top of 89% natural WAIT frequency
+            play_boost = torch.where(acts_t > 0, torch.ones_like(pos_w_t), torch.full_like(pos_w_t, 0.45))
+            eff_pos_w = pos_w_t * play_boost
             chosen_lp = lp.gather(-1, acts_t.unsqueeze(-1)).squeeze(-1)
-            pos_term = -(pos_w_t * chosen_lp).sum() / total_pos_w
+            pos_term = -(eff_pos_w * chosen_lp).sum() / total_pos_w
             chunk_loss = chunk_loss + pos_term
             acc_pos += float(pos_term.detach().item())
 
         if total_neg_w > 0.0 and float(neg_w_t.sum()) > 0.0:
             chosen_lp = lp.gather(-1, acts_t.unsqueeze(-1)).squeeze(-1)
             ref_chosen_lp = ref_lp.gather(-1, acts_t.unsqueeze(-1)).squeeze(-1)
-            log_ratio = (chosen_lp - ref_chosen_lp).clamp(-10.0, 10.0)
+            # Conditional play log-prob on multi-slot frames so penalizing a bad card shifts mass
+            # to OTHER playable cards instead of inflating WAIT!
+            log_play_mass = torch.log((1.0 - lp[:, 0].exp()).clamp_min(1e-6))
+            ref_log_play_mass = torch.log((1.0 - ref_lp[:, 0].exp()).clamp_min(1e-6))
+            eff_lp = torch.where(multi_slot, chosen_lp - log_play_mass, chosen_lp)
+            eff_ref_lp = torch.where(multi_slot, ref_chosen_lp - ref_log_play_mass, ref_chosen_lp)
+            log_ratio = (eff_lp - eff_ref_lp).clamp(-10.0, 10.0)
             # Bounded KTO negative loss: -log(sigmoid(-beta * log_ratio))
             kto_neg = F.softplus(beta * log_ratio)
             neg_term = (neg_w_t * kto_neg).sum() / total_neg_w
@@ -465,6 +495,28 @@ def main() -> None:
 
     opt = torch.optim.AdamW(trainable, lr=args.lr, weight_decay=1e-4)
 
+    def _save_ckpt(path: Path, cur_ep: int, cur_kl: float) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        out_ckpt = dict(base_ckpt)
+        out_ckpt["model"] = {
+            k: (v.detach().cpu() if isinstance(v, torch.Tensor) else copy.deepcopy(v))
+            for k, v in actor.state_dict().items()
+        }
+        out_ckpt["live_kto_meta"] = dict(
+            base=str(args.base_ckpt),
+            human_pos=len(human_eps),
+            own_win=len(win_eps),
+            own_loss=len(loss_eps),
+            epochs=cur_ep,
+            lr=args.lr,
+            beta=args.beta,
+            neg_coef=args.neg_coef,
+            kl_coef=args.kl_coef,
+            final_kl=cur_kl,
+            elapsed_s=round(time.time() - t0, 1),
+        )
+        torch.save(out_ckpt, path)
+
     print(
         f"[3/4] Training Anchored Offline KTO for {args.epochs} epochs "
         f"(lr={args.lr}, beta={args.beta}, neg_coef={args.neg_coef}, kl_coef={args.kl_coef})...",
@@ -489,7 +541,7 @@ def main() -> None:
                 beta=args.beta,
                 neg_coef=args.neg_coef,
                 kl_coef=args.kl_coef,
-                chunk=32,
+                chunk=128,
                 train=True,
             )
             sum_kl += stats["kl"]
@@ -519,25 +571,12 @@ def main() -> None:
                     f"kl={sum_kl/max(1,n_all):.5f} ({time.time()-ep_t0:.1f}s)",
                     flush=True,
                 )
+        ep_out = args.out.with_name(f"{args.out.stem}_e{ep_idx}{args.out.suffix}")
+        _save_ckpt(ep_out, ep_idx, sum_kl / max(1, n_all))
+        print(f"  [saved epoch checkpoint -> {ep_out}]", flush=True)
 
     print(f"[4/4] Saving {args.out}...", flush=True)
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    out_ckpt = dict(base_ckpt)
-    out_ckpt["model"] = {k: v.detach().cpu() for k, v in actor.state_dict().items()}
-    out_ckpt["live_kto_meta"] = dict(
-        base=str(args.base_ckpt),
-        human_pos=len(human_eps),
-        own_win=len(win_eps),
-        own_loss=len(loss_eps),
-        epochs=args.epochs,
-        lr=args.lr,
-        beta=args.beta,
-        neg_coef=args.neg_coef,
-        kl_coef=args.kl_coef,
-        final_kl=sum_kl / max(1, n_all),
-        elapsed_s=round(time.time() - t0, 1),
-    )
-    torch.save(out_ckpt, args.out)
+    _save_ckpt(args.out, args.epochs, sum_kl / max(1, n_all))
     print(f"DONE -> {args.out} (total {time.time() - t0:.1f}s)", flush=True)
 
 

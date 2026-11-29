@@ -372,6 +372,7 @@ def select_live_action(
     play_threshold=0.45,
     slot_threshold=0.28,
     tile_temperature=0.0,
+    top_p=0.88,
     rng=None,
     ability_threshold=0.28,
     selection_mode="confidence",
@@ -395,10 +396,9 @@ def select_live_action(
         tiles = p[1 : S.FIRST_ABILITY].reshape(4, S.TILES)
         slots = tiles.sum(-1)
         skills = p[S.FIRST_ABILITY :]
-        head_probs = np.array([wait_mass, *slots.tolist(), *skills.tolist()], dtype=np.float64)
-        head_probs /= head_probs.sum()
-        head_choice = int(rng.choice(len(head_probs), p=head_probs))
-        if head_choice == 0:
+        non_wait_heads = np.array([*slots.tolist(), *skills.tolist()], dtype=np.float64)
+        non_wait_mass = float(non_wait_heads.sum())
+        if non_wait_mass <= 0.0:
             return 0, {
                 "selection_mode": selection_mode,
                 "proposed_action": 0,
@@ -406,6 +406,15 @@ def select_live_action(
                 "spell_vetoed": False,
                 "selection_reason": "policy_wait",
             }
+        if legal[0] and float(rng.random()) < (wait_mass / (wait_mass + non_wait_mass)):
+            return 0, {
+                "selection_mode": selection_mode,
+                "proposed_action": 0,
+                "proposed_action_probability": wait_mass,
+                "spell_vetoed": False,
+                "selection_reason": "policy_wait",
+            }
+        head_choice = int(np.argmax(non_wait_heads)) + 1
         if head_choice >= 5:
             ab_idx = head_choice - 5
             proposed = S.FIRST_ABILITY + ab_idx
