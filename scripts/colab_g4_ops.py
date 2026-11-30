@@ -796,7 +796,7 @@ if vram_gib >= 70.0:
         sparse_placement=True,
         frame_microbatch=1024 if vram_gib >= 88 else 512,
         actor_batch_size=4,
-        critic_batch_size=12 if vram_gib >= 88 else 8,
+        critic_batch_size=8,
         publication_interval=40,
         keep_periodic_checkpoints=0,
         validation_interval=20,
