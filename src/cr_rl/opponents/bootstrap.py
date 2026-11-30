@@ -32,7 +32,8 @@ def seed_history(pool, manifest_path, output, config, provenance, temporal_confi
         state = torch.load(path, map_location="cpu", weights_only=False, mmap=True)
         seed_config = ModelConfig(**state["config"])
         behavior_defaults = dict(
-            frame_encoder_fp32=False, elixir_wait_bias=0.0, elixir_hold_min_cost=4.0
+            frame_encoder_fp32=False, elixir_wait_bias=0.0, elixir_hold_min_cost=4.0,
+            reserve_to_wait=False,
         )
         expected = dict(ModelConfig(**config).__dict__, **behavior_defaults)
         actual = dict(seed_config.__dict__, **behavior_defaults)

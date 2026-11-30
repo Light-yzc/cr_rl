@@ -10,7 +10,7 @@ param(
     [string]$Checkpoint = '',
     [ValidateSet('auto','persistent','shell')]
     [string]$TouchTransport = 'auto',
-    [ValidateSet('pure_argmax','pure_sample','hazard','policy_sample','confidence','argmax')]
+    [ValidateSet('pure_argmax','pure_sample','pure_factorized_sample','hazard','policy_sample','confidence','argmax')]
     [string]$SelectionMode = 'pure_argmax',
     [double]$PlayThreshold = 0.45,
     [double]$SlotThreshold = 0.28,

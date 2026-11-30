@@ -185,8 +185,6 @@ class PolicyStream:
             mask = torch.as_tensor(legal, device=self.device, dtype=torch.bool)
             masked_1d = logp.reshape(-1).float().masked_fill(~mask, -torch.inf)
             wait_lp = masked_1d[0]
-            if "elixir" in schema.header and int(raw[schema.header["elixir"][0]]) >= 95000 and bool(mask[1:].any()):
-                wait_lp = torch.tensor(-torch.inf, device=self.device)
             non_wait_lp = torch.logsumexp(masked_1d[1:], dim=-1)
             if bool(mask[0]) and float(wait_lp.item()) >= float(non_wait_lp.item()):
                 action = 0
@@ -233,9 +231,6 @@ class BatchedArgmaxStream:
         hands = torch.as_tensor(raw[:, self.hand_indices], device=self.device)
         mask = torch.as_tensor(legal, device=self.device, dtype=torch.bool)
         near_full = None
-        if "elixir" in self.adapter.schema.header:
-            elix_idx = self.adapter.schema.header["elixir"][0]
-            near_full = torch.as_tensor(raw[:, elix_idx] >= 95000, device=self.device, dtype=torch.bool)
         with torch.autocast(
             self.device.type,
             dtype=torch.bfloat16 if self.precision == "bf16" else torch.float16,
@@ -259,11 +254,6 @@ class BatchedArgmaxStream:
         masked = logp.float().masked_fill(~mask, -torch.inf)
         bsz = len(lanes)
         wait_lp = masked[:, 0:1].clone()
-        if "elixir" in self.adapter.schema.header:
-            elix_idx = self.adapter.schema.header["elixir"][0]
-            near_full = torch.as_tensor(raw[:, elix_idx] >= 95000, device=self.device, dtype=torch.bool)
-            has_non_wait = mask[:, 1:].any(dim=-1)
-            wait_lp = torch.where((near_full & has_non_wait)[:, None], torch.full_like(wait_lp, -torch.inf), wait_lp)
         non_wait_lp = torch.logsumexp(masked[:, 1:], dim=-1, keepdim=True)
         should_play = (~mask[:, 0:1]) | (non_wait_lp > wait_lp)
         slot_tiles = masked[:, 1:2305].reshape(bsz, 4, 576)
@@ -373,7 +363,10 @@ def evaluate_games(model, opponent, infos, league, matchups, args, *, env_factor
             deck1=[league["decks"][row["deck1"]] for row in wave]
             forms0=[league.get("slots",{}).get(row["deck0"],[0]*8) for row in wave]
             forms1=[league.get("slots",{}).get(row["deck1"],[0]*8) for row in wave]
-            env.reset(seeds,deck0,deck1,forms0,forms1)
+            towers_map=league.get("towers") or {}
+            towers=[(str(towers_map.get(row["deck0"],"King_PrincessTowers")),
+                     str(towers_map.get(row["deck1"],"King_PrincessTowers"))) for row in wave] if towers_map else None
+            env.reset(seeds,deck0,deck1,forms0,forms1,towers=towers)
             if hasattr(env,"metadata"):
                 metadata_path=args.out/f"simulator_wave_{wave_start:03d}.json"
                 atomic_json(metadata_path,{"decision_ticks":DECISION_TICKS,
@@ -579,7 +572,7 @@ def main():
         "pair_count":args.pairs,"pair_start":args.pair_start,"pairing_seed":args.pairing_seed,
         "simulator_seed_base":args.simulator_seed_base,"sampling_seed":args.sampling_seed,
         "action_mode":args.action_mode,"batch_argmax":args.batch_argmax,
-        "sampling_protocol":("Highest legal joint log probability in each seat" if args.action_mode == "argmax"
+        "sampling_protocol":("WAIT vs total-PLAY argmax in each seat (no forced-elixir override)" if args.action_mode == "argmax"
                              else "Independent torch generator per physical game/role; stable across wave sizes"),
         "protocol":"Fixed physical decks and seeds, paired policy-seat swap",
         **panel_metrics,

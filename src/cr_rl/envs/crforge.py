@@ -180,14 +180,27 @@ class CrForgeVector:
         deck1=None,
         slots0=None,
         slots1=None,
+        towers=None,
     ):
-        self.vector.reset(
-            seeds or list(range(self.count)),
-            deck0 or self.deck,
-            deck1 or self.deck,
-            slots0,
-            slots1,
-        )
+        if towers is not None:
+            if not isinstance(self.vector, IndependentBattles):
+                raise RuntimeError("Per-lane towers require independent=True CrForgeVector")
+            self.vector.reset(
+                seeds or list(range(self.count)),
+                deck0 or self.deck,
+                deck1 or self.deck,
+                slots0,
+                slots1,
+                towers=towers,
+            )
+        else:
+            self.vector.reset(
+                seeds or list(range(self.count)),
+                deck0 or self.deck,
+                deck1 or self.deck,
+                slots0,
+                slots1,
+            )
         return self.observations, self.masks
 
     def reset_env(self, index: int, seed: int) -> None:
@@ -306,7 +319,7 @@ class IndependentBattles:
         for name in ("observations", "masks", "rewards", "dones", "infos"):
             getattr(self, name)[index] = getattr(self.lanes[index], name)[0]
 
-    def reset(self, seeds, deck0, deck1, slots0=None, slots1=None):
+    def reset(self, seeds, deck0, deck1, slots0=None, slots1=None, towers=None):
         for index, seed in enumerate(seeds):
             self.reset_env(
                 index,
@@ -315,10 +328,13 @@ class IndependentBattles:
                 deck1[index],
                 None if slots0 is None else slots0[index],
                 None if slots1 is None else slots1[index],
+                towers=None if towers is None else towers[index],
             )
 
     def reset_env(self, index, seed, deck0=None, deck1=None, slots0=None, slots1=None, towers=None, hand_order=None):
-        if towers is not None and hasattr(self.lanes[index], "set_towers"):
+        if towers is not None:
+            if not hasattr(self.lanes[index], "set_towers"):
+                raise RuntimeError("Simulator lane does not support explicit set_towers")
             self.lanes[index].set_towers(0, towers[0], towers[1])
         if hand_order is not None and hasattr(self.lanes[index], "set_hand_order"):
             self.lanes[index].set_hand_order(0, hand_order[0], hand_order[1])

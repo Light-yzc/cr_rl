@@ -442,7 +442,9 @@ def triton_kda_chunk_state(
     final_decay_exp: torch.Tensor,
     state0: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    allow_tf32 = bool(torch.backends.cuda.matmul.allow_tf32)
+    # Keep recurrent chunk-state dot products in exact IEEE FP32 so long-episode
+    # recurrent state cannot drift from FP32 triton_kda_step during rollouts.
+    allow_tf32 = False
     return _KDAChunkStateFn.apply(U, P, decayed_keys_t, final_decay_exp, state0, allow_tf32)
 
 

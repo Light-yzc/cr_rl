@@ -135,3 +135,45 @@ def test_zero_heuristic_pure_argmax_and_pure_sample():
         assert act_s == rage_act  # At tile_temperature=0.0, pure_sample picks the model's peak tile without 576-tile tail noise
 
 
+def test_pure_factorized_sample_a1_and_a2_exact_behavior_probs():
+    obs, p = inputs()
+    mask = np.zeros(S.ACTIONS, dtype=bool)
+    mask[0] = True
+    a0 = S.play(0, 8, 14)
+    a1_t1 = S.play(1, 3, 5)
+    a1_t2 = S.play(1, 4, 5)
+    mask[[a0, a1_t1, a1_t2]] = True
+    p[0] = 0.50
+    p[a0] = 0.30
+    p[a1_t1] = 0.12
+    p[a1_t2] = 0.08
+
+    rng = np.random.default_rng(123)
+    # A1 (T=0): slot 1 MUST be sampled (unlike legacy pure_sample argmax), always picking peak tile a1_t1
+    seen_a1 = {0: 0, a0: 0, a1_t1: 0, a1_t2: 0}
+    for _ in range(4000):
+        act, info = select_live_action(p, mask, obs, ("Giant", "Elixir Collector", None, None),
+                                       selection_mode="pure_factorized_sample", tile_temperature=0.0, rng=rng)
+        assert mask[act]
+        seen_a1[act] += 1
+        if act == 0:
+            assert abs(info["behavior_action_probability"] - 0.50) < 1e-9
+        elif act == a0:
+            assert abs(info["behavior_action_probability"] - 0.30) < 1e-9
+        elif act == a1_t1:
+            assert abs(info["behavior_action_probability"] - 0.20) < 1e-9
+    assert seen_a1[a1_t2] == 0
+    assert 0.17 < seen_a1[a1_t1] / 4000 < 0.23
+
+    # A2 (T=1.0): exact joint sampling including non-peak tile a1_t2
+    seen_a2 = {0: 0, a0: 0, a1_t1: 0, a1_t2: 0}
+    for _ in range(4000):
+        act, info = select_live_action(p, mask, obs, ("Giant", "Elixir Collector", None, None),
+                                       selection_mode="pure_factorized_sample", tile_temperature=1.0, rng=rng)
+        assert mask[act]
+        seen_a2[act] += 1
+        assert abs(info["behavior_action_probability"] - p[act]) < 1e-9
+    assert 0.05 < seen_a2[a1_t2] / 4000 < 0.11
+
+
+

@@ -30,14 +30,17 @@ import time
 import zlib
 
 
-DEFAULT_RUN_NAME = "longrun_sparky_gauntlet_v1"
+DEFAULT_RUN_NAME = "longrun_plan_b_sym32_v1"
 SEED_SOURCE_RUN_NAME = "longrun_sparky_u1740_deepmcts"
 
 OVERLAY_SYNC_RELPATHS: tuple[str, ...] = (
     "src/cr_rl/client/action_selection.py",
+    "src/cr_rl/client/schema_adapter.py",
+    "src/cr_rl/envs/crforge.py",
     "src/cr_rl/models/kda_triton.py",
     "src/cr_rl/models/state_policy.py",
     "src/cr_rl/models/state_temporal.py",
+    "src/cr_rl/opponents/bootstrap.py",
     "src/cr_rl/training/ppo.py",
     "src/cr_rl/training/expert_bc.py",
     "src/cr_rl/training/expert_bc_plan_b.py",
@@ -58,6 +61,8 @@ OVERLAY_SYNC_RELPATHS: tuple[str, ...] = (
     "configs/decks_augmented.yaml",
     "configs/decks_expansion_full_meta.yaml",
     "configs/decks_eval_focal.yaml",
+    "configs/decks_plan_b_symmetric_32.yaml",
+    "configs/decks_eval_plan_b.yaml",
 )
 
 
@@ -576,13 +581,31 @@ ckpt_path = (RUN_DIR / "ppo_latest.pt") if (RUN_DIR / "ppo_latest.pt").is_file()
 seeded_fresh_from_u1940 = False
 clean_u0_seed = PREP / "best_with_v3_critic_v2.pt"
 use_clean_u0_bc = False
+is_plan_b_run = "plan_b" in RUN_NAME
+if is_plan_b_run:
+    import hashlib as _sha_hl
+    def _file_sha16(_fp: Path) -> str:
+        _h = _sha_hl.sha256()
+        with _fp.open("rb") as _fh:
+            for _blk in iter(lambda: _fh.read(4 * 1024 * 1024), b""):
+                _h.update(_blk)
+        return _h.hexdigest()[:16]
+    if not clean_u0_seed.is_file():
+        raise RuntimeError(f"Plan B requires verified generic u=0 BC seed: {{clean_u0_seed}}")
+    _bc_sha = _file_sha16(clean_u0_seed)
+    _anc_sha = _file_sha16(PREP / "anchor_actor.pt") if (PREP / "anchor_actor.pt").is_file() else "MISSING"
+    if _bc_sha != "3904a8c2428aa5d4" or _anc_sha != "e0f881b126503bed":
+        raise RuntimeError(f"Plan B seed/anchor SHA mismatch: bc={{_bc_sha}} anchor={{_anc_sha}}")
+    print(f"[plan_b] Verified generic u=0 BC sha={{_bc_sha}} & anchor sha={{_anc_sha}}", flush=True)
 if (ckpt_path is None or not Path(ckpt_path).is_file()) and clean_u0_seed.is_file():
     use_clean_u0_bc = True
     restored_update = 0
-    if not (PREP / "source_metadata.json").is_file():
+    if is_plan_b_run or not (PREP / "source_metadata.json").is_file():
         (PREP / "source_metadata.json").write_text(json.dumps({{"updates": 0, "model_architecture_version": 3, "decision_ticks": 8, "training_args": {{}}}}, indent=2) + "\\n")
     if not (PREP / "source_league.yaml").is_file() and (ROOT / "configs/decks_augmented.yaml").is_file():
         shutil.copyfile(ROOT / "configs/decks_augmented.yaml", PREP / "source_league.yaml")
+elif is_plan_b_run and (ckpt_path is None or not Path(ckpt_path).is_file()):
+    raise RuntimeError("Plan B refuses legacy u1940 bootstrap fallback")
 elif ckpt_path is None or not Path(ckpt_path).is_file():
     # Bootstrap fresh conserved-reward run from latest SEED_SOURCE_RUN generation (avoiding stale u=1740 best_validation!)
     src_drv = DRIVE / "training" / SEED_SOURCE_RUN
@@ -695,6 +718,7 @@ if use_clean_u0_bc:
         DRIVE / "training/longrun_sparky_clean_v1/generations/update_000170/actor_export.pt",
         DRIVE / "training/longrun_sparky_pure_win_v1/best_validation/actor_best_val.pt",
         DRIVE / "training/longrun_sparky_pure_win_v1/generations/update_000110/actor_export.pt",
+        DRIVE / "training/longrun_sparky_gauntlet_v1/generations/update_000240/actor_export.pt",
     ]
     _ref_prov = None
     for _p in reversed(_candidates):
@@ -723,14 +747,15 @@ if use_clean_u0_bc:
                 if _prov != _ref_prov:
                     print(f"[gauntlet] skip provenance mismatch: {{_p.name}} {{_prov}} != {{_ref_prov}}", flush=True)
                     continue
-            _dst = _seed_dir / f"seed_u{{int(_gen):06d}}.pt"
+            _h_src = _hl.sha256()
+            with _p.open("rb") as _f:
+                for _blk in iter(lambda: _f.read(4 * 1024 * 1024), b""):
+                    _h_src.update(_blk)
+            _sha_hex = _h_src.hexdigest()
+            _dst = _seed_dir / f"seed_u{{int(_gen):06d}}_{{_sha_hex[:8]}}.pt"
             if not _dst.is_file():
                 shutil.copyfile(_p, _dst)
-            _h = _hl.sha256()
-            with _dst.open("rb") as _f:
-                for _blk in iter(lambda: _f.read(4 * 1024 * 1024), b""):
-                    _h.update(_blk)
-            _policies.append(dict(checkpoint=str(_dst), generation=int(_gen), sha256=_h.hexdigest()))
+            _policies.append(dict(checkpoint=str(_dst), generation=int(_gen), sha256=_sha_hex, source=str(_p.relative_to(DRIVE))))
             _seen_gen.add(int(_gen))
         except Exception as _exc:
             print(f"[gauntlet] skip {{_p.name}}: {{_exc}}", flush=True)
@@ -857,6 +882,28 @@ elif vram_gib >= 20.0:
 else:
     profile_tag = "compact_t4_15g"
     cfg.update(gradient_checkpointing=True, sparse_placement=True, temporal_checkpoint_mode="block", frame_microbatch=32, actor_batch_size=1, critic_batch_size=1, publication_interval=5, cache_state_frames=False, cache_reference=False, opponent_cache_size=4, training_opponent_cache_size=1, env_threads=min(8, ncpu), torch_threads=min(4, ncpu), lookahead_distill_games=8, lookahead_distill_parallel_games=8, lookahead_distill_parallel_searches=2, lookahead_distill_threads=min(8, ncpu), lookahead_distill_candidates=8, lookahead_distill_rollouts=2, lookahead_distill_horizon=20, lookahead_distill_batch_episodes=8, lookahead_distill_steps=2, macro_search_candidates=4, macro_search_batch_episodes=4, validation_argmax_lanes=8)
+
+if "plan_b" in RUN_NAME:
+    profile_tag = f"{{profile_tag}}_plan_b_sym32"
+    cfg.update(
+        ppo_only=True,
+        decks=str(ROOT / "configs/decks_plan_b_symmetric_32.yaml"),
+        validation_decks=str(ROOT / "configs/decks_eval_plan_b.yaml"),
+        expand_decks=None,
+        focal_decks=None,
+        focal_deck_prob=0.0,
+        tower_troop_mixture=None,
+        reserve_to_wait=False,
+        tower_shaping=True,
+        continue_after_kl_reject=True,
+        reference_kl_coef=0.01,
+        anchor_kl_coef=0.0,
+        expert_bc=False,
+        expert_bc_plan_b=False,
+        awbc=False,
+        replay_start_dataset=None,
+        replay_start_prob=0.0,
+    )
 
 (PREP / "cr_train_config.json").write_text(json.dumps(cfg, indent=2) + "\\n")
 env = dict(os.environ, PYTHONPATH=f"{{ROOT / 'src'}}:{{ROOT / '.cache/vendor/crforge/python'}}", PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True")

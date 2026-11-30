@@ -21,7 +21,7 @@ def ppo_command(root, config, *, out=None, resume=None):
     command += [
         '--bc-anchor',str(config.get('bc_anchor') or (root/'prepared/anchor_actor.pt')),'--out',str(output),
         '--device','cuda:0','--critic-device','cuda:0','--opponent-device','cuda:0',
-        '--precision',str(config.get('precision','fp16')),'--decks',str(root/'prepared/source_league.yaml'),
+        '--precision',str(config.get('precision','fp16')),'--decks',str(config.get('decks') or (root/'prepared/source_league.yaml')),
         '--pool-capacity',str(config.get('pool_capacity',4)),
         '--history-snapshot-interval',str(config.get('history_snapshot_interval',20000)),
         '--opponent-cache-size',str(config.get('opponent_cache_size',4)),
@@ -63,8 +63,11 @@ def ppo_command(root, config, *, out=None, resume=None):
         if key in ('critic_warmup_updates', 'critic_warmup_games') and (value is None or int(value) < 1):
             continue
         if value is not None: command+=['--'+key.replace('_','-'),str(value)]
-    for key in ('ppo_actor_fp32','cache_state_frames','reserve_to_wait','tower_shaping','continue_after_kl_reject'):
+    for key in ('ppo_actor_fp32','cache_state_frames','reserve_to_wait','continue_after_kl_reject'):
         if config.get(key, saved.get(key)): command.append('--'+key.replace('_','-'))
+    ts_val = config.get('tower_shaping', saved.get('tower_shaping'))
+    if ts_val is not None:
+        command.append('--tower-shaping' if bool(ts_val) else '--no-tower-shaping')
     if config.get('adaptive_actor_lr', saved.get('adaptive_actor_lr')):
         command.append('--adaptive-actor-lr')
         for key in ('adaptive_actor_lr_min', 'adaptive_actor_lr_max'):

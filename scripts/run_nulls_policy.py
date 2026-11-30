@@ -145,9 +145,9 @@ def parse_args(argv=None):
     p.add_argument('--max-state-age',type=float,default=.4)
     p.add_argument('--seed',type=int,default=20261115)
     p.add_argument('--touch-transport',choices=['auto','persistent','shell'],default='auto')
-    p.add_argument('--selection-mode',choices=['pure_argmax','pure_sample','policy_sample','confidence','argmax','hazard'],default='pure_argmax',
-                   help='Pure zero-heuristic model selection (pure_argmax / pure_sample) or legacy heuristic modes')
-    p.add_argument('--action-mode',choices=['pure_argmax','pure_sample','argmax','policy_sample','confidence','hazard'],default=None,
+    p.add_argument('--selection-mode',choices=['pure_argmax','pure_sample','pure_factorized_sample','policy_sample','confidence','argmax','hazard'],default='pure_argmax',
+                   help='Pure zero-heuristic model selection (pure_argmax / pure_sample / pure_factorized_sample) or legacy heuristic modes')
+    p.add_argument('--action-mode',choices=['pure_argmax','pure_sample','pure_factorized_sample','argmax','policy_sample','confidence','hazard'],default=None,
                    help='Alias overriding --selection-mode')
     p.add_argument('--play-threshold',type=float,default=.45)
     p.add_argument('--slot-threshold',type=float,default=.28)
@@ -503,6 +503,8 @@ def run_battle(a, runtime, resources):
                 tempo_state=tempo_state)
             proposal=int(selection_info.get('proposed_action',action))
             proposal_logp=float(distribution.log_prob(torch.as_tensor([proposal],device=logits.device))[0])
+            beh_prob=selection_info.get('behavior_action_probability')
+            beh_logp=float(np.log(max(float(beh_prob),1e-30))) if beh_prob is not None else None
             play_probabilities=probabilities[1:2305].reshape(4,576)
             slot_probabilities=play_probabilities.sum(axis=1)
             stats={**selection_info,'entropy':float(distribution.entropy()[0]),
@@ -510,7 +512,8 @@ def run_battle(a, runtime, resources):
                    'wait_probability':float(probabilities[0]),
                    'slot_probabilities':slot_probabilities.tolist(),
                    'ability_probabilities':probabilities[2305:].tolist(),
-                   'selected_action_probability':float(probabilities[action])}
+                   'selected_action_probability':float(probabilities[action]),
+                   **({'behavior_log_probability':beh_logp} if beh_logp is not None else {})}
             inference_s=time.monotonic()-inference_t;frames+=1
             decoded=SchemaV4.decode_action(action)
             if decoded['kind']=='play':
@@ -541,6 +544,7 @@ def run_battle(a, runtime, resources):
                               input_quality=quality,
                               action_selection=selection_info,
                               proposal_log_probability=proposal_logp,
+                              behavior_log_probability=beh_logp,
                               rejected_entities=adapted.rejected_entities,
                               match_id=match_id,observed_monotonic=t,read_finished_monotonic=t+read_s,
                               inference_finished_monotonic=inference_t+inference_s,

@@ -1119,6 +1119,9 @@ class PersistentStateSelfplay:
         if isinstance(expand_path, (str, Path)) and str(expand_path).strip():
             base_league = _merge_expansion_decks(base_league, Path(expand_path), self.env.paths.tables)
         self.league, self.deck_names, self.decks, self.forms = _league_to_tuples(base_league, deck_path)
+        self.deck_towers: dict[str, str] = {
+            str(k): str(v) for k, v in (self.league.get("towers") or {}).items() if v
+        }
         self.deck_probabilities = deck_probabilities(self.league, self.deck_names)
         # Boost anti-swarm spell/splash opponent decks when learner plays focal decks so
         # fragile swarms (e.g. MinionHorde) cannot exploit spell-less mirror self-play.
@@ -1213,10 +1216,20 @@ class PersistentStateSelfplay:
                 self.level_profile_migrated = True
             saved_league = checkpoint.get("league_config")
             if saved_league is not None:
+                def _canonical_league(lg):
+                    dmap = lg.get("decks") or {}
+                    smap = lg.get("slots") or {}
+                    tmap = lg.get("towers") or {}
+                    return {
+                        "decks": {k: list(v) for k, v in dmap.items()},
+                        "slots": {k: list(smap.get(k, [0] * 8)) for k in dmap},
+                        "towers": {k: str(tmap[k]) for k in dmap if k in tmap and tmap[k]},
+                        "deck_sampling": lg.get("deck_sampling") or None,
+                    }
                 prev_names = list(saved_league.get("decks", {}))
-                if set(prev_names) != set(self.deck_names):
+                if _canonical_league(saved_league) != _canonical_league(self.league):
                     if not getattr(args, "expand_decks", False):
-                        raise ValueError("Resume decks differ (pass --expand-decks to add new decks)")
+                        raise ValueError("Resume league config (decks/slots/towers/sampling) differs (pass --expand-decks to add new decks)")
                     if not set(prev_names).issubset(set(self.deck_names)):
                         raise ValueError("--expand-decks requires retaining all prior checkpoint decks")
                     self.deck_pool_transitions.append(
@@ -1587,7 +1600,14 @@ class PersistentStateSelfplay:
                 else:
                     d0, d1 = opp_idx, focal_idx
             towers_arg = None
-            if getattr(self, "tower_troop_mixture", None) is not None:
+            name0, name1 = self.deck_names[d0], self.deck_names[d1]
+            dt = getattr(self, "deck_towers", None) or {}
+            if dt and (name0 in dt or name1 in dt):
+                mix = getattr(self, "tower_troop_mixture", None)
+                t0 = dt[name0] if name0 in dt else (str(self.rng.choice(mix[0], p=mix[1])) if mix is not None else "King_PrincessTowers")
+                t1 = dt[name1] if name1 in dt else (str(self.rng.choice(mix[0], p=mix[1])) if mix is not None else "King_PrincessTowers")
+                towers_arg = (t0, t1)
+            elif getattr(self, "tower_troop_mixture", None) is not None:
                 t_names, t_probs = self.tower_troop_mixture
                 t0 = str(self.rng.choice(t_names, p=t_probs))
                 t1 = str(self.rng.choice(t_names, p=t_probs))

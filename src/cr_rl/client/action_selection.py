@@ -378,8 +378,8 @@ def select_live_action(
     selection_mode="confidence",
     tempo_state: HazardTempoState | None = None,
 ):
-    """Select an action directly from model probabilities (`pure_argmax` / `pure_sample` use zero heuristics)."""
-    if selection_mode not in ("pure_argmax", "pure_sample", "policy_sample", "confidence", "argmax", "hazard"):
+    """Select an action directly from model probabilities (`pure_argmax` / `pure_sample` / `pure_factorized_sample` use zero heuristics)."""
+    if selection_mode not in ("pure_argmax", "pure_sample", "pure_factorized_sample", "policy_sample", "confidence", "argmax", "hazard"):
         raise ValueError("Unknown live selection mode")
     p = np.asarray(probabilities, dtype=np.float64).copy()
     legal = np.asarray(legal_mask, dtype=bool)
@@ -387,11 +387,24 @@ def select_live_action(
         raise ValueError("Expected finite nonnegative 2307-action probabilities")
     p[~legal] = 0
     if p.sum() <= 0:
-        return 0, {"spell_vetoed": False, "selection_reason": "no_legal_mass"}
+        if legal[0]:
+            return 0, {"spell_vetoed": False, "selection_reason": "no_legal_mass"}
+        legal_idx = np.flatnonzero(legal)
+        if len(legal_idx) == 0:
+            raise ValueError("Legal action mask has no legal actions")
+        fallback = int(legal_idx[0])
+        return fallback, {"spell_vetoed": False, "selection_reason": "no_legal_mass_fallback"}
     p /= p.sum()
 
-    if selection_mode == "pure_sample":
+    if selection_mode in ("pure_sample", "pure_factorized_sample"):
         rng = np.random.default_rng() if rng is None else rng
+        is_factorized = selection_mode == "pure_factorized_sample"
+        t_val = float(tile_temperature)
+        dec_ver = (
+            f"pure_factorized_sample_t{t_val:g}"
+            if is_factorized
+            else f"pure_sample_argmax_head_t{t_val:g}"
+        )
         wait_mass = float(p[0])
         tiles = p[1 : S.FIRST_ABILITY].reshape(4, S.TILES)
         slots = tiles.sum(-1)
@@ -401,45 +414,77 @@ def select_live_action(
         if non_wait_mass <= 0.0:
             return 0, {
                 "selection_mode": selection_mode,
+                "decoder_version": dec_ver,
                 "proposed_action": 0,
                 "proposed_action_probability": wait_mass,
+                "behavior_action_probability": wait_mass,
                 "spell_vetoed": False,
                 "selection_reason": "policy_wait",
             }
-        if legal[0] and float(rng.random()) < (wait_mass / (wait_mass + non_wait_mass)):
+        wait_gate_prob = wait_mass / (wait_mass + non_wait_mass)
+        if legal[0] and float(rng.random()) < wait_gate_prob:
             return 0, {
                 "selection_mode": selection_mode,
+                "decoder_version": dec_ver,
                 "proposed_action": 0,
                 "proposed_action_probability": wait_mass,
+                "behavior_action_probability": wait_gate_prob,
                 "spell_vetoed": False,
                 "selection_reason": "policy_wait",
             }
-        head_choice = int(np.argmax(non_wait_heads)) + 1
+        play_gate_prob = 1.0 - wait_gate_prob if legal[0] else 1.0
+        if is_factorized:
+            head_probs = non_wait_heads / non_wait_mass
+            head_idx = int(rng.choice(len(non_wait_heads), p=head_probs))
+            head_choice = head_idx + 1
+            head_cond_prob = float(head_probs[head_idx])
+        else:
+            head_choice = int(np.argmax(non_wait_heads)) + 1
+            head_cond_prob = 1.0
         if head_choice >= 5:
             ab_idx = head_choice - 5
             proposed = S.FIRST_ABILITY + ab_idx
             return proposed, {
                 "selection_mode": selection_mode,
+                "decoder_version": dec_ver,
                 "proposed_action": proposed,
                 "proposed_action_probability": float(p[proposed]),
+                "behavior_action_probability": float(play_gate_prob * head_cond_prob),
                 "spell_vetoed": False,
                 "selection_reason": "ability",
             }
         slot = head_choice - 1
         slot_legal = legal[1 + slot * S.TILES : 1 + (slot + 1) * S.TILES]
-        if tile_temperature <= 0:
+        if t_val <= 0.0:
             tile = int(np.argmax(np.where(slot_legal, tiles[slot], -np.inf)))
+            tile_cond_prob = 1.0
         else:
-            tp = np.where(slot_legal, tiles[slot], 0.0)
-            tp = np.power(np.maximum(tp, 0.0), 1.0 / max(1e-6, float(tile_temperature)))
-            tp /= tp.sum()
-            tile = int(rng.choice(S.TILES, p=tp))
+            tp_raw = np.where(slot_legal, tiles[slot], 0.0)
+            pos = slot_legal & (tp_raw > 0.0)
+            if not pos.any():
+                tile = int(np.argmax(np.where(slot_legal, tiles[slot], -np.inf)))
+                tile_cond_prob = 1.0
+            elif abs(t_val - 1.0) <= 1e-6:
+                tp = tp_raw / float(tp_raw.sum())
+                tile = int(rng.choice(S.TILES, p=tp))
+                tile_cond_prob = float(tp[tile])
+            else:
+                scaled = np.full(S.TILES, -np.inf, dtype=np.float64)
+                scaled[pos] = np.log(tp_raw[pos]) / max(1e-6, t_val)
+                scaled -= float(scaled[pos].max())
+                tp = np.zeros(S.TILES, dtype=np.float64)
+                tp[pos] = np.exp(scaled[pos])
+                tp /= float(tp.sum())
+                tile = int(rng.choice(S.TILES, p=tp))
+                tile_cond_prob = float(tp[tile])
         proposed = S.play_tile(slot, tile)
         return proposed, {
             "selection_mode": selection_mode,
+            "decoder_version": dec_ver,
             "proposed_action": proposed,
             "proposed_action_probability": float(p[proposed]),
             "selected_slot_probability": float(slots[slot]),
+            "behavior_action_probability": float(play_gate_prob * head_cond_prob * tile_cond_prob),
             "spell_vetoed": False,
             "selection_reason": "play",
         }

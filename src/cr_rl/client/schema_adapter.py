@@ -376,6 +376,8 @@ class NullsToSchemaV4Adapter:
     def normalize_name(self, raw_name: str | None) -> str | None:
         if not raw_name:
             return None
+        if raw_name in self.vocab.name_to_id or raw_name in self.catalog.cards:
+            return raw_name
         mapped = self.aliases.get(raw_name, raw_name)
         if mapped in self.vocab.name_to_id or mapped in self.catalog.cards:
             return mapped
@@ -1206,8 +1208,9 @@ class NullsToSchemaV4Adapter:
                     o[slot_at + 1] = 0
                     continue
                 buff = sorted_buffs[b_idx]
-                bname = self.aliases.get(buff.name, buff.name)
-                bid = self.vocab.buff_id(bname)
+                bid = self.vocab.buff_id(buff.name)
+                if bid == SchemaV4.UNKNOWN and buff.name in self.aliases:
+                    bid = self.vocab.buff_id(self.aliases[buff.name])
                 if bid == SchemaV4.UNKNOWN and buff.name:
                     self.unmatched_names.add(buff.name)
                 o[slot_at] = bid
