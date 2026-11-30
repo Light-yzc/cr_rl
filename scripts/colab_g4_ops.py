@@ -797,7 +797,7 @@ if vram_gib >= 70.0:
         frame_microbatch=1024 if vram_gib >= 88 else 512,
         actor_batch_size=4,
         critic_batch_size=8,
-        publication_interval=20,
+        publication_interval=40,
         keep_periodic_checkpoints=0,
         validation_interval=20,
         cache_state_frames=True,
