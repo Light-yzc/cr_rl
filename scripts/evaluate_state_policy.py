@@ -247,7 +247,10 @@ class BatchedArgmaxStream:
                 actions_t, self.state = self.model.step_argmax_fast(
                     *tensors, mask, state=self.state, hand_card_ids=hands, near_full_elixir=near_full
                 )
-                return actions_t.cpu().numpy().astype(np.int64, copy=False)
+                actions = actions_t.cpu().numpy().astype(np.int64, copy=False)
+                if not legal[np.arange(len(lanes)), actions].all():
+                    raise ValueError("Frozen policy selected an illegal action")
+                return actions, time.perf_counter() - started
             logp, _, self.state = self.model.step(
                 *tensors, mask, state=self.state, hand_card_ids=hands, compute_value=False
             )
