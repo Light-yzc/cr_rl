@@ -15,6 +15,13 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
+from .kda_triton import (
+    TRITON_AVAILABLE,
+    triton_kda_chunk_state,
+    triton_kda_intra_chunk,
+    triton_kda_step,
+)
+
 
 @dataclass(frozen=True)
 class StateTemporalConfig:
@@ -145,6 +152,17 @@ def _kda_recurrent_fp32(q, k, v, log_decay, beta, state, time_mask):
     if steps == 0:
         return v[:, :, :0], state
     if steps == 1:
+        if (
+            TRITON_AVAILABLE
+            and q.is_cuda
+            and not torch.is_grad_enabled()
+            and q.shape[-1] == 64
+            and v.shape[-1] == 64
+        ):
+            out0, state = triton_kda_step(
+                q[:, :, 0], k[:, :, 0], v[:, :, 0], log_decay[:, :, 0], beta[:, :, 0], state
+            )
+            return out0.unsqueeze(2), state
         decayed = state * log_decay[:, :, 0].exp().unsqueeze(-1)
         k0 = k[:, :, 0]
         predicted = torch.matmul(k0.unsqueeze(-2), decayed).squeeze(-2)
@@ -254,7 +272,61 @@ def _kda_chunk_wy_fp32(q, k, v, log_decay, beta, state, chunk_size):
     return output.reshape(B, H, N * L, V)[:, :, :T], cur
 
 
-def kda_chunk(q, k, v, log_decay, beta, state=None, time_mask=None, chunk_size=32, checkpoint_chunks=False):
+def _kda_chunk_triton_fp32(q, k, v, log_decay, beta, state, chunk_size):
+    """Exact fused Triton KDA chunk rule (L=32, K=64, V=64): zero 5D HBM, overflow-proof for any decay <= 0."""
+    B, H, T, K = q.shape
+    V = v.shape[-1]
+    if T == 0:
+        return v[:, :, :0], state
+    rem = T % chunk_size
+    pad = (chunk_size - rem) % chunk_size
+    if pad:
+        q = F.pad(q, (0, 0, 0, pad))
+        k = F.pad(k, (0, 0, 0, pad))
+        v = F.pad(v, (0, 0, 0, pad))
+        log_decay = F.pad(log_decay, (0, 0, 0, pad))
+        beta = F.pad(beta, (0, pad))
+    N = (T + pad) // chunk_size
+    L = chunk_size
+    qc = q.reshape(B, H, N, L, K)
+    kc = k.reshape(B, H, N, L, K)
+    vc = v.reshape(B, H, N, L, V)
+    dc = log_decay.reshape(B, H, N, L, K)
+    bc = beta.reshape(B, H, N, L)
+
+    cumulative = dc.cumsum(dim=-2)
+    kk, qk = triton_kda_intra_chunk(qc, kc, cumulative)
+    lower = bc.unsqueeze(-1) * kk
+    A_inv = _inv_unit_lower_tri(lower)
+
+    cum_exp = cumulative.exp()
+    k_scaled = kc * cum_exp
+    q_scaled = qc * cum_exp
+    U = torch.matmul(A_inv, bc.unsqueeze(-1) * vc)
+    P = torch.matmul(A_inv, bc.unsqueeze(-1) * k_scaled)
+
+    final_decay = cumulative[..., -1, :]
+    final_decay_exp = final_decay.exp()
+    decayed_keys_t = (kc * (final_decay.unsqueeze(-2) - cumulative).clamp_max(0).exp()).transpose(-1, -2)
+
+    states_all, writes_all, cur = triton_kda_chunk_state(U, P, decayed_keys_t, final_decay_exp, state)
+    output = torch.matmul(q_scaled, states_all) + torch.matmul(qk, writes_all)
+    return output.reshape(B, H, N * L, V)[:, :, :T], cur
+
+
+def kda_chunk(
+    q,
+    k,
+    v,
+    log_decay,
+    beta,
+    state=None,
+    time_mask=None,
+    chunk_size=32,
+    checkpoint_chunks=False,
+    *,
+    nonpositive_decay: bool = False,
+):
     """Exact block-parallel delta rule using a lower-triangular solve.
 
     Within a chunk, residual writes solve (I + C) e = beta (v - k A S0),
@@ -264,16 +336,48 @@ def kda_chunk(q, k, v, log_decay, beta, state=None, time_mask=None, chunk_size=3
     graph; callers can explicitly detach the returned state for truncated BPTT.
     """
     with torch.autocast(device_type=q.device.type, enabled=False):
-        return _kda_chunk_fp32(q, k, v, log_decay, beta, state, time_mask, chunk_size, checkpoint_chunks)
+        return _kda_chunk_fp32(
+            q,
+            k,
+            v,
+            log_decay,
+            beta,
+            state,
+            time_mask,
+            chunk_size,
+            checkpoint_chunks,
+            nonpositive_decay=nonpositive_decay,
+        )
 
 
-def _kda_chunk_fp32(q, k, v, log_decay, beta, state, time_mask, chunk_size, checkpoint_chunks=False):
+def _kda_chunk_fp32(
+    q,
+    k,
+    v,
+    log_decay,
+    beta,
+    state,
+    time_mask,
+    chunk_size,
+    checkpoint_chunks=False,
+    *,
+    nonpositive_decay: bool = False,
+):
     if chunk_size <= 0:
         raise ValueError("KDA chunk_size must be positive")
     q, k, v, log_decay, beta, state = _prepare_kda(
         q, k, v, log_decay, beta, state, time_mask
     )
     if not (checkpoint_chunks and torch.is_grad_enabled()):
+        if (
+            TRITON_AVAILABLE
+            and q.is_cuda
+            and chunk_size == 32
+            and q.shape[-1] == 64
+            and v.shape[-1] == 64
+            and (nonpositive_decay or not bool((log_decay > 0.0).any().item()))
+        ):
+            return _kda_chunk_triton_fp32(q, k, v, log_decay, beta, state, chunk_size)
         wy = _kda_chunk_wy_fp32(q, k, v, log_decay, beta, state, chunk_size)
         if wy is not None:
             return wy
@@ -352,8 +456,11 @@ class _KDALayer(nn.Module):
         # one-by-one triangular solve would add unnecessary kernel launches.
         recurrent = reference or length == 1
         function = kda_recurrent if recurrent else kda_chunk
-        kwargs = {} if recurrent else {"chunk_size": self.cfg.chunk_size,
-            "checkpoint_chunks": bool(getattr(self, "gradient_checkpointing", False))}
+        kwargs = {} if recurrent else {
+            "chunk_size": self.cfg.chunk_size,
+            "checkpoint_chunks": bool(getattr(self, "gradient_checkpointing", False)),
+            "nonpositive_decay": True,
+        }
         output, matrix = function(q, k, v, log_decay, beta, state.matrix, time_mask, **kwargs)
         output = self.output_norm(output.transpose(1, 2)).reshape(batch, length, self.cfg.width)
         output = output * self.gate(x).float().sigmoid()

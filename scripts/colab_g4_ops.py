@@ -35,6 +35,7 @@ SEED_SOURCE_RUN_NAME = "longrun_sparky_u1740_deepmcts"
 
 OVERLAY_SYNC_RELPATHS: tuple[str, ...] = (
     "src/cr_rl/client/action_selection.py",
+    "src/cr_rl/models/kda_triton.py",
     "src/cr_rl/models/state_policy.py",
     "src/cr_rl/models/state_temporal.py",
     "src/cr_rl/training/ppo.py",
