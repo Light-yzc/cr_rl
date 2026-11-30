@@ -89,8 +89,6 @@ def _aux_episode_batch_size(device, default_bs: int) -> int:
             return 1 if default_bs <= 6 else 2
         if vram_gib < 32.0:
             return min(default_bs, 2 if default_bs <= 6 else 4)
-        if vram_gib >= 70.0:
-            return 12 if default_bs <= 6 else 24
     return default_bs
 
 
