@@ -131,8 +131,10 @@ class PolicyStream:
         self.state=None
         self.history=deque(maxlen=model.cfg.context_len)
         self.decisions=0
+        self.sampling_seed=int(sampling_seed)
+        self.rng=np.random.default_rng(self.sampling_seed)
         self.generator=torch.Generator(device=self.device)
-        self.generator.manual_seed(sampling_seed)
+        self.generator.manual_seed(self.sampling_seed)
 
     def reset(self):
         self.state=None
@@ -197,6 +199,40 @@ class PolicyStream:
                     action = 1 + choice * 576 + int(slot_tiles[choice].argmax(dim=-1).item())
                 else:
                     action = 2305 + (choice - 4)
+        elif self.action_mode == "factorized_sample":
+            mask = torch.as_tensor(legal, device=self.device, dtype=torch.bool)
+            masked_1d = logp.reshape(-1).float().masked_fill(~mask, -torch.inf)
+            slot_tiles = masked_1d[1:2305].reshape(4, 576)
+            slot_lp = torch.logsumexp(slot_tiles, dim=-1)
+            macro_lp = torch.cat((masked_1d[0:1], slot_lp, masked_1d[2305:]), dim=-1)
+            macro_legal = torch.cat(
+                (mask[0:1], mask[1:2305].reshape(4, 576).any(dim=-1), mask[2305:]), dim=-1
+            )
+            p_macro = (
+                torch.nan_to_num(macro_lp.exp(), nan=0.0, posinf=0.0, neginf=0.0)
+                * macro_legal.float()
+            ).cpu().numpy().astype(np.float64, copy=False)
+            leg_idx = np.flatnonzero(macro_legal.cpu().numpy())
+            if len(leg_idx) == 0:
+                raise ValueError("Frozen policy received an all-illegal macro action mask")
+            p_leg = p_macro[leg_idx]
+            denom = float(p_leg.sum())
+            cdf = (
+                np.cumsum(p_leg / denom)
+                if (denom > 0.0 and np.isfinite(denom))
+                else np.cumsum(np.full(len(leg_idx), 1.0 / len(leg_idx), dtype=np.float64))
+            )
+            pos = int(np.searchsorted(cdf, float(self.rng.random()), side="right"))
+            if pos >= len(leg_idx):
+                pos = len(leg_idx) - 1
+            macro = int(leg_idx[pos])
+            if macro == 0:
+                action = 0
+            elif macro >= 5:
+                action = 2305 + (macro - 5)
+            else:
+                slot = macro - 1
+                action = 1 + slot * 576 + int(slot_tiles[slot].argmax(dim=-1).item())
         else:
             probabilities=logp.float().exp()
             action=int(torch.multinomial(probabilities,1,generator=self.generator).cpu().item())
@@ -207,17 +243,46 @@ class PolicyStream:
         return action,latency
 
 
-class BatchedArgmaxStream:
-    """Advance one frozen v3 policy across the active games of a wave."""
+class BatchedPolicyStream:
+    """Advance one frozen v3 policy across the active games of a wave.
 
-    def __init__(self, model, adapter, device, *, precision):
+    Supports `argmax`, `factorized_sample` (A1: 7-way head sample + argmax tile),
+    and `sample` (full joint two-stage sample). Per-lane RNGs are keyed by original
+    wave lane index so finishing games never perturb remaining lanes' RNG streams.
+    """
+
+    def __init__(
+        self,
+        model,
+        adapter,
+        device,
+        *,
+        precision,
+        action_mode: str = "argmax",
+        lane_seeds=None,
+    ):
+        if action_mode not in ("argmax", "factorized_sample", "sample"):
+            raise ValueError(f"Unsupported batched action_mode: {action_mode!r}")
         self.model = model
         self.adapter = adapter
         self.device = torch.device(device)
         self.precision = precision
+        self.action_mode = action_mode
         self.state = None
         self.lanes = None
         self.hand_indices = list(adapter.schema.header["hand_card"])
+        self.rngs = (
+            {i: np.random.default_rng(int(seed)) for i, seed in enumerate(lane_seeds)}
+            if lane_seeds is not None
+            else {}
+        )
+
+    def _lane_rng(self, lane_id: int) -> np.random.Generator:
+        rng = self.rngs.get(lane_id)
+        if rng is None:
+            rng = np.random.default_rng(lane_id)
+            self.rngs[lane_id] = rng
+        return rng
 
     @torch.inference_mode()
     def sample(self, raw, legal, lanes):
@@ -231,6 +296,12 @@ class BatchedArgmaxStream:
         hands = torch.as_tensor(raw[:, self.hand_indices], device=self.device)
         mask = torch.as_tensor(legal, device=self.device, dtype=torch.bool)
         near_full = None
+        u_macro = None
+        u_tile = None
+        if self.action_mode in ("factorized_sample", "sample"):
+            u_macro = np.array([self._lane_rng(int(l)).random() for l in lanes], dtype=np.float64)
+            if self.action_mode == "sample":
+                u_tile = np.array([self._lane_rng(int(l)).random() for l in lanes], dtype=np.float64)
         with torch.autocast(
             self.device.type,
             dtype=torch.bfloat16 if self.precision == "bf16" else torch.float16,
@@ -238,9 +309,25 @@ class BatchedArgmaxStream:
         ):
             if self.state is None:
                 self.state = self.model.initial_state(len(lanes), device=self.device)
-            if hasattr(self.model, "step_argmax_fast"):
+            if self.action_mode == "argmax" and hasattr(self.model, "step_argmax_fast"):
                 actions_t, self.state = self.model.step_argmax_fast(
                     *tensors, mask, state=self.state, hand_card_ids=hands, near_full_elixir=near_full
+                )
+                actions = actions_t.cpu().numpy().astype(np.int64, copy=False)
+                if not legal[np.arange(len(lanes)), actions].all():
+                    raise ValueError("Frozen policy selected an illegal action")
+                return actions, time.perf_counter() - started
+            if self.action_mode in ("factorized_sample", "sample") and hasattr(
+                self.model, "step_factorized_sample_fast"
+            ):
+                actions_t, _logp_t, self.state = self.model.step_factorized_sample_fast(
+                    *tensors,
+                    mask,
+                    state=self.state,
+                    hand_card_ids=hands,
+                    macro_uniforms=u_macro,
+                    tile_mode=("argmax" if self.action_mode == "factorized_sample" else "sample"),
+                    tile_uniforms=u_tile,
                 )
                 actions = actions_t.cpu().numpy().astype(np.int64, copy=False)
                 if not legal[np.arange(len(lanes)), actions].all():
@@ -253,28 +340,84 @@ class BatchedArgmaxStream:
             raise FloatingPointError("Nonfinite frozen-policy log probabilities")
         masked = logp.float().masked_fill(~mask, -torch.inf)
         bsz = len(lanes)
-        wait_lp = masked[:, 0:1].clone()
-        non_wait_lp = torch.logsumexp(masked[:, 1:], dim=-1, keepdim=True)
-        should_play = (~mask[:, 0:1]) | (non_wait_lp > wait_lp)
         slot_tiles = masked[:, 1:2305].reshape(bsz, 4, 576)
         slot_lp = torch.logsumexp(slot_tiles, dim=-1)
         abil_lp = masked[:, 2305:]
-        play_choice = torch.cat((slot_lp, abil_lp), dim=-1).argmax(dim=-1)
-        best_tile_per_slot = slot_tiles.argmax(dim=-1)
-        actions_t = torch.zeros(bsz, dtype=torch.long, device=self.device)
-        play_rows = should_play.squeeze(-1)
-        is_slot = play_rows & (play_choice < 4)
-        if is_slot.any():
-            sl = play_choice[is_slot]
-            tl = best_tile_per_slot[is_slot, sl]
-            actions_t[is_slot] = 1 + sl * 576 + tl
-        is_abil = play_rows & (play_choice >= 4)
-        if is_abil.any():
-            actions_t[is_abil] = 2305 + (play_choice[is_abil] - 4)
-        actions = actions_t.cpu().numpy()
+        if self.action_mode == "argmax":
+            wait_lp = masked[:, 0:1].clone()
+            non_wait_lp = torch.logsumexp(masked[:, 1:], dim=-1, keepdim=True)
+            should_play = (~mask[:, 0:1]) | (non_wait_lp > wait_lp)
+            play_choice = torch.cat((slot_lp, abil_lp), dim=-1).argmax(dim=-1)
+            best_tile_per_slot = slot_tiles.argmax(dim=-1)
+            actions_t = torch.zeros(bsz, dtype=torch.long, device=self.device)
+            play_rows = should_play.squeeze(-1)
+            is_slot = play_rows & (play_choice < 4)
+            if is_slot.any():
+                sl = play_choice[is_slot]
+                tl = best_tile_per_slot[is_slot, sl]
+                actions_t[is_slot] = 1 + sl * 576 + tl
+            is_abil = play_rows & (play_choice >= 4)
+            if is_abil.any():
+                actions_t[is_abil] = 2305 + (play_choice[is_abil] - 4)
+            actions = actions_t.cpu().numpy()
+        else:
+            macro_lp = torch.cat((masked[:, 0:1], slot_lp, abil_lp), dim=-1)
+            macro_legal = torch.cat(
+                (mask[:, 0:1], mask[:, 1:2305].reshape(bsz, 4, 576).any(dim=-1), mask[:, 2305:]), dim=-1
+            )
+            p_macro = (
+                torch.nan_to_num(macro_lp.exp(), nan=0.0, posinf=0.0, neginf=0.0)
+                * macro_legal.float()
+            ).cpu().numpy().astype(np.float64, copy=False)
+            leg_np = macro_legal.cpu().numpy()
+            actions = np.zeros(bsz, dtype=np.int64)
+            best_tiles_np = slot_tiles.argmax(dim=-1).cpu().numpy()
+            for b in range(bsz):
+                leg_idx = np.flatnonzero(leg_np[b])
+                p_leg = p_macro[b, leg_idx]
+                denom = float(p_leg.sum())
+                cdf = (
+                    np.cumsum(p_leg / denom)
+                    if (denom > 0.0 and np.isfinite(denom))
+                    else np.cumsum(np.full(len(leg_idx), 1.0 / len(leg_idx), dtype=np.float64))
+                )
+                pos = int(np.searchsorted(cdf, float(u_macro[b]), side="right"))
+                if pos >= len(leg_idx):
+                    pos = len(leg_idx) - 1
+                macro = int(leg_idx[pos])
+                if macro == 0:
+                    actions[b] = 0
+                elif macro >= 5:
+                    actions[b] = 2305 + (macro - 5)
+                else:
+                    slot = macro - 1
+                    if self.action_mode == "factorized_sample":
+                        actions[b] = 1 + slot * 576 + int(best_tiles_np[b, slot])
+                    else:
+                        t_leg = legal[b, 1 + slot * 576 : 1 + (slot + 1) * 576]
+                        t_idx = np.flatnonzero(t_leg)
+                        tp = np.exp(slot_tiles[b, slot, t_idx].cpu().numpy().astype(np.float64))
+                        tp = np.nan_to_num(tp, nan=0.0, posinf=0.0, neginf=0.0)
+                        td = float(tp.sum())
+                        tcdf = (
+                            np.cumsum(tp / td)
+                            if (td > 0.0 and np.isfinite(td))
+                            else np.cumsum(np.full(len(t_idx), 1.0 / len(t_idx), dtype=np.float64))
+                        )
+                        tpos = int(np.searchsorted(tcdf, float(u_tile[b]), side="right"))
+                        if tpos >= len(t_idx):
+                            tpos = len(t_idx) - 1
+                        actions[b] = 1 + slot * 576 + int(t_idx[tpos])
         if not legal[np.arange(bsz), actions].all():
             raise ValueError("Frozen policy selected an illegal action")
         return actions, time.perf_counter() - started
+
+
+class BatchedArgmaxStream(BatchedPolicyStream):
+    """Backwards-compatible alias for BatchedPolicyStream(action_mode='argmax')."""
+
+    def __init__(self, model, adapter, device, *, precision):
+        super().__init__(model, adapter, device, precision=precision, action_mode="argmax")
 
 
 def new_decision_audit():
@@ -338,10 +481,14 @@ def native_strategy_summary(audit):
 
 def evaluate_games(model, opponent, infos, league, matchups, args, *, env_factory=None):
     action_mode = getattr(args, "action_mode", "sample")
-    batch_argmax = getattr(args, "batch_argmax", False)
-    if batch_argmax:
-        if action_mode != "argmax":
-            raise ValueError("Batched evaluation requires argmax selection")
+    batch_argmax = bool(getattr(args, "batch_argmax", False))
+    batch_eval = bool(getattr(args, "batch_eval", False))
+    use_batched = batch_eval or batch_argmax
+    if batch_argmax and action_mode != "argmax":
+        raise ValueError("--batch-argmax requires argmax selection")
+    if use_batched:
+        if action_mode not in ("argmax", "factorized_sample", "sample"):
+            raise ValueError(f"Batched evaluation does not support action_mode={action_mode!r}")
         if not all(isinstance(policy, StateActorCritic) for policy in (model, opponent)):
             raise ValueError("Batched evaluation requires two architecture-v3 policies")
         if args.precision in ("fp16", "bf16") and torch.device(args.device).type != "cuda":
@@ -355,7 +502,7 @@ def evaluate_games(model, opponent, infos, league, matchups, args, *, env_factor
     for wave_start in range(0,len(matchups),args.envs):
         wave=matchups[wave_start:wave_start+args.envs]
         count=len(wave)
-        threads = min(count, max(12, (os.cpu_count() or 12) // 2)) if batch_argmax else count
+        threads = min(count, max(12, (os.cpu_count() or 12) // 2)) if use_batched else count
         with env_factory(count,threads,independent=True,arena="Arena_L",decision_ticks=DECISION_TICKS) as env:
             env.set_autoreset(False)
             seeds=[row["seed"] for row in wave]
@@ -366,7 +513,10 @@ def evaluate_games(model, opponent, infos, league, matchups, args, *, env_factor
             towers_map=league.get("towers") or {}
             towers=[(str(towers_map.get(row["deck0"],"King_PrincessTowers")),
                      str(towers_map.get(row["deck1"],"King_PrincessTowers"))) for row in wave] if towers_map else None
-            env.reset(seeds,deck0,deck1,forms0,forms1,towers=towers)
+            if towers is not None:
+                env.reset(seeds,deck0,deck1,forms0,forms1,towers=towers)
+            else:
+                env.reset(seeds,deck0,deck1,forms0,forms1)
             if hasattr(env,"metadata"):
                 metadata_path=args.out/f"simulator_wave_{wave_start:03d}.json"
                 atomic_json(metadata_path,{"decision_ticks":DECISION_TICKS,
@@ -395,9 +545,26 @@ def evaluate_games(model, opponent, infos, league, matchups, args, *, env_factor
                     warm_stream.reset()
                 torch.cuda.synchronize(args.device)
             streams=[]
-            if batch_argmax:
-                batches = [BatchedArgmaxStream(policy, adapter, args.device, precision=args.precision)
-                           for policy in (model, opponent)]
+            if use_batched:
+                learner_seeds = [
+                    args.sampling_seed + match["pair"] * 4 + match["learner_seat"] * 2 + 0
+                    for match in wave
+                ]
+                opponent_seeds = [
+                    args.sampling_seed + match["pair"] * 4 + match["learner_seat"] * 2 + 1
+                    for match in wave
+                ]
+                batches = [
+                    BatchedPolicyStream(
+                        policy,
+                        adapter,
+                        args.device,
+                        precision=args.precision,
+                        action_mode=action_mode,
+                        lane_seeds=seeds_for_role,
+                    )
+                    for policy, seeds_for_role in zip((model, opponent), (learner_seeds, opponent_seeds))
+                ]
                 learner_seats = np.array([match["learner_seat"] for match in wave])
             else:
                 for match in wave:
@@ -413,7 +580,7 @@ def evaluate_games(model, opponent, infos, league, matchups, args, *, env_factor
             for step in range(args.max_decisions):
                 actions=np.zeros((count,2),dtype=np.int32)
                 lanes = np.flatnonzero(active)
-                if batch_argmax:
+                if use_batched:
                     seats = learner_seats[lanes]
                     for batch, role_seats, latency in zip(
                         batches, (seats, 1 - seats), (candidate_latency, opponent_latency)
@@ -483,9 +650,78 @@ def evaluate_games(model, opponent, infos, league, matchups, args, *, env_factor
         "simulator_vector_step":latency_summary(simulator_latency),
         "simulator_metadata":simulator_metadata,
         "scope":"adapter/history construction, H2D, forward/state update, sampling and CPU action; "
-                + ("batched by policy, shared batch latency per active game" if batch_argmax
+                + ("batched by policy, shared batch latency per active game" if use_batched
                    else "CUDA synchronized, batch1 per independent stream")
                 + "; simulator measured separately"}
+
+
+def summarize_match_panel(valid: list[dict]) -> dict:
+    """Compute overall and learner-deck cohort metrics (W/D/L, half-point score, play rates)."""
+    def _bucket(rows: list[dict]) -> dict:
+        n = len(rows)
+        if not n:
+            return {
+                "games": 0,
+                "wins": 0,
+                "losses": 0,
+                "draws": 0,
+                "win_rate": None,
+                "score_rate": None,
+                "mean_crown_difference": None,
+                "learner_mean_card_requests": None,
+                "opponent_mean_card_requests": None,
+                "learner_zero_play_games": 0,
+                "opponent_zero_play_games": 0,
+            }
+        rews = [float(r["reward"]) for r in rows]
+        w = sum(r > 0 for r in rews)
+        l = sum(r < 0 for r in rews)
+        d = sum(r == 0 for r in rews)
+        cds = [float(r["crown_difference"]) for r in rows if "crown_difference" in r]
+        l_reqs = [int((r.get("decision_audit") or {}).get("learner", {}).get("card_requests", 0)) for r in rows]
+        o_reqs = [int((r.get("decision_audit") or {}).get("opponent", {}).get("card_requests", 0)) for r in rows]
+        return {
+            "games": n,
+            "wins": w,
+            "losses": l,
+            "draws": d,
+            "win_rate": w / n,
+            "score_rate": (w + 0.5 * d) / n,
+            "mean_crown_difference": float(np.mean(cds)) if cds else None,
+            "learner_mean_card_requests": float(np.mean(l_reqs)),
+            "opponent_mean_card_requests": float(np.mean(o_reqs)),
+            "learner_zero_play_games": sum(x == 0 for x in l_reqs),
+            "opponent_zero_play_games": sum(x == 0 for x in o_reqs),
+        }
+
+    overall = _bucket(valid)
+    request_gaps = [
+        (r.get("decision_audit") or {}).get("learner", {}).get("mean_card_request_interval_seconds")
+        for r in valid
+    ]
+    request_gaps = [gap for gap in request_gaps if gap is not None]
+    learner_decks = [
+        (r, str(r[f"deck{r['learner_seat']}"]))
+        for r in valid
+    ]
+    in_pool = [r for r, dk in learner_decks if not dk.startswith("holdout_")]
+    holdout = [r for r, dk in learner_decks if dk.startswith("holdout_")]
+    plain_sparky = [r for r, dk in learner_decks if dk == "user_giant_sparky_pump_horde_plain"]
+    return {
+        "win_rate": overall["win_rate"],
+        "score_rate": overall["score_rate"],
+        "mean_crown_difference": overall["mean_crown_difference"],
+        "mean_card_request_interval_seconds": float(np.mean(request_gaps)) if request_gaps else None,
+        "learner_mean_card_requests": overall["learner_mean_card_requests"],
+        "opponent_mean_card_requests": overall["opponent_mean_card_requests"],
+        "learner_zero_play_games": overall["learner_zero_play_games"],
+        "opponent_zero_play_games": overall["opponent_zero_play_games"],
+        "by_cohort": {
+            "in_pool": _bucket(in_pool),
+            "holdout": _bucket(holdout),
+            "plain_sparky": _bucket(plain_sparky),
+        },
+    }
 
 
 def main():
@@ -501,14 +737,16 @@ def main():
     # A single lane is useful for local replay preview: with autoreset disabled,
     # finished lanes must not be stepped again by the vector backend.
     parser.add_argument("--envs",type=int,default=2,
-                        help="Parallel games per wave (1, 2 or 4; up to 32 with --batch-argmax)")
+                        help="Parallel games per wave (1, 2 or 4; up to 32 with --batch-eval/--batch-argmax)")
     parser.add_argument("--device",default="cuda")
     parser.add_argument("--precision",choices=("fp16","bf16","fp32"),default="fp16")
     parser.add_argument("--max-decisions",type=int,default=1500,
         help="Hard failure after 600 simulated seconds by default; unfinished games are invalid")
     parser.add_argument("--sampling-seed",type=int,default=20261110)
-    parser.add_argument("--action-mode", choices=("sample", "argmax"), default="sample",
-                        help="Action selection for both seats on the fixed paired panel")
+    parser.add_argument("--action-mode", choices=("sample", "argmax", "factorized_sample"), default="sample",
+                        help="Action selection for both seats on the fixed paired panel (factorized_sample = A1)")
+    parser.add_argument("--batch-eval",action="store_true",
+                        help="Use batched inference for two v3 policies (supports argmax, factorized_sample, sample)")
     parser.add_argument("--batch-argmax",action="store_true",
                         help="Use batched inference for two v3 policies with --action-mode argmax")
     parser.add_argument("--simulator-seed-base",type=int,default=1000000)
@@ -517,10 +755,13 @@ def main():
     parser.add_argument("--no-file-hashes",action="store_true",
                         help="Skip file digests for periodic evaluation of immutable local snapshots")
     args=parser.parse_args()
+    use_batched = bool(args.batch_eval or args.batch_argmax)
     if args.batch_argmax and (args.action_mode != "argmax" or not 1 <= args.envs <= 32):
         parser.error("--batch-argmax requires --action-mode argmax and 1 to 32 environments")
-    if not args.batch_argmax and args.envs not in (1, 2, 4):
-        parser.error("--envs must be 1, 2 or 4 unless --batch-argmax is enabled")
+    if args.batch_eval and not 1 <= args.envs <= 32:
+        parser.error("--batch-eval requires 1 to 32 environments")
+    if not use_batched and args.envs not in (1, 2, 4):
+        parser.error("--envs must be 1, 2 or 4 unless --batch-eval or --batch-argmax is enabled")
     if args.no_file_hashes and (args.native_audit or args.policy_placement_decoder):
         parser.error("--no-file-hashes requires --no-native-audit and no decoder override")
     def signature(path):
@@ -549,15 +790,17 @@ def main():
     latency=evaluate_games(model,opponent,[model_info,opponent_info],league,matchups,args)
     valid=[row for row in matchups if row.get("valid")]
     rewards=[row["reward"] for row in valid]
-    crown_differences = [row["crown_difference"] for row in valid if "crown_difference" in row]
-    request_gaps = [row["decision_audit"]["learner"].get("mean_card_request_interval_seconds")
-                    for row in valid]
-    request_gaps = [gap for gap in request_gaps if gap is not None]
-    panel_metrics = {
-        "win_rate": sum(r > 0 for r in rewards) / len(rewards) if rewards else None,
-        "mean_crown_difference": float(np.mean(crown_differences)) if crown_differences else None,
-        "mean_card_request_interval_seconds": float(np.mean(request_gaps)) if request_gaps else None,
-    }
+    panel_metrics = summarize_match_panel(valid)
+    protocol_version = {
+        "factorized_sample": "v2_factorized_a1",
+        "argmax": "v1_argmax",
+        "sample": "v1_sample",
+    }[args.action_mode]
+    sampling_protocol = {
+        "argmax": "WAIT vs total-PLAY argmax in each seat (no forced-elixir override)",
+        "factorized_sample": "Dual-sided A1: 7-way legal head sample + argmax legal tile; fixed per-game/role RNG",
+        "sample": "Independent per-game/role RNG; stable across wave sizes",
+    }[args.action_mode]
     if policy_id!=identity(args.policy) or opponent_id!=identity(args.opponent):
         raise ValueError("Checkpoint changed during frozen evaluation")
     if args.policy_placement_decoder and decoder_sha256 != file_sha256(args.policy_placement_decoder):
@@ -571,9 +814,9 @@ def main():
         "policy":model_info,"opponent":opponent_info,"decision_ticks":DECISION_TICKS,
         "pair_count":args.pairs,"pair_start":args.pair_start,"pairing_seed":args.pairing_seed,
         "simulator_seed_base":args.simulator_seed_base,"sampling_seed":args.sampling_seed,
-        "action_mode":args.action_mode,"batch_argmax":args.batch_argmax,
-        "sampling_protocol":("WAIT vs total-PLAY argmax in each seat (no forced-elixir override)" if args.action_mode == "argmax"
-                             else "Independent torch generator per physical game/role; stable across wave sizes"),
+        "protocol_version":protocol_version,
+        "action_mode":args.action_mode,"batch_eval":use_batched,"batch_argmax":args.batch_argmax,
+        "sampling_protocol":sampling_protocol,
         "protocol":"Fixed physical decks and seeds, paired policy-seat swap",
         **panel_metrics,
         "envs":args.envs,"precision":args.precision,"max_decisions":args.max_decisions,
@@ -594,7 +837,7 @@ def main():
     summary={"evaluation":str(evaluation),"evaluation_sha256":None if args.no_file_hashes else file_sha256(evaluation),
         "native_audited":False,"latency":latency,"games":len(valid),
         "wins":result["wins"],"losses":result["losses"],"draws":result["draws"],
-        "action_mode":args.action_mode,**panel_metrics}
+        "protocol_version":protocol_version,"action_mode":args.action_mode,**panel_metrics}
     if args.native_audit:
         audit_path=args.out/"execution_audit.json"
         command=[sys.executable,str(Path(__file__).with_name("audit_policy_replays.py")),

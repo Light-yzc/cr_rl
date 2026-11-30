@@ -141,6 +141,120 @@ class StateEvaluationTests(unittest.TestCase):
                 torch.testing.assert_close(batch.state.temporal.layers[0].matrix[j],
                     streams[lane].state.temporal.layers[0].matrix[0], atol=1e-5, rtol=1e-5)
 
+    def test_batched_factorized_sample_matches_single_streams_bit_for_bit_across_compaction(self):
+        torch.manual_seed(11)
+        temporal = StateTemporalConfig(width=8, heads=2, kv_heads=1, head_dim=4,
+            pattern=('kda', 'gqa'), ffn_multiplier=1, cache_initial_capacity=2)
+        model = StateActorCritic(configuration(), temporal, decision_ticks=8).eval()
+        adapter = CrForgeObservationAdapter(schema(), 16)
+        seeds = [101, 202, 303]
+        batch = evaluation.BatchedPolicyStream(
+            model, adapter, 'cpu', precision='fp32', action_mode='factorized_sample', lane_seeds=seeds
+        )
+        streams = [
+            evaluation.PolicyStream(
+                model, adapter, 'cpu', precision='fp32', sampling_seed=s, action_mode='factorized_sample'
+            )
+            for s in seeds
+        ]
+        raw, legal = raw_values()
+        observations = np.stack([raw.copy() for _ in streams])
+        observations[:, schema().header['elixir'][0]] = [100000, 55000, 80000]
+        masks = np.stack([legal.copy() for _ in streams])
+        # Enable multiple card slots and tiles so non-WAIT sampling is actively exercised
+        masks[0, 1:15] = True
+        masks[0, 1 + 576 : 1 + 576 + 10] = True
+        masks[1, 1 + 2 * 576 : 1 + 2 * 576 + 12] = True
+        masks[2, 1 : 20] = True
+        masks[2, 1 + 3 * 576 : 1 + 3 * 576 + 8] = True
+        for step, ids in enumerate(([0, 1, 2], [0, 1, 2], [0, 2], [2], [2])):
+            lanes = np.array(ids)
+            actions, _ = batch.sample(observations[lanes], masks[lanes], lanes)
+            expected = [streams[i].sample(observations[i], masks[i])[0] for i in lanes]
+            self.assertEqual(actions.tolist(), expected)
+            self.assertEqual(batch.state.temporal.positions.tolist(), [step + 1] * len(ids))
+
+    def test_factorized_sample_matches_live_a1_distribution_and_tiles(self):
+        from cr_rl.client.action_selection import select_live_action
+        torch.manual_seed(17)
+        temporal = StateTemporalConfig(width=8, heads=2, kv_heads=1, head_dim=4,
+            pattern=('gqa',), ffn_multiplier=1, cache_initial_capacity=2)
+        model = StateActorCritic(configuration(), temporal, decision_ticks=8).eval()
+        adapter = CrForgeObservationAdapter(schema(), 16)
+        raw, legal = raw_values()
+        legal[1 : 1 + 4 * 576] = True
+        obs_t = [torch.as_tensor(v) for v in adapter(raw[None])]
+        hands = torch.as_tensor(raw[list(schema().header['hand_card'])][None])
+        legal_t = torch.as_tensor(legal[None], dtype=torch.bool)
+        with torch.inference_mode():
+            logp, _, _ = model.step(*obs_t, legal_t, state=model.initial_state(1, device='cpu'),
+                                    hand_card_ids=hands, compute_value=False)
+        probs = logp[0].exp().numpy().astype(np.float64)
+        probs /= probs.sum()
+        # Compare 4000 draws from live A1 vs step_factorized_sample_fast(tile_mode='argmax')
+        rng_live = np.random.default_rng(77)
+        rng_eval = np.random.default_rng(88)
+        n = 4000
+        live_heads = np.zeros(7, dtype=np.int64)
+        eval_heads = np.zeros(7, dtype=np.int64)
+        live_tile_by_slot = {}
+        eval_tile_by_slot = {}
+        u_eval = rng_eval.random(n)
+        for i in range(n):
+            a_live, _ = select_live_action(
+                probs, legal, raw, ['A', 'B', 'C', 'D'],
+                selection_mode='pure_factorized_sample', tile_temperature=0.0, rng=rng_live,
+            )
+            if a_live == 0:
+                live_heads[0] += 1
+            elif a_live >= 2305:
+                live_heads[5 + (a_live - 2305)] += 1
+            else:
+                sl, tl = divmod(a_live - 1, 576)
+                live_heads[1 + sl] += 1
+                live_tile_by_slot[sl] = tl
+        with torch.inference_mode():
+            st0 = model.initial_state(1, device='cpu')
+            for i in range(n):
+                act_t, _, _ = model.step_factorized_sample_fast(
+                    *obs_t, legal_t, state=st0, hand_card_ids=hands,
+                    macro_uniforms=np.array([u_eval[i]]), tile_mode='argmax',
+                )
+                a_ev = int(act_t[0].item())
+                if a_ev == 0:
+                    eval_heads[0] += 1
+                elif a_ev >= 2305:
+                    eval_heads[5 + (a_ev - 2305)] += 1
+                else:
+                    sl, tl = divmod(a_ev - 1, 576)
+                    eval_heads[1 + sl] += 1
+                    eval_tile_by_slot[sl] = tl
+        # Exact argmax tile match for every sampled card slot
+        for sl in set(live_tile_by_slot) & set(eval_tile_by_slot):
+            self.assertEqual(live_tile_by_slot[sl], eval_tile_by_slot[sl])
+        # 7-way head frequencies agree within 3% statistical tolerance
+        max_diff = float(np.abs(live_heads / n - eval_heads / n).max())
+        self.assertLess(max_diff, 0.03)
+
+    def test_summarize_match_panel_splits_learner_cohorts(self):
+        rows = [
+            {'learner_seat': 0, 'deck0': 'user_giant_sparky_pump_horde_plain', 'deck1': 'holdout_a',
+             'reward': 1.0, 'crown_difference': 1, 'decision_audit': {'learner': {'card_requests': 20}, 'opponent': {'card_requests': 18}}},
+            {'learner_seat': 1, 'deck0': 'user_giant_sparky_pump_horde_plain', 'deck1': 'holdout_a',
+             'reward': 0.0, 'crown_difference': 0, 'decision_audit': {'learner': {'card_requests': 22}, 'opponent': {'card_requests': 21}}},
+            {'learner_seat': 0, 'deck0': 'eval_inpool_hog_26_eh', 'deck1': 'holdout_b',
+             'reward': -1.0, 'crown_difference': -1, 'decision_audit': {'learner': {'card_requests': 0}, 'opponent': {'card_requests': 19}}},
+        ]
+        summary = evaluation.summarize_match_panel(rows)
+        self.assertAlmostEqual(summary['win_rate'], 1 / 3)
+        self.assertAlmostEqual(summary['score_rate'], 0.5)
+        self.assertEqual(summary['learner_zero_play_games'], 1)
+        self.assertEqual(summary['by_cohort']['in_pool']['games'], 2)
+        self.assertEqual(summary['by_cohort']['holdout']['games'], 1)
+        self.assertAlmostEqual(summary['by_cohort']['holdout']['score_rate'], 0.5)
+        self.assertEqual(summary['by_cohort']['plain_sparky']['games'], 1)
+        self.assertAlmostEqual(summary['by_cohort']['plain_sparky']['win_rate'], 1.0)
+
     def test_contract_does_not_require_equal_temporal_architectures(self):
         a=configuration();b=replace(a,temporal_dim=16,temporal_layers=3,context_len=128)
         evaluation.check_policy_compatibility(a,b)

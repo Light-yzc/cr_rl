@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, replace
 import os
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -586,6 +587,155 @@ class StateActorCritic(_RecurrentStateMixin, ActorCritic):
         if is_abil.any():
             actions[is_abil] = 2305 + (play_choice[is_abil] - 4)
         return actions, memory
+
+    def step_factorized_sample_fast(
+        self,
+        header,
+        entities,
+        entity_mask,
+        legal_action_mask,
+        *,
+        state=None,
+        hand_card_ids=None,
+        macro_uniforms=None,
+        tile_mode: str = "argmax",
+        tile_uniforms=None,
+    ):
+        """Exact two-stage factorized sampler (A1 with tile_mode='argmax', full joint with 'sample').
+
+        Draws once from the legal 7-way macro head (WAIT / 4 card slots / 2 abilities)
+        using caller-supplied per-lane uniforms so each game's RNG stream stays strictly
+        independent under batch compaction. Skips placement on WAIT/ability and computes
+        only the selected card slot on PLAY.
+        """
+        if tile_mode not in ("argmax", "sample"):
+            raise ValueError(f"Unsupported tile_mode: {tile_mode!r}")
+        if getattr(self, "ppo_actor_fp32", False):
+            with torch.autocast(header.device.type, enabled=False):
+                return self._step_factorized_sample_fast_impl(
+                    header,
+                    entities,
+                    entity_mask,
+                    legal_action_mask,
+                    state=state,
+                    hand_card_ids=hand_card_ids,
+                    macro_uniforms=macro_uniforms,
+                    tile_mode=tile_mode,
+                    tile_uniforms=tile_uniforms,
+                )
+        return self._step_factorized_sample_fast_impl(
+            header,
+            entities,
+            entity_mask,
+            legal_action_mask,
+            state=state,
+            hand_card_ids=hand_card_ids,
+            macro_uniforms=macro_uniforms,
+            tile_mode=tile_mode,
+            tile_uniforms=tile_uniforms,
+        )
+
+    def _step_factorized_sample_fast_impl(
+        self,
+        header,
+        entities,
+        entity_mask,
+        legal_action_mask,
+        *,
+        state=None,
+        hand_card_ids=None,
+        macro_uniforms=None,
+        tile_mode: str = "argmax",
+        tile_uniforms=None,
+    ):
+        card_logp, card_legal, tile_legal, _legal_t, context, token, flat_e, flat_m, card_features, hands, memory = (
+            self._step_card_logp(
+                header, entities, entity_mask, legal_action_mask, state=state, hand_card_ids=hand_card_ids
+            )
+        )
+        if not torch.isfinite(card_logp).all():
+            raise FloatingPointError("Nonfinite frozen-policy card log probabilities")
+        batch = card_logp.shape[0]
+        dev = card_logp.device
+
+        probs_np = (
+            torch.nan_to_num(card_logp.float().exp(), nan=0.0, posinf=0.0, neginf=0.0)
+            * card_legal.float()
+        ).cpu().numpy().astype(np.float64, copy=False)
+        legal_np = card_legal.cpu().numpy()
+        if macro_uniforms is None:
+            u_macro = np.random.default_rng().random(batch)
+        else:
+            u_macro = np.asarray(macro_uniforms, dtype=np.float64).reshape(batch)
+
+        macro_np = np.zeros(batch, dtype=np.int64)
+        for b in range(batch):
+            leg_idx = np.flatnonzero(legal_np[b])
+            if len(leg_idx) == 0:
+                raise ValueError("Policy step received an all-illegal macro action mask")
+            p_leg = probs_np[b, leg_idx]
+            denom = float(p_leg.sum())
+            if denom > 0.0 and np.isfinite(denom):
+                cdf = np.cumsum(p_leg / denom)
+            else:
+                cdf = np.cumsum(np.full(len(leg_idx), 1.0 / len(leg_idx), dtype=np.float64))
+            pos = int(np.searchsorted(cdf, float(u_macro[b]), side="right"))
+            if pos >= len(leg_idx):
+                pos = len(leg_idx) - 1
+            macro_np[b] = int(leg_idx[pos])
+
+        macro = torch.as_tensor(macro_np, dtype=torch.long, device=dev)
+        actions = torch.zeros(batch, dtype=torch.long, device=dev)
+        chosen_logp = card_logp.float().gather(-1, macro[:, None]).squeeze(-1)
+        actions = torch.where(macro >= 5, 2305 + (macro - 5), actions)
+
+        play_mask = (macro >= 1) & (macro <= 4)
+        if play_mask.any():
+            play_rows = play_mask.nonzero().flatten()
+            chosen_slots = macro[play_rows] - 1
+            slot_logits = self._eval_selected_slot_tiles(
+                play_rows, chosen_slots, context, token, flat_e, flat_m, card_features, hands
+            )
+            if not torch.isfinite(slot_logits).all():
+                raise FloatingPointError("Nonfinite frozen-policy tile logits")
+            slot_leg = tile_legal[play_rows, chosen_slots]
+            if tile_mode == "argmax":
+                best_tiles = slot_logits.masked_fill(~slot_leg, -torch.inf).argmax(dim=-1)
+                actions[play_rows] = 1 + chosen_slots * 576 + best_tiles
+                # Deterministic tile choice has conditional log-probability 0.0 (A1 behavior logp = macro logp).
+            else:
+                tile_lp = torch.log_softmax(slot_logits.masked_fill(~slot_leg, -1e9), dim=-1)
+                tile_lp = tile_lp.masked_fill(~slot_leg, -1e9)
+                t_probs_np = (
+                    torch.nan_to_num(tile_lp.float().exp(), nan=0.0, posinf=0.0, neginf=0.0)
+                    * slot_leg.float()
+                ).cpu().numpy().astype(np.float64, copy=False)
+                t_leg_np = slot_leg.cpu().numpy()
+                play_rows_cpu = play_rows.cpu().numpy()
+                if tile_uniforms is None:
+                    u_tile_all = np.random.default_rng().random(batch)
+                else:
+                    u_tile_all = np.asarray(tile_uniforms, dtype=np.float64).reshape(batch)
+                tiles_np = np.zeros(len(play_rows_cpu), dtype=np.int64)
+                for j, row_b in enumerate(play_rows_cpu):
+                    t_leg_idx = np.flatnonzero(t_leg_np[j])
+                    if len(t_leg_idx) == 0:
+                        raise ValueError("Selected card slot has no legal tiles")
+                    tp = t_probs_np[j, t_leg_idx]
+                    td = float(tp.sum())
+                    if td > 0.0 and np.isfinite(td):
+                        tcdf = np.cumsum(tp / td)
+                    else:
+                        tcdf = np.cumsum(np.full(len(t_leg_idx), 1.0 / len(t_leg_idx), dtype=np.float64))
+                    tpos = int(np.searchsorted(tcdf, float(u_tile_all[row_b]), side="right"))
+                    if tpos >= len(t_leg_idx):
+                        tpos = len(t_leg_idx) - 1
+                    tiles_np[j] = int(t_leg_idx[tpos])
+                tiles = torch.as_tensor(tiles_np, dtype=torch.long, device=dev)
+                actions[play_rows] = 1 + chosen_slots * 576 + tiles
+                chosen_logp[play_rows] = chosen_logp[play_rows] + tile_lp.float().gather(-1, tiles[:, None]).squeeze(-1)
+
+        return actions, chosen_logp.float(), memory
 
     def migrate_bc_representation(self, source):
         """Copy matching entity/action tensors, never old temporal weights/moments."""

@@ -47,6 +47,8 @@ def ppo_command(root, config, *, out=None, resume=None):
         command.append('--cache-reference')
     if config.get('validation_argmax_lanes', 0):
         command += ['--validation-argmax-lanes', str(config['validation_argmax_lanes'])]
+    if config.get('validation_action_mode'):
+        command += ['--validation-action-mode', str(config['validation_action_mode'])]
     for key in ('gamma','gae_lambda','critic_gae_lambda','army_reward','princess_reward',
                 'king_reward','crown_reward','overflow_penalty','entropy_coef',
                 'card_entropy_coef','tile_entropy_coef','anchor_kl_coef','reference_kl_coef',

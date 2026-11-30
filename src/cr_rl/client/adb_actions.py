@@ -165,7 +165,7 @@ class AdbActionBridge:
 
     def resolve(self, status: str):
         """Caller must supply actual game evidence or explicitly mark timeout."""
-        if status not in ('confirmed', 'rejected', 'timed_out') or self.pending is None:
+        if status not in ('confirmed', 'confirmed_late', 'rejected', 'timed_out', 'watchdog_unresolved') or self.pending is None:
             raise ValueError('A pending action and valid resolution required')
         result = {**self.pending, 'status': status}
         self.pending = None

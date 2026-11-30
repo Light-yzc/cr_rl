@@ -3979,13 +3979,29 @@ class PersistentStateSelfplay:
                 payload = json.loads(eval_path.read_text(encoding="utf-8"))
                 games = int(payload.get("games", 0))
                 wins = int(payload.get("wins", 0))
+                losses = int(payload.get("losses", 0))
+                draws = int(payload.get("draws", max(0, games - wins - losses)))
                 if games > 0:
                     parsed = {
                         "wins": wins,
+                        "losses": losses,
+                        "draws": draws,
                         "games": games,
                         "win_rate": wins / games,
+                        "score_rate": float(payload.get("score_rate", (wins + 0.5 * draws) / games)),
                         "invalid_games": int(payload.get("invalid_games", 0)),
                     }
+                    for extra_k in (
+                        "protocol_version",
+                        "action_mode",
+                        "learner_mean_card_requests",
+                        "opponent_mean_card_requests",
+                        "learner_zero_play_games",
+                        "opponent_zero_play_games",
+                        "by_cohort",
+                    ):
+                        if payload.get(extra_k) is not None:
+                            parsed[extra_k] = payload[extra_k]
                     budget_passed = payload.get("candidate_inference_budget_passed")
                     if budget_passed is not None:
                         parsed["budget_passed"] = bool(budget_passed)
@@ -4066,7 +4082,8 @@ class PersistentStateSelfplay:
                 "--no-native-audit",
             ]
             if argmax_lanes:
-                cmd.extend(("--action-mode", "argmax", "--batch-argmax"))
+                val_mode = str(getattr(self.args, "validation_action_mode", "factorized_sample") or "factorized_sample")
+                cmd.extend(("--action-mode", val_mode, "--batch-eval"))
             if getattr(self.args, "no_backup_hash", False):
                 cmd.append("--no-file-hashes")
             specs.append((label, target, cmd))
@@ -4155,26 +4172,32 @@ class PersistentStateSelfplay:
         if bc_games <= 0 or bc_res.get("error"):
             return
         bc_wr = float(bc_res.get("win_rate", 0.0) or 0.0)
+        bc_score = float(bc_res.get("score_rate", bc_wr) or 0.0)
         hist_res = results.get("history", {})
         hist_games = int(hist_res.get("games", 0) or 0)
-        hist_wr = (
-            float(hist_res.get("win_rate", 0.0) or 0.0)
-            if hist_games > 0 and not hist_res.get("error")
-            else -1.0
-        )
+        has_hist = hist_games > 0 and not hist_res.get("error")
+        hist_wr = float(hist_res.get("win_rate", 0.0) or 0.0) if has_hist else -1.0
+        hist_score = float(hist_res.get("score_rate", hist_wr) or 0.0) if has_hist else -1.0
+        protocol_version = str(bc_res.get("protocol_version") or "v1_argmax")
+        combined_score = (0.5 * (bc_score + hist_score)) if has_hist else bc_score
+        curr_key = (combined_score, hist_score, bc_score)
 
         best_meta_path = self.out / "best_validation.json"
-        prev_score: tuple[float, float] | None = None
+        prev_key: tuple[float, float, float] | None = None
         if best_meta_path.is_file():
             try:
                 prev = json.loads(best_meta_path.read_text(encoding="utf-8"))
-                prev_score = (
-                    float(prev.get("bc_win_rate", -1.0)),
-                    float(prev.get("history_win_rate", -1.0)),
-                )
+                prev_proto = str(prev.get("protocol_version") or "v1_argmax")
+                if prev_proto == protocol_version:
+                    p_bc = float(prev.get("bc_score_rate", prev.get("bc_win_rate", -1.0)))
+                    p_hist = float(prev.get("history_score_rate", prev.get("history_win_rate", -1.0)))
+                    p_comb = float(
+                        prev.get("combined_score_rate", 0.5 * (p_bc + p_hist) if p_hist >= 0.0 else p_bc)
+                    )
+                    prev_key = (p_comb, p_hist, p_bc)
             except (OSError, json.JSONDecodeError, TypeError, ValueError):
-                prev_score = None
-        if prev_score is not None and (bc_wr, hist_wr) < prev_score:
+                prev_key = None
+        if prev_key is not None and curr_key < prev_key:
             return
 
         ppo_src = self.out / "ppo_latest.pt"
@@ -4189,6 +4212,10 @@ class PersistentStateSelfplay:
             best_meta_path,
             {
                 "update": int(self.update),
+                "protocol_version": protocol_version,
+                "combined_score_rate": combined_score,
+                "bc_score_rate": bc_score,
+                "history_score_rate": hist_score,
                 "bc_win_rate": bc_wr,
                 "history_win_rate": hist_wr,
                 "results": results,

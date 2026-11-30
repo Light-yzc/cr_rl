@@ -1637,7 +1637,10 @@ def main() -> None:
     parser.add_argument("--validation-pairs", type=int, default=5,
                         help="v3: paired games per validation opponent (5 gives 10 games)")
     parser.add_argument("--validation-argmax-lanes", type=int, default=0,
-                        help="Batch deterministic validation across this many lanes (0 keeps the default evaluator)")
+                        help="Batch validation across this many lanes (0 keeps single-stream evaluator)")
+    parser.add_argument("--validation-action-mode", choices=("factorized_sample", "sample", "argmax"),
+                        default="factorized_sample",
+                        help="Action selection mode for batched periodic validation (factorized_sample = A1)")
     parser.add_argument("--validation-decks", type=Path,
                         help="v3: fixed deck manifest for sparse validation")
     parser.add_argument("--validation-history", type=Path, default=None,

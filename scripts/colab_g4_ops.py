@@ -35,6 +35,8 @@ SEED_SOURCE_RUN_NAME = "longrun_sparky_u1740_deepmcts"
 
 OVERLAY_SYNC_RELPATHS: tuple[str, ...] = (
     "src/cr_rl/client/action_selection.py",
+    "src/cr_rl/client/adb_actions.py",
+    "src/cr_rl/client/live_control.py",
     "src/cr_rl/client/schema_adapter.py",
     "src/cr_rl/envs/crforge.py",
     "src/cr_rl/models/kda_triton.py",
@@ -887,6 +889,7 @@ if "plan_b" in RUN_NAME:
     profile_tag = f"{{profile_tag}}_plan_b_sym32"
     cfg.update(
         ppo_only=True,
+        validation_action_mode="factorized_sample",
         decks=str(ROOT / "configs/decks_plan_b_symmetric_32.yaml"),
         validation_decks=str(ROOT / "configs/decks_eval_plan_b.yaml"),
         expand_decks=None,
@@ -903,6 +906,9 @@ if "plan_b" in RUN_NAME:
         awbc=False,
         replay_start_dataset=None,
         replay_start_prob=0.0,
+        resume_actor_learning_rate=None,
+        resume_critic_learning_rate=None,
+        override_adaptive_actor_lr=False,
     )
 
 (PREP / "cr_train_config.json").write_text(json.dumps(cfg, indent=2) + "\\n")

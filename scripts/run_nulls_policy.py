@@ -344,6 +344,8 @@ def run_battle(a, runtime, resources):
     bridge=AdbActionBridge(mumu_900x1600_calibration(a.serial,validated=True,ability_points=ability_points),
         adb=a.adb,state_source=lambda:current,max_age=a.max_state_age,tap_transport=touch)
     pending=None;last_tick=-1;epoch=0;in_battle=False;plays=0;frames=0;confirmed=0
+    confirmed_late=0;late_events=0;watchdog_triggered=False
+    low_tps_frames=0;total_tps_intervals=0;last_tick_monotonic=None
     stop_reason='time_limit';last_heartbeat=0.;wait_since=None;last_warning=0.
     clock_gate=BattleClockGate()
     tempo_state=HazardTempoState()
@@ -405,19 +407,23 @@ def run_battle(a, runtime, resources):
                     final_own=snap.summoners[snap.own_seat]
                     if isinstance(pending,PendingAbility):
                         final_status=reconcile_ability(pending,match_id=match_id,
-                            abilities=final_own.abilities,now=time.monotonic())
+                            abilities=final_own.abilities,now=time.monotonic(),hold_on_late=True)
                     else:
                         final_status=reconcile_play(pending,match_id=match_id,
-                            played_count=final_own.played_count,hand=final_own.hand,now=time.monotonic())
-                    if final_status=='confirmed':
-                        emit('receipt',receipt=bridge.resolve('confirmed'),decision_id=pending.decision_id,
-                             played_count=final_own.played_count,confirmation_tick=snap.tick)
-                        confirmed+=1;pending=None
+                            played_count=final_own.played_count,hand=final_own.hand,now=time.monotonic(),
+                            pending_commands=final_own.pending_commands,hold_on_late=True)
+                    if final_status in ('confirmed','confirmed_late'):
+                        emit('receipt',receipt=bridge.resolve(final_status),decision_id=pending.decision_id,
+                             played_count=final_own.played_count,confirmation_tick=snap.tick,
+                             bound_seq=getattr(pending,'bound_seq',None),
+                             bound_timeout_tick=getattr(pending,'bound_timeout_tick',None))
+                        confirmed+=1;confirmed_late+=int(final_status=='confirmed_late');pending=None
                     elif (isinstance(pending,PendingPlay)
                           and final_own.played_count==pending.played_count
                           and final_own.hand==pending.hand):
                         emit('receipt',receipt=bridge.resolve('rejected'),decision_id=pending.decision_id,
                              played_count=final_own.played_count,confirmation_tick=snap.tick,
+                             bound_seq=pending.bound_seq,bound_timeout_tick=pending.bound_timeout_tick,
                              proof='battle_ended_unchanged_native_count_and_hand')
                         pending=None
                 terminal_adapted=adapter.adapt(snap)
@@ -431,7 +437,7 @@ def run_battle(a, runtime, resources):
                 emit('unknown_seat');time.sleep(.4);continue
             if not in_battle or snap.tick<last_tick:
                 epoch+=1;infer.reset();adapter.reset_match();pending=None
-                previous_played_count=None
+                previous_played_count=None;last_tick_monotonic=None;watchdog_triggered=False
                 clock_gate=BattleClockGate()
                 tempo_state.reset()
                 if bridge.pending:bridge.resolve('timed_out')
@@ -446,21 +452,54 @@ def run_battle(a, runtime, resources):
                          reason='No matching exclusive-controller pending play')
             previous_played_count=own.played_count
             if isinstance(pending,PendingAbility):
-                result=reconcile_ability(pending,match_id=match_id,abilities=own.abilities,now=time.monotonic())
+                result=reconcile_ability(pending,match_id=match_id,abilities=own.abilities,
+                                         now=time.monotonic(),hold_on_late=True)
             else:
                 result=reconcile_play(pending,match_id=match_id,played_count=own.played_count,
-                                      hand=own.hand,now=time.monotonic())
-            if result:
-                receipt=bridge.resolve(result);emit('receipt',receipt=receipt,played_count=own.played_count,
-                                                    abilities=own.abilities,
-                                                    decision_id=pending.decision_id)
-                confirmed+=int(result=='confirmed');pending=None
+                                      hand=own.hand,now=time.monotonic(),
+                                      pending_commands=own.pending_commands,hold_on_late=True)
+            if result=='late':
+                late_events+=1
+                emit('receipt_late',decision_id=pending.decision_id,
+                     elapsed_s=round(time.monotonic()-pending.sent_at,3),
+                     tick=snap.tick,played_count=own.played_count,
+                     bound_seq=getattr(pending,'bound_seq',None),
+                     bound_timeout_tick=getattr(pending,'bound_timeout_tick',None),
+                     queue_len=len(own.pending_commands or ()))
+            elif result=='watchdog_unresolved':
+                watchdog_triggered=True
+                receipt=bridge.resolve('watchdog_unresolved')
+                emit('receipt',receipt=receipt,played_count=own.played_count,
+                     abilities=own.abilities,decision_id=pending.decision_id,
+                     bound_seq=getattr(pending,'bound_seq',None),
+                     bound_timeout_tick=getattr(pending,'bound_timeout_tick',None))
+                emit('transport_abnormal_watchdog',decision_id=pending.decision_id,
+                     elapsed_s=round(time.monotonic()-pending.sent_at,3),
+                     tick=snap.tick,played_count=own.played_count,
+                     bound_seq=getattr(pending,'bound_seq',None),
+                     bound_timeout_tick=getattr(pending,'bound_timeout_tick',None))
+                pending=None
+            elif result:
+                receipt=bridge.resolve(result)
+                emit('receipt',receipt=receipt,played_count=own.played_count,
+                     abilities=own.abilities,decision_id=pending.decision_id,
+                     bound_seq=getattr(pending,'bound_seq',None),
+                     bound_timeout_tick=getattr(pending,'bound_timeout_tick',None))
+                confirmed+=int(result in ('confirmed','confirmed_late'))
+                confirmed_late+=int(result=='confirmed_late')
+                pending=None
             if snap.tick==last_tick:
                 if time.monotonic()-last_heartbeat>5:
                     emit('clock_stalled',tick=snap.tick);last_heartbeat=time.monotonic()
                 time.sleep(.05);continue
             gap=None if last_tick<0 else snap.tick-last_tick
+            if last_tick>=0 and last_tick_monotonic is not None and (t-last_tick_monotonic)>0.05:
+                tps=(snap.tick-last_tick)/(t-last_tick_monotonic)
+                total_tps_intervals+=1
+                if tps<14.0:
+                    low_tps_frames+=1
             last_tick=snap.tick
+            last_tick_monotonic=t
             slots=tuple(isinstance(pending,PendingPlay) and pending.slot==i for i in range(4))
             targets=pending_targets_for(pending,own.hand)
             adapted=adapter.adapt(snap,pending_slots=slots,pending_targets=targets)
@@ -483,9 +522,9 @@ def run_battle(a, runtime, resources):
             legal_before_gate=int(adapted.legal_mask[1:].sum())
             if opening_gate:
                 adapted.legal_mask[1:]=False
-            if pending is not None:
-                # Pending confirmation is a controller constraint. Expose it in
-                # the behavior mask instead of sampling actions then losing them.
+            if pending is not None or watchdog_triggered:
+                # Pending confirmation or abnormal-transport watchdog is a controller
+                # constraint. Expose it in the behavior mask instead of sampling actions then losing them.
                 adapted.legal_mask[1:]=False
             if adapted.unmatched_names:
                 emit('unmatched_names',names=adapted.unmatched_names)
@@ -560,7 +599,7 @@ def run_battle(a, runtime, resources):
                          elixir=own.elixir,wait_probability=stats['wait_probability'],
                          legal_play_tiles=stats['legal_play_tiles']);last_warning=time.monotonic()
             else:wait_since=None
-            if action and pending is None:
+            if action and pending is None and not watchdog_triggered:
                 if time.monotonic()-t>a.max_state_age:
                     emit('stale_action_skipped',action=action,decision_id=frames)
                 elif plays<a.max_plays:
@@ -582,8 +621,10 @@ def run_battle(a, runtime, resources):
                         else:
                             target=(SchemaV4.game_x(snap.own_seat,int(decoded['col'])),
                                     SchemaV4.game_y(snap.own_seat,int(decoded['row'])))
+                            d_idx = own.hand[slot] if slot < len(own.hand) else -1
+                            exp_scid = own.deck[d_idx].scid if (0 <= d_idx < len(own.deck)) else None
                             pending=PendingPlay(match_id,own.played_count,own.hand,slot,
-                                                time.monotonic(),frames,target)
+                                                time.monotonic(),frames,target,expected_scid=exp_scid)
             if plays>=a.max_plays and pending is None:
                 stop_reason='max_plays';break
             delay=.4-(time.monotonic()-t)
@@ -595,11 +636,24 @@ def run_battle(a, runtime, resources):
     finally:
         if bridge.pending:emit('receipt',receipt=bridge.resolve('timed_out'),
                                decision_id=pending.decision_id if pending else None)
-        emit('stopped',reason=stop_reason,frames=frames,sent=plays,confirmed=confirmed)
+        low_tps_frac = low_tps_frames / max(1, total_tps_intervals)
+        transport_health_tier = (
+            'abnormal_watchdog' if watchdog_triggered
+            else ('degraded_lag' if (low_tps_frac >= 0.05 or late_events > 0) else 'healthy')
+        )
+        emit('stopped',reason=stop_reason,frames=frames,sent=plays,confirmed=confirmed,
+             confirmed_late=confirmed_late,late_events=late_events,
+             watchdog_triggered=watchdog_triggered,transport_abnormal=watchdog_triggered,
+             low_tps_frames=low_tps_frames,total_tps_intervals=total_tps_intervals,
+             transport_health_tier=transport_health_tier)
         # Publish completion only after all forensic frames/receipts are durable.
         recorder.flush()
         manifest.update(stop_reason=stop_reason,collection_complete=stop_reason=='battle_end',
-                        frames=frames,sent=plays,confirmed=confirmed)
+                        frames=frames,sent=plays,confirmed=confirmed,
+                        confirmed_late=confirmed_late,late_events=late_events,
+                        watchdog_triggered=watchdog_triggered,transport_abnormal=watchdog_triggered,
+                        low_tps_frames=low_tps_frames,total_tps_intervals=total_tps_intervals,
+                        transport_health_tier=transport_health_tier)
         (a.out/'manifest.json').write_text(json.dumps(manifest,default=str,indent=2),encoding='utf-8')
         diagnostics.close()
         transports.close()

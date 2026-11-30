@@ -52,3 +52,36 @@ class ReconcilePlayTest(unittest.TestCase):
         self.assertEqual(pending_targets_for(self.pending,(0,4,1,3)),(None,None,(3500,22000),None))
         self.assertEqual(pending_targets_for(self.pending,(0,4,2,3)),(None,)*4)
         self.assertEqual(pending_targets_for(None,(0,1,2,3)),(None,)*4)
+
+    def test_hold_on_late_binds_seq_survives_queue_gap_and_confirms_late(self):
+        from types import SimpleNamespace
+        p = PendingPlay('match', 12, (2, 5, 0, 4), 0, 100.0, expected_scid=27000007)
+        cmd = SimpleNamespace(seq=13, deck_idx=2, card_scid=27000007, is_ability=False, timeout_tick=2700)
+        # Binds seq while in queue
+        self.assertIsNone(reconcile_play(p, match_id='match', played_count=12, hand=(2, 5, 0, 4),
+                                         now=100.5, pending_commands=(cmd,), hold_on_late=True))
+        self.assertEqual(p.bound_seq, 13)
+        self.assertEqual(p.bound_timeout_tick, 2700)
+        # At 2.0s emits 'late' exactly once and holds lock
+        self.assertEqual(reconcile_play(p, match_id='match', played_count=12, hand=(2, 5, 0, 4),
+                                        now=102.1, pending_commands=(cmd,), hold_on_late=True), 'late')
+        self.assertTrue(p.late_logged)
+        # Subsequent ticks do not re-emit 'late' or release lock
+        self.assertIsNone(reconcile_play(p, match_id='match', played_count=12, hand=(2, 5, 0, 4),
+                                         now=103.0, pending_commands=(cmd,), hold_on_late=True))
+        # Queue disappears before hand rotates (M4 349->355 window): must NOT release or reject
+        self.assertIsNone(reconcile_play(p, match_id='match', played_count=12, hand=(2, 5, 0, 4),
+                                         now=104.2, pending_commands=(), hold_on_late=True))
+        self.assertEqual(p.queue_disappeared_at, 104.2)
+        # Hand rotates + played_count increments at 5.5s -> confirmed_late
+        self.assertEqual(reconcile_play(p, match_id='match', played_count=13, hand=(7, 5, 0, 4),
+                                        now=105.5, pending_commands=(), hold_on_late=True), 'confirmed_late')
+
+    def test_hold_on_late_watchdog_unresolved(self):
+        p = PendingPlay('match', 3, (0, 1, 2, 3), 1, 10.0)
+        self.assertEqual(reconcile_play(p, match_id='match', played_count=3, hand=(0, 1, 2, 3),
+                                        now=12.1, pending_commands=(), hold_on_late=True), 'late')
+        self.assertIsNone(reconcile_play(p, match_id='match', played_count=3, hand=(0, 1, 2, 3),
+                                         now=24.9, pending_commands=(), hold_on_late=True))
+        self.assertEqual(reconcile_play(p, match_id='match', played_count=3, hand=(0, 1, 2, 3),
+                                        now=25.0, pending_commands=(), hold_on_late=True), 'watchdog_unresolved')

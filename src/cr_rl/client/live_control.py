@@ -29,6 +29,11 @@ class PendingPlay:
     sent_at: float
     decision_id: int | None = None
     battle_target: tuple[int, int] | None = None
+    expected_scid: int | None = None
+    bound_seq: int | None = None
+    bound_timeout_tick: int | None = None
+    late_logged: bool = False
+    queue_disappeared_at: float | None = None
 
 
 @dataclass
@@ -41,16 +46,37 @@ class PendingAbility:
     cooldown_ms: int
     sent_at: float
     decision_id: int | None = None
+    late_logged: bool = False
 
 
-def reconcile_ability(pending, *, match_id, abilities, now, timeout=2.):
+def reconcile_ability(
+    pending,
+    *,
+    match_id,
+    abilities,
+    now,
+    timeout=2.,
+    hold_on_late: bool = False,
+    watchdog_timeout: float = 15.,
+):
+    if pending is None:
+        return None
     if match_id!=pending.match_id:return 'timed_out'
     current=next((a for a in abilities or () if a.slot==pending.slot),None)
     if current is not None and current.deck_idx==pending.deck_idx and current.unit_eid==pending.unit_eid:
         consumed=pending.charges>=0 and 0<=current.charges<pending.charges
         cooldown=current.cooldown_ms>pending.cooldown_ms
-        if current.state in (7,10) or consumed or cooldown:return 'confirmed'
-    if now-pending.sent_at>=timeout:return 'timed_out'
+        if current.state in (7,10) or consumed or cooldown:
+            return 'confirmed_late' if getattr(pending, 'late_logged', False) else 'confirmed'
+    elapsed = now - pending.sent_at
+    if hold_on_late:
+        if elapsed >= watchdog_timeout:
+            return 'watchdog_unresolved'
+        if elapsed >= timeout and not pending.late_logged:
+            pending.late_logged = True
+            return 'late'
+        return None
+    if elapsed>=timeout:return 'timed_out'
     return None
 
 
@@ -69,15 +95,59 @@ def pending_targets_for(pending, current_hand):
     return tuple(targets)
 
 
-def reconcile_play(pending, *, match_id, played_count, hand, now, timeout=2.):
+def reconcile_play(
+    pending,
+    *,
+    match_id,
+    played_count,
+    hand,
+    now,
+    timeout=2.,
+    pending_commands=None,
+    hold_on_late: bool = False,
+    watchdog_timeout: float = 15.,
+):
     if pending is None:
         return None
     if match_id != pending.match_id:
         return 'timed_out'
+    # Bind native game command sequence when the card enters the server queue.
+    # Neither queue disappearance nor timeout_tick alone proves rejection because
+    # hand rotation & played_count can commit several frames later under lag.
+    if pending_commands is not None:
+        expected_deck_idx = pending.hand[pending.slot]
+        if pending.bound_seq is None:
+            for cmd in pending_commands:
+                if getattr(cmd, 'is_ability', False):
+                    continue
+                if getattr(cmd, 'deck_idx', None) != expected_deck_idx:
+                    continue
+                if pending.expected_scid is not None and getattr(cmd, 'card_scid', None) != pending.expected_scid:
+                    continue
+                pending.bound_seq = int(cmd.seq)
+                pending.bound_timeout_tick = int(cmd.timeout_tick)
+                pending.queue_disappeared_at = None
+                break
+        else:
+            matched = next((c for c in pending_commands if int(getattr(c, 'seq', -1)) == pending.bound_seq), None)
+            if matched is not None:
+                pending.bound_timeout_tick = int(matched.timeout_tick)
+                pending.queue_disappeared_at = None
+            elif pending.queue_disappeared_at is None:
+                pending.queue_disappeared_at = float(now)
+
     # Count alone does not identify this command. Require the expected slot
     # to rotate too; external manual play must be absent during model control.
     if played_count == pending.played_count+1 and hand[pending.slot] != pending.hand[pending.slot]:
-        return 'confirmed'
-    if now-pending.sent_at >= timeout:
+        return 'confirmed_late' if getattr(pending, 'late_logged', False) else 'confirmed'
+    elapsed = now - pending.sent_at
+    if hold_on_late:
+        if elapsed >= watchdog_timeout:
+            return 'watchdog_unresolved'
+        if elapsed >= timeout and not pending.late_logged:
+            pending.late_logged = True
+            return 'late'
+        return None
+    if elapsed >= timeout:
         return 'timed_out'
     return None
