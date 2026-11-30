@@ -793,7 +793,7 @@ if vram_gib >= 70.0:
         frame_microbatch=1024 if vram_gib >= 88 else 512,
         actor_batch_size=4,
         critic_batch_size=8,
-        publication_interval=5,
+        publication_interval=20,
         keep_periodic_checkpoints=0,
         validation_interval=20,
         cache_state_frames=True,
@@ -840,7 +840,7 @@ if vram_gib >= 70.0:
     )
 elif vram_gib >= 38.0:
     profile_tag = "mid_40g"
-    cfg.update(gradient_checkpointing=True, sparse_placement=True, temporal_checkpoint_mode="block", frame_microbatch=256, actor_batch_size=2, critic_batch_size=4, publication_interval=5, cache_state_frames=True, cache_reference=True, opponent_cache_size=6, training_opponent_cache_size=4, env_threads=min(12, ncpu), torch_threads=min(8, ncpu), lookahead_distill_games=12, lookahead_distill_parallel_games=12, lookahead_distill_parallel_searches=4, lookahead_distill_threads=min(12, ncpu), lookahead_distill_candidates=8, lookahead_distill_horizon=30, lookahead_distill_rollouts=3, lookahead_distill_steps=2, validation_argmax_lanes=8)
+    cfg.update(gradient_checkpointing=True, sparse_placement=True, temporal_checkpoint_mode="block", frame_microbatch=256, actor_batch_size=2, critic_batch_size=4, publication_interval=20, cache_state_frames=True, cache_reference=True, opponent_cache_size=6, training_opponent_cache_size=4, env_threads=min(12, ncpu), torch_threads=min(8, ncpu), lookahead_distill_games=12, lookahead_distill_parallel_games=12, lookahead_distill_parallel_searches=4, lookahead_distill_threads=min(12, ncpu), lookahead_distill_candidates=8, lookahead_distill_horizon=30, lookahead_distill_rollouts=3, lookahead_distill_steps=2, validation_argmax_lanes=8)
 elif vram_gib >= 20.0:
     profile_tag = "l4_22g"
     cfg.update(gradient_checkpointing=True, sparse_placement=True, temporal_checkpoint_mode="block", frame_microbatch=128, actor_batch_size=2, critic_batch_size=2, publication_interval=5, cache_state_frames=False, cache_reference=False, opponent_cache_size=4, training_opponent_cache_size=2, env_threads=min(12, ncpu), torch_threads=min(8, ncpu), lookahead_distill_games=8, lookahead_distill_parallel_games=8, lookahead_distill_parallel_searches=4, lookahead_distill_threads=min(12, ncpu), lookahead_distill_candidates=8, lookahead_distill_rollouts=2, lookahead_distill_horizon=20, lookahead_distill_batch_episodes=8, lookahead_distill_steps=2, macro_search_candidates=6, macro_search_batch_episodes=6, validation_argmax_lanes=8)
