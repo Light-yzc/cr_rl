@@ -600,6 +600,7 @@ class StateActorCritic(_RecurrentStateMixin, ActorCritic):
         macro_uniforms=None,
         tile_mode: str = "argmax",
         tile_uniforms=None,
+        tile_temperature: float = 1.0,
     ):
         """Exact two-stage factorized sampler (A1 with tile_mode='argmax', full joint with 'sample').
 
@@ -622,6 +623,7 @@ class StateActorCritic(_RecurrentStateMixin, ActorCritic):
                     macro_uniforms=macro_uniforms,
                     tile_mode=tile_mode,
                     tile_uniforms=tile_uniforms,
+                    tile_temperature=tile_temperature,
                 )
         return self._step_factorized_sample_fast_impl(
             header,
@@ -633,6 +635,7 @@ class StateActorCritic(_RecurrentStateMixin, ActorCritic):
             macro_uniforms=macro_uniforms,
             tile_mode=tile_mode,
             tile_uniforms=tile_uniforms,
+            tile_temperature=tile_temperature,
         )
 
     def _step_factorized_sample_fast_impl(
@@ -647,6 +650,7 @@ class StateActorCritic(_RecurrentStateMixin, ActorCritic):
         macro_uniforms=None,
         tile_mode: str = "argmax",
         tile_uniforms=None,
+        tile_temperature: float = 1.0,
     ):
         card_logp, card_legal, tile_legal, _legal_t, context, token, flat_e, flat_m, card_features, hands, memory = (
             self._step_card_logp(
@@ -699,12 +703,13 @@ class StateActorCritic(_RecurrentStateMixin, ActorCritic):
             if not torch.isfinite(slot_logits).all():
                 raise FloatingPointError("Nonfinite frozen-policy tile logits")
             slot_leg = tile_legal[play_rows, chosen_slots]
-            if tile_mode == "argmax":
+            if tile_mode == "argmax" or float(tile_temperature) <= 0.0:
                 best_tiles = slot_logits.masked_fill(~slot_leg, -torch.inf).argmax(dim=-1)
                 actions[play_rows] = 1 + chosen_slots * 576 + best_tiles
                 # Deterministic tile choice has conditional log-probability 0.0 (A1 behavior logp = macro logp).
             else:
-                tile_lp = torch.log_softmax(slot_logits.masked_fill(~slot_leg, -1e9), dim=-1)
+                scaled_logits = slot_logits if abs(float(tile_temperature) - 1.0) <= 1e-6 else (slot_logits / float(tile_temperature))
+                tile_lp = torch.log_softmax(scaled_logits.masked_fill(~slot_leg, -1e9), dim=-1)
                 tile_lp = tile_lp.masked_fill(~slot_leg, -1e9)
                 t_probs_np = (
                     torch.nan_to_num(tile_lp.float().exp(), nan=0.0, posinf=0.0, neginf=0.0)

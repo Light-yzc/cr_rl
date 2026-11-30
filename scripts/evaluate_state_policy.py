@@ -260,6 +260,7 @@ class BatchedPolicyStream:
         precision,
         action_mode: str = "argmax",
         lane_seeds=None,
+        tile_temperature: float | None = None,
     ):
         if action_mode not in ("argmax", "factorized_sample", "sample"):
             raise ValueError(f"Unsupported batched action_mode: {action_mode!r}")
@@ -268,11 +269,21 @@ class BatchedPolicyStream:
         self.device = torch.device(device)
         self.precision = precision
         self.action_mode = action_mode
+        if tile_temperature is None:
+            self.tile_temperature = 0.0 if action_mode == "factorized_sample" else 1.0
+        else:
+            self.tile_temperature = float(tile_temperature)
         self.state = None
         self.lanes = None
         self.hand_indices = list(adapter.schema.header["hand_card"])
         self.rngs = (
             {i: np.random.default_rng(int(seed)) for i, seed in enumerate(lane_seeds)}
+            if lane_seeds is not None
+            else {}
+        )
+        # Dedicated per-lane tile RNG so changing tile_temperature never shifts the macro RNG stream.
+        self.tile_rngs = (
+            {i: np.random.default_rng(int(seed) + 1_000_003) for i, seed in enumerate(lane_seeds)}
             if lane_seeds is not None
             else {}
         )
@@ -282,6 +293,13 @@ class BatchedPolicyStream:
         if rng is None:
             rng = np.random.default_rng(lane_id)
             self.rngs[lane_id] = rng
+        return rng
+
+    def _lane_tile_rng(self, lane_id: int) -> np.random.Generator:
+        rng = self.tile_rngs.get(lane_id)
+        if rng is None:
+            rng = np.random.default_rng(lane_id + 1_000_003)
+            self.tile_rngs[lane_id] = rng
         return rng
 
     @torch.inference_mode()
@@ -298,10 +316,11 @@ class BatchedPolicyStream:
         near_full = None
         u_macro = None
         u_tile = None
+        eff_tile_mode = "argmax" if self.tile_temperature <= 0.0 else "sample"
         if self.action_mode in ("factorized_sample", "sample"):
             u_macro = np.array([self._lane_rng(int(l)).random() for l in lanes], dtype=np.float64)
-            if self.action_mode == "sample":
-                u_tile = np.array([self._lane_rng(int(l)).random() for l in lanes], dtype=np.float64)
+            if eff_tile_mode == "sample":
+                u_tile = np.array([self._lane_tile_rng(int(l)).random() for l in lanes], dtype=np.float64)
         with torch.autocast(
             self.device.type,
             dtype=torch.bfloat16 if self.precision == "bf16" else torch.float16,
@@ -326,8 +345,9 @@ class BatchedPolicyStream:
                     state=self.state,
                     hand_card_ids=hands,
                     macro_uniforms=u_macro,
-                    tile_mode=("argmax" if self.action_mode == "factorized_sample" else "sample"),
+                    tile_mode=eff_tile_mode,
                     tile_uniforms=u_tile,
+                    tile_temperature=self.tile_temperature,
                 )
                 actions = actions_t.cpu().numpy().astype(np.int64, copy=False)
                 if not legal[np.arange(len(lanes)), actions].all():
@@ -391,12 +411,16 @@ class BatchedPolicyStream:
                     actions[b] = 2305 + (macro - 5)
                 else:
                     slot = macro - 1
-                    if self.action_mode == "factorized_sample":
+                    if eff_tile_mode == "argmax":
                         actions[b] = 1 + slot * 576 + int(best_tiles_np[b, slot])
                     else:
                         t_leg = legal[b, 1 + slot * 576 : 1 + (slot + 1) * 576]
                         t_idx = np.flatnonzero(t_leg)
-                        tp = np.exp(slot_tiles[b, slot, t_idx].cpu().numpy().astype(np.float64))
+                        t_lgt = slot_tiles[b, slot, t_idx].cpu().numpy().astype(np.float64)
+                        if abs(self.tile_temperature - 1.0) > 1e-6:
+                            t_lgt = t_lgt / self.tile_temperature
+                        t_lgt = t_lgt - float(np.max(t_lgt))
+                        tp = np.exp(t_lgt)
                         tp = np.nan_to_num(tp, nan=0.0, posinf=0.0, neginf=0.0)
                         td = float(tp.sum())
                         tcdf = (
@@ -481,14 +505,20 @@ def native_strategy_summary(audit):
 
 def evaluate_games(model, opponent, infos, league, matchups, args, *, env_factory=None):
     action_mode = getattr(args, "action_mode", "sample")
+    opponent_action_mode = getattr(args, "opponent_action_mode", None) or action_mode
+    tile_temperature = getattr(args, "tile_temperature", None)
+    opponent_tile_temperature = getattr(args, "opponent_tile_temperature", None)
+    if opponent_tile_temperature is None and opponent_action_mode == action_mode:
+        opponent_tile_temperature = tile_temperature
     batch_argmax = bool(getattr(args, "batch_argmax", False))
     batch_eval = bool(getattr(args, "batch_eval", False))
     use_batched = batch_eval or batch_argmax
-    if batch_argmax and action_mode != "argmax":
+    if batch_argmax and (action_mode != "argmax" or opponent_action_mode != "argmax"):
         raise ValueError("--batch-argmax requires argmax selection")
     if use_batched:
-        if action_mode not in ("argmax", "factorized_sample", "sample"):
-            raise ValueError(f"Batched evaluation does not support action_mode={action_mode!r}")
+        for m in (action_mode, opponent_action_mode):
+            if m not in ("argmax", "factorized_sample", "sample"):
+                raise ValueError(f"Batched evaluation does not support action_mode={m!r}")
         if not all(isinstance(policy, StateActorCritic) for policy in (model, opponent)):
             raise ValueError("Batched evaluation requires two architecture-v3 policies")
         if args.precision in ("fp16", "bf16") and torch.device(args.device).type != "cuda":
@@ -560,10 +590,16 @@ def evaluate_games(model, opponent, infos, league, matchups, args, *, env_factor
                         adapter,
                         args.device,
                         precision=args.precision,
-                        action_mode=action_mode,
+                        action_mode=mode_for_role,
                         lane_seeds=seeds_for_role,
+                        tile_temperature=temp_for_role,
                     )
-                    for policy, seeds_for_role in zip((model, opponent), (learner_seeds, opponent_seeds))
+                    for policy, mode_for_role, seeds_for_role, temp_for_role in zip(
+                        (model, opponent),
+                        (action_mode, opponent_action_mode),
+                        (learner_seeds, opponent_seeds),
+                        (tile_temperature, opponent_tile_temperature),
+                    )
                 ]
                 learner_seats = np.array([match["learner_seat"] for match in wave])
             else:
@@ -573,7 +609,8 @@ def evaluate_games(model, opponent, infos, league, matchups, args, *, env_factor
                         role=0 if seat==match["learner_seat"] else 1
                         seed=args.sampling_seed+match["pair"]*4+match["learner_seat"]*2+role
                         pair_streams.append(PolicyStream(model if role==0 else opponent,adapter,args.device,
-                            precision=args.precision,sampling_seed=seed,action_mode=action_mode))
+                            precision=args.precision,sampling_seed=seed,
+                            action_mode=action_mode if role==0 else opponent_action_mode))
                     streams.append(pair_streams)
             audits = [[new_decision_audit(),new_decision_audit()] for _ in wave]
             active=np.ones(count,dtype=bool)
@@ -744,7 +781,13 @@ def main():
         help="Hard failure after 600 simulated seconds by default; unfinished games are invalid")
     parser.add_argument("--sampling-seed",type=int,default=20261110)
     parser.add_argument("--action-mode", choices=("sample", "argmax", "factorized_sample"), default="sample",
-                        help="Action selection for both seats on the fixed paired panel (factorized_sample = A1)")
+                        help="Action selection for learner (and opponent unless --opponent-action-mode is set)")
+    parser.add_argument("--opponent-action-mode", choices=("sample", "argmax", "factorized_sample"), default=None,
+                        help="Optional independent action mode for the opponent seat")
+    parser.add_argument("--tile-temperature", type=float, default=None,
+                        help="Optional tile temperature for learner (0.0 = argmax tile, 1.0 = policy tile sample)")
+    parser.add_argument("--opponent-tile-temperature", type=float, default=None,
+                        help="Optional tile temperature for opponent seat")
     parser.add_argument("--batch-eval",action="store_true",
                         help="Use batched inference for two v3 policies (supports argmax, factorized_sample, sample)")
     parser.add_argument("--batch-argmax",action="store_true",
@@ -815,7 +858,11 @@ def main():
         "pair_count":args.pairs,"pair_start":args.pair_start,"pairing_seed":args.pairing_seed,
         "simulator_seed_base":args.simulator_seed_base,"sampling_seed":args.sampling_seed,
         "protocol_version":protocol_version,
-        "action_mode":args.action_mode,"batch_eval":use_batched,"batch_argmax":args.batch_argmax,
+        "action_mode":args.action_mode,
+        "opponent_action_mode":args.opponent_action_mode or args.action_mode,
+        "tile_temperature":args.tile_temperature,
+        "opponent_tile_temperature":args.opponent_tile_temperature,
+        "batch_eval":use_batched,"batch_argmax":args.batch_argmax,
         "sampling_protocol":sampling_protocol,
         "protocol":"Fixed physical decks and seeds, paired policy-seat swap",
         **panel_metrics,
@@ -837,7 +884,11 @@ def main():
     summary={"evaluation":str(evaluation),"evaluation_sha256":None if args.no_file_hashes else file_sha256(evaluation),
         "native_audited":False,"latency":latency,"games":len(valid),
         "wins":result["wins"],"losses":result["losses"],"draws":result["draws"],
-        "protocol_version":protocol_version,"action_mode":args.action_mode,**panel_metrics}
+        "protocol_version":protocol_version,"action_mode":args.action_mode,
+        "opponent_action_mode":args.opponent_action_mode or args.action_mode,
+        "tile_temperature":args.tile_temperature,
+        "opponent_tile_temperature":args.opponent_tile_temperature,
+        **panel_metrics}
     if args.native_audit:
         audit_path=args.out/"execution_audit.json"
         command=[sys.executable,str(Path(__file__).with_name("audit_policy_replays.py")),

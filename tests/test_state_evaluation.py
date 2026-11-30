@@ -174,6 +174,34 @@ class StateEvaluationTests(unittest.TestCase):
             self.assertEqual(actions.tolist(), expected)
             self.assertEqual(batch.state.temporal.positions.tolist(), [step + 1] * len(ids))
 
+    def test_decoupled_tile_rng_keeps_macro_stream_identical_between_t0_and_t1(self):
+        torch.manual_seed(29)
+        temporal = StateTemporalConfig(width=8, heads=2, kv_heads=1, head_dim=4,
+            pattern=('kda', 'gqa'), ffn_multiplier=1, cache_initial_capacity=2)
+        model = StateActorCritic(configuration(), temporal, decision_ticks=8).eval()
+        adapter = CrForgeObservationAdapter(schema(), 16)
+        seeds = [501, 602]
+        b_t0 = evaluation.BatchedPolicyStream(
+            model, adapter, 'cpu', precision='fp32', action_mode='factorized_sample',
+            lane_seeds=seeds, tile_temperature=0.0,
+        )
+        b_t1 = evaluation.BatchedPolicyStream(
+            model, adapter, 'cpu', precision='fp32', action_mode='sample',
+            lane_seeds=seeds, tile_temperature=1.0,
+        )
+        raw, legal = raw_values()
+        obs = np.stack([raw.copy(), raw.copy()])
+        masks = np.stack([legal.copy(), legal.copy()])
+        masks[:, 1 : 1 + 4 * 576] = True
+        lanes = np.array([0, 1])
+        # Over multiple steps on identical inputs, WAIT vs card-slot macro choice MUST be identical!
+        for _ in range(8):
+            a0, _ = b_t0.sample(obs, masks, lanes)
+            a1, _ = b_t1.sample(obs, masks, lanes)
+            m0 = [0 if x == 0 else (5 + x - 2305 if x >= 2305 else 1 + (x - 1) // 576) for x in a0]
+            m1 = [0 if x == 0 else (5 + x - 2305 if x >= 2305 else 1 + (x - 1) // 576) for x in a1]
+            self.assertEqual(m0, m1)
+
     def test_factorized_sample_matches_live_a1_distribution_and_tiles(self):
         from cr_rl.client.action_selection import select_live_action
         torch.manual_seed(17)
