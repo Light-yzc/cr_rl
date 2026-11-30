@@ -769,7 +769,7 @@ cfg.update(
     entropy_coef=0.0,
     card_entropy_coef=0.0,
     tile_entropy_coef=0.0,
-    anchor_kl_coef=0.03,
+    anchor_kl_coef=0.01,
     critic_warmup_updates=6 if use_clean_u0_bc else None,
     critic_epochs=4,
     critic_learning_rate=1.5e-5,
@@ -778,9 +778,9 @@ cfg.update(
     macro_search=False,
     expert_bc=True,
     expert_bc_plan_b=True,
-    expert_bc_interval=2,
+    expert_bc_interval=8,
     expert_bc_sequences=12,
-    expert_bc_learning_rate=5e-6,
+    expert_bc_learning_rate=3e-6,
     expert_bc_max_kl=0.015,
 )
 
@@ -808,10 +808,14 @@ if vram_gib >= 70.0:
         current_opponent_fraction=0.35,
         historical_opponent_fraction=0.30,
         anchor_opponent_fraction=0.35,
-        learning_rate=2e-6,
-        adaptive_actor_lr_max=2.5e-6,
+        learning_rate=5e-6,
+        resume_actor_learning_rate=5e-6,
+        adaptive_actor_lr=True,
+        adaptive_actor_lr_min=1.5e-6,
+        adaptive_actor_lr_max=8e-6,
+        override_adaptive_actor_lr=True,
         expert_bc=True,
-        expert_bc_interval=2,
+        expert_bc_interval=8,
         replay_start_dataset=(
             f"{{BC_PLAN_B}},{{LIVE_STARTS}}"
             if (LIVE_STARTS / "dataset.manifest.json").is_file()
