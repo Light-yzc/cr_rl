@@ -21,6 +21,13 @@ class OpponentEntry:
     ema_score: float | None = None
     last_learner_version: int = 0
     matchup_scores: dict = field(default_factory=dict)
+    origin: str = "run"
+    admitted_update: int | None = None
+
+    @property
+    def order_key(self) -> tuple[int, int]:
+        step = self.generation if self.admitted_update is None else int(self.admitted_update)
+        return (step, int(self.policy_id))
 
     @property
     def score(self) -> float:
@@ -136,26 +143,46 @@ class OpponentPool:
             self.entries = [entry for entry in self.entries if entry.policy_id in selected]
             return evicted
         protected = set(protected_ids)
-        if self.entries:
-            protected.add(max(self.entries, key=lambda entry: entry.generation).policy_id)
+        has_seeds = any(entry.origin == "seed" for entry in self.entries)
+        run_entries = [
+            entry for entry in self.entries if entry.origin != "seed" and entry.role != "anchor"
+        ]
+        if has_seeds and run_entries:
+            protected.add(max(run_entries, key=lambda entry: entry.order_key).policy_id)
+        elif self.entries:
+            protected.add(max(self.entries, key=lambda entry: entry.order_key).policy_id)
         if len(self.entries) <= self.max_entries:
             return evicted
         protected.update(entry.policy_id for entry in self.entries if entry.role == "anchor")
+        if has_seeds:
+            seed_entries = sorted(
+                (entry for entry in self.entries if entry.origin == "seed"),
+                key=lambda entry: entry.order_key,
+            )
+            for entry in seed_entries:
+                if len(protected) < self.max_entries:
+                    protected.add(entry.policy_id)
         if len(protected) > self.max_entries:
             raise RuntimeError("Pool capacity is smaller than its protected live opponents")
-        ordered = sorted(self.entries, key=lambda entry: entry.generation)
+        if has_seeds:
+            ordered = sorted(run_entries, key=lambda entry: entry.order_key)
+            all_ordered = sorted(self.entries, key=lambda entry: entry.order_key)
+        else:
+            ordered = sorted(self.entries, key=lambda entry: entry.order_key)
+            all_ordered = ordered
         # Default capacity 8: four recent versions plus four temporally spaced
-        # archives. Live-match references and anchors take precedence.
-        for entry in reversed(ordered[-min(4, self.max_entries // 2) :]):
+        # archives. Live-match references, anchors, and cross-run seeds take precedence.
+        recent_cap = min(4, max(1, (self.max_entries - len(protected)) // 2 + 1)) if has_seeds else min(4, self.max_entries // 2)
+        for entry in reversed(ordered[-recent_cap:]):
             if len(protected) < self.max_entries:
                 protected.add(entry.policy_id)
         archives = [entry for entry in ordered if entry.policy_id not in protected]
         slots = self.max_entries - len(protected)
-        if slots:
-            for index in np.linspace(0, len(archives) - 1, slots, dtype=int):
+        if slots and archives:
+            for index in np.linspace(0, len(archives) - 1, min(slots, len(archives)), dtype=int):
                 protected.add(archives[index].policy_id)
-        evicted = [entry for entry in ordered if entry.policy_id not in protected]
-        self.entries = [entry for entry in self.entries if entry.policy_id in protected]
+        evicted = [entry for entry in all_ordered if entry.policy_id not in protected]
+        self.entries = [entry for entry in all_ordered if entry.policy_id in protected]
         return evicted
 
     def probabilities(self, alpha: float = 1.0) -> np.ndarray:

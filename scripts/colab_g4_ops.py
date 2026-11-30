@@ -43,6 +43,7 @@ OVERLAY_SYNC_RELPATHS: tuple[str, ...] = (
     "src/cr_rl/models/state_policy.py",
     "src/cr_rl/models/state_temporal.py",
     "src/cr_rl/opponents/bootstrap.py",
+    "src/cr_rl/opponents/league.py",
     "src/cr_rl/training/ppo.py",
     "src/cr_rl/training/expert_bc.py",
     "src/cr_rl/training/expert_bc_plan_b.py",
@@ -910,6 +911,23 @@ if "plan_b" in RUN_NAME:
         resume_critic_learning_rate=None,
         override_adaptive_actor_lr=False,
     )
+    if "v2" in RUN_NAME:
+        profile_tag = f"{{profile_tag}}_v2"
+        cfg.update(
+            action_delay_min=0,
+            action_delay_max=0,
+            pool_capacity=12,
+            history_snapshot_interval=1_200_000,
+            learning_rate=3.5e-6,
+            resume_actor_learning_rate=3.5e-6,
+            adaptive_actor_lr=True,
+            adaptive_actor_lr_min=3.5e-6,
+            adaptive_actor_lr_max=3.5e-6,
+            override_adaptive_actor_lr=True,
+            max_initial_logp_error=0.35,
+            validation_interval=20,
+            publication_interval=20,
+        )
 
 (PREP / "cr_train_config.json").write_text(json.dumps(cfg, indent=2) + "\\n")
 env = dict(os.environ, PYTHONPATH=f"{{ROOT / 'src'}}:{{ROOT / '.cache/vendor/crforge/python'}}", PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True")

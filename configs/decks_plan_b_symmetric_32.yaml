@@ -1,9 +1,9 @@
 version: 2
 pool_purpose: plan_b_symmetric_32_uniform_ladder
 description: 32 explicit real-ladder symmetric deck+Evo/Hero+tower configs (1/32 uniform
-  per seat, zero auto-plain expansion).
+  per seat, all 32 decks full 2-Evo + 1-Hero ladder strength including Evo Wizard + Evo MinionHorde + Hero Giant).
 decks:
-  user_giant_sparky_pump_horde_plain:
+  user_giant_sparky_pump_horde_evo_hero_giant:
   - ZapMachine
   - Elixir Collector
   - Wizard
@@ -292,15 +292,15 @@ decks:
   - Rage
   - BarbLog
 slots:
-  user_giant_sparky_pump_horde_plain:
+  user_giant_sparky_pump_horde_evo_hero_giant:
   - 0
   - 0
+  - 1
+  - 0
+  - 2
   - 0
   - 0
-  - 0
-  - 0
-  - 0
-  - 0
+  - 1
   giant_sparky_pump_evo_hero:
   - 0
   - 0
@@ -581,7 +581,7 @@ slots:
   - 0
   - 0
 towers:
-  user_giant_sparky_pump_horde_plain: King_PrincessTowers
+  user_giant_sparky_pump_horde_evo_hero_giant: King_PrincessTowers
   giant_sparky_pump_evo_hero: King_PrincessTowers
   giant_double_prince_chef: King_ChefTowers
   gobgiant_sparky_rage_eh: King_ChefTowers

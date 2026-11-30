@@ -2594,6 +2594,8 @@ class PersistentStateSelfplay:
                             learner_deck=self.match_decks[ei][0],
                             opponent_deck=self.match_decks[ei][1],
                             opponent_role=opp_role,
+                            opponent_policy_id=(None if entry is None else int(entry.policy_id)),
+                            opponent_origin=("current" if entry is None else str(getattr(entry, "origin", "run"))),
                             fault=int(fault_codes[ei]),
                             truncated=int(truncated[ei]),
                         )
@@ -2850,6 +2852,8 @@ class PersistentStateSelfplay:
                             self.update,
                             deck_id="multi_deck",
                             role=role,
+                            origin="run",
+                            admitted_update=self.update,
                         )
                     )
                     self.admission.admitted(self.samples)
@@ -2863,9 +2867,13 @@ class PersistentStateSelfplay:
             for entry in self.opponents
             if entry is not None and entry.policy_id in pool_ids
         ]
+        run_local = [
+            entry for entry in self.pool.entries if entry.origin != "seed" and entry.role != "anchor"
+        ]
+        latest_pool = run_local if run_local else self.pool.entries
         latest_ids = (
-            {max(self.pool.entries, key=lambda entry: entry.generation).policy_id}
-            if self.pool.entries
+            {max(latest_pool, key=lambda entry: entry.order_key).policy_id}
+            if latest_pool
             else set()
         )
         if capacity is not None and len(self._mandatory_pool_ids() | latest_ids) > capacity:

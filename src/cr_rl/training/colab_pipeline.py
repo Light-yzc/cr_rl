@@ -55,7 +55,8 @@ def ppo_command(root, config, *, out=None, resume=None):
                 'temporal_checkpoint_mode','tbptt_chunk','target_kl','target_card_kl','target_tile_kl',
                 'learning_rate','critic_learning_rate','critic_warmup_updates','critic_warmup_games',
                 'resume_actor_learning_rate','resume_critic_learning_rate',
-                'actor_effective_batch_size','critic_effective_batch_size'):
+                'actor_effective_batch_size','critic_effective_batch_size',
+                'max_initial_logp_error'):
         if using_init_from_bc and key in ('resume_actor_learning_rate', 'resume_critic_learning_rate'):
             continue
         if key == 'army_reward' and config.get('army_reward_mode') == 'elixir_potential':

@@ -74,6 +74,8 @@ def seed_history(pool, manifest_path, output, config, provenance, temporal_confi
                 row["generation"],
                 deck_id="multi_deck",
                 role="historical",
+                origin="seed",
+                admitted_update=0,
             )
         )
         receipts.append(dict(row, checkpoint=target.name, policy_id=policy_id))
