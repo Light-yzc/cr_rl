@@ -443,8 +443,33 @@ class StateActorCritic(_RecurrentStateMixin, ActorCritic):
                 "optimizer_migrated":False}
 
 
+ENEMY_PRIV_INTS = 24
+
+
+def enemy_priv_indices(schema) -> list[int]:
+    """Return the 24 flat header indices extracted from the opposing seat for omniscient Critic."""
+    h = schema.header
+    idx = [
+        int(h["elixir"][0]),
+        int(h["elixir_reserved"][0]),
+        int(h["hand_refill_ms"][0]),
+        *[int(i) for i in h["hand_card"][:4]],
+        int(h["next_card"][0]),
+        *[int(i) for i in h["deck"][:8]],
+        *[int(i) for i in h["hand_cost"][:4]],
+        *[int(i) for i in h["hand_pending"][:4]],
+    ]
+    if len(idx) != ENEMY_PRIV_INTS:
+        raise ValueError(f"Expected {ENEMY_PRIV_INTS} enemy privileged indices, got {len(idx)}")
+    return idx
+
+
 class StateValueNetwork(_RecurrentStateMixin, HistoryEncoder):
-    """Independent architecture-v3 recurrent critic; shares no parameters with Actor."""
+    """Independent architecture-v3 recurrent critic; shares no parameters with Actor.
+
+    Supports optional asymmetric/omniscient opponent features (`enemy_priv`) fused via a
+    zero-initialized residual branch after the recurrent encoder: V(h_t, s_enemy).
+    """
 
     architecture_version = 3
 
@@ -462,11 +487,71 @@ class StateValueNetwork(_RecurrentStateMixin, HistoryEncoder):
         )
         super().__init__(cfg, temporal_factory=lambda: StateTemporalCore(temporal_cfg))
         self._init_recurrent(temporal_cfg, decision_ticks=decision_ticks, frame_microbatch=frame_microbatch)
+        priv_in_dim = 4 * cfg.entity_dim + 13
+        priv_hidden = max(64, cfg.temporal_dim // 2)
+        self.privileged_encoder = nn.Sequential(
+            nn.LayerNorm(priv_in_dim),
+            nn.Linear(priv_in_dim, priv_hidden),
+            nn.GELU(),
+            nn.Linear(priv_hidden, cfg.temporal_dim),
+        )
+        nn.init.zeros_(self.privileged_encoder[-1].weight)
+        nn.init.zeros_(self.privileged_encoder[-1].bias)
         self.critic = nn.Sequential(
             nn.Linear(cfg.temporal_dim, cfg.temporal_dim // 2),
             nn.GELU(),
             nn.Linear(cfg.temporal_dim // 2, 1),
         )
+
+    def _reset_privileged_encoder(self) -> None:
+        self.privileged_encoder[0].reset_parameters()
+        self.privileged_encoder[1].reset_parameters()
+        nn.init.zeros_(self.privileged_encoder[-1].weight)
+        nn.init.zeros_(self.privileged_encoder[-1].bias)
+
+    def _encode_enemy_priv(self, enemy_priv: torch.Tensor, target_dtype: torch.dtype) -> torch.Tensor:
+        """Encode [B, T, 24] enemy privileged int32 tensor into a temporal_dim residual."""
+        priv = enemy_priv
+        if priv.ndim == 2:
+            priv = priv.unsqueeze(0)
+        elixir = priv[..., 0].float()
+        reserved = priv[..., 1].float().clamp_min(0.0)
+        avail = (elixir - reserved).clamp_min(0.0)
+        refill = (priv[..., 2].float().clamp(0.0, 10000.0)) / 10000.0
+
+        vmax = int(self.cfg.vocab_size) - 1
+        hand_ids = priv[..., 3:7].long().clamp(-1, vmax)
+        next_id = priv[..., 7].long().clamp(-1, vmax)
+        deck_ids = priv[..., 8:16].long().clamp(-1, vmax)
+        hand_costs = priv[..., 16:20].float().clamp(0.0, 10.0)
+        hand_pending = (priv[..., 20:24] > 0).float()
+
+        hand_emb = self.card_embedding(hand_ids + 1)  # [B, T, 4, D]
+        hand_valid = (hand_ids >= 0).float()
+        hand_mean = (hand_emb * hand_valid.unsqueeze(-1)).sum(-2) / hand_valid.sum(-1, keepdim=True).clamp_min(1.0)
+
+        afford = ((hand_ids >= 0) & (priv[..., 20:24] == 0) & (hand_costs * 10000.0 <= avail.unsqueeze(-1))).float()
+        hand_afford_mean = (hand_emb * afford.unsqueeze(-1)).sum(-2) / afford.sum(-1, keepdim=True).clamp_min(1.0)
+
+        next_emb = self.card_embedding(next_id + 1)  # [B, T, D]
+        deck_emb = self.card_embedding(deck_ids + 1)  # [B, T, 8, D]
+        deck_valid = (deck_ids >= 0).float()
+        deck_mean = (deck_emb * deck_valid.unsqueeze(-1)).sum(-2) / deck_valid.sum(-1, keepdim=True).clamp_min(1.0)
+
+        scalars = torch.cat(
+            [
+                (elixir / 100000.0).unsqueeze(-1),
+                (reserved / 100000.0).unsqueeze(-1),
+                (avail / 100000.0).unsqueeze(-1),
+                (avail >= 60000.0).float().unsqueeze(-1),
+                refill.unsqueeze(-1),
+                hand_costs / 10.0,
+                hand_pending,
+            ],
+            dim=-1,
+        )
+        feat = torch.cat([hand_mean, hand_afford_mean, next_emb, deck_mean, scalars.to(hand_mean.dtype)], dim=-1)
+        return self.privileged_encoder(feat).to(target_dtype)
 
     def initialize_encoder(self, actor: StateActorCritic) -> dict:
         source = actor.state_dict()
@@ -474,9 +559,10 @@ class StateValueNetwork(_RecurrentStateMixin, HistoryEncoder):
         copied = {
             k: source[k]
             for k in own
-            if not k.startswith("critic.") and k in source and source[k].shape == own[k].shape
+            if not k.startswith(("critic.", "privileged_encoder.")) and k in source and source[k].shape == own[k].shape
         }
         self.load_state_dict(copied, strict=False)
+        self._reset_privileged_encoder()
         self.mark_weights_updated()
         return {
             "encoder_tensors_copied": len(copied),
@@ -484,16 +570,22 @@ class StateValueNetwork(_RecurrentStateMixin, HistoryEncoder):
             "value_head_initialized_from_bc": False,
         }
 
-    def forward_state(self, header, entities, entity_mask, *, state=None, time_mask=None):
-        context, _, _, _, memory, batch, steps, single, _ = self._encode_state_sequence(
+    def forward_state(self, header, entities, entity_mask, *, state=None, time_mask=None, enemy_priv=None):
+        context, _, _, _, memory, batch, steps, single, real_frames = self._encode_state_sequence(
             header, entities, entity_mask, state=state, time_mask=time_mask
         )
+        if enemy_priv is not None:
+            priv_delta = self._encode_enemy_priv(enemy_priv, context.dtype).reshape(batch * steps, -1)
+            if real_frames is not None:
+                priv_delta = priv_delta.masked_fill(~real_frames[:, None], 0)
+            context = context + priv_delta
         value = self.critic(context).squeeze(-1).float().reshape(batch, steps)
         return (value[0], memory) if single else (value, memory)
 
-    def step(self, header, entities, entity_mask, *, state=None):
+    def step(self, header, entities, entity_mask, *, state=None, enemy_priv=None):
+        ep = enemy_priv[:, None] if enemy_priv is not None else None
         value, state = self.forward_state(
-            header[:, None], entities[:, None], entity_mask[:, None], state=state
+            header[:, None], entities[:, None], entity_mask[:, None], state=state, enemy_priv=ep
         )
         return value[:, 0], state
 
@@ -545,7 +637,11 @@ def state_value_model_from_checkpoint(checkpoint, device="cpu"):
     critic.to_empty(device=device)
     if hasattr(critic.frame, "flag_bits"):
         critic.frame.flag_bits = torch.arange(16, device=device)
-    critic.load_state_dict(checkpoint["critic"], strict=True)
+    state_dict = dict(checkpoint["critic"])
+    if not any(k.startswith("privileged_encoder.") for k in state_dict):
+        critic._reset_privileged_encoder()
+        state_dict.update({k: v for k, v in critic.state_dict().items() if k.startswith("privileged_encoder.")})
+    critic.load_state_dict(state_dict, strict=True)
     return critic
 
 

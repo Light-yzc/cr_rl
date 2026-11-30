@@ -35,6 +35,7 @@ SEED_SOURCE_RUN_NAME = "longrun_sparky_u1740_deepmcts"
 
 OVERLAY_SYNC_RELPATHS: tuple[str, ...] = (
     "src/cr_rl/client/action_selection.py",
+    "src/cr_rl/models/state_policy.py",
     "src/cr_rl/training/ppo.py",
     "src/cr_rl/training/expert_bc.py",
     "src/cr_rl/training/expert_bc_plan_b.py",
@@ -768,6 +769,7 @@ cfg.update(
     tile_entropy_coef=0.0,
     anchor_kl_coef=0.03,
     critic_warmup_updates=6 if use_clean_u0_bc else None,
+    critic_epochs=4,
     critic_learning_rate=1.5e-5,
     awbc=False,
     lookahead_distill=False,

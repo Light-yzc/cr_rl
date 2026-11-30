@@ -34,7 +34,7 @@ def ppo_command(root, config, *, out=None, resume=None):
         '--keep-checkpoints','1','--keep-periodic-checkpoints',str(config.get('keep_periodic_checkpoints',0)),
         '--rollout-save-interval','0','--keep-rollouts','0']
     for key,value in dict(updates=config.get('updates',10000),envs=config.get('envs',8),
-            steps=config.get('steps',128),epochs=2,critic_epochs=2,batch_size=1,
+            steps=config.get('steps',128),epochs=2,critic_epochs=config.get('critic_epochs',2),batch_size=1,
             actor_batch_size=config.get('actor_batch_size',1),
             critic_batch_size=config.get('critic_batch_size',1),grad_accumulation=8,
             frame_microbatch=config.get('frame_microbatch',32),torch_threads=config.get('torch_threads',4),

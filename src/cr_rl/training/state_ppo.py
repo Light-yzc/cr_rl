@@ -324,17 +324,28 @@ def _evaluate_critic_slice(
         for left in range(0, len(order), max(1, batch_size)):
             group = order[left : left + max(1, batch_size)]
             group_seqs = []
+            group_privs = []
             has_tail = []
             for idx in group:
                 seg = segments[idx]
                 obs = seg["raw_obs"]
                 tail = seg.get("bootstrap_raw")
+                ep = seg.get("enemy_priv")
+                ep_tail = seg.get("bootstrap_enemy_priv")
                 if tail is not None:
                     group_seqs.append(np.concatenate([obs, tail[None]], axis=0))
+                    if ep is not None and ep_tail is not None:
+                        group_privs.append(np.concatenate([ep, ep_tail[None]], axis=0))
+                    elif ep is not None:
+                        group_privs.append(np.concatenate([ep, ep[-1:]], axis=0))
+                    else:
+                        group_privs.append(None)
                     has_tail.append(True)
                 else:
                     group_seqs.append(obs)
+                    group_privs.append(ep)
                     has_tail.append(False)
+            use_priv = bool(group_privs) and all(p is not None for p in group_privs)
             max_len = max(len(x) for x in group_seqs)
             state = rebind_memory(stack_memories([h0_list[idx] for idx in group], device=device), critic)
             pred_chunks = [[] for _ in group]
@@ -342,12 +353,19 @@ def _evaluate_critic_slice(
                 end = min(max_len, start + max(1, chunk_size))
                 span_max = end - start
                 raw_chunk = np.zeros((len(group), span_max, group_seqs[0].shape[-1]), dtype=np.int32)
+                priv_chunk = (
+                    np.zeros((len(group), span_max, group_privs[0].shape[-1]), dtype=np.int32)
+                    if use_priv
+                    else None
+                )
                 active_mask = np.zeros((len(group), span_max), dtype=bool)
                 for pos, seq in enumerate(group_seqs):
                     if start < len(seq):
                         seg_end = min(len(seq), end)
                         span = seg_end - start
                         raw_chunk[pos, :span] = seq[start:seg_end]
+                        if priv_chunk is not None:
+                            priv_chunk[pos, :span] = group_privs[pos][start:seg_end]
                         active_mask[pos, :span] = True
                 if not active_mask.any():
                     break
@@ -359,6 +377,11 @@ def _evaluate_critic_slice(
                         torch.as_tensor(entity_mask, device=device),
                         state=state,
                         time_mask=torch.as_tensor(active_mask, device=device),
+                        enemy_priv=(
+                            torch.as_tensor(priv_chunk, device=device)
+                            if priv_chunk is not None
+                            else None
+                        ),
                     )
                 state = critic.detach_state(state)
                 vals_np = values.float().cpu().numpy()
@@ -1585,12 +1608,20 @@ def _critic_run_items(
         span_max = end - start
         mask_np = np.zeros((len(batch_segs), span_max), dtype=bool)
         ret_np = np.zeros((len(batch_segs), span_max), dtype=np.float32)
+        use_priv = bool(batch_segs) and all(s.get("enemy_priv") is not None for s in batch_segs)
+        priv_np = (
+            np.zeros((len(batch_segs), span_max, batch_segs[0]["enemy_priv"].shape[-1]), dtype=np.int32)
+            if use_priv
+            else None
+        )
         for pos, seg in enumerate(batch_segs):
             if start < len(seg["raw_obs"]):
                 seg_end = min(len(seg["raw_obs"]), end)
                 span = seg_end - start
                 mask_np[pos, :span] = seg["critic_mask"][start:seg_end]
                 ret_np[pos, :span] = seg["returns"][start:seg_end]
+                if priv_np is not None:
+                    priv_np[pos, :span] = seg["enemy_priv"][start:seg_end]
 
         c_cnt = int(mask_np.sum())
         if c_cnt == 0:
@@ -1602,8 +1633,11 @@ def _critic_run_items(
                 batch_states[b_key] = raw_model.detach_state(next_c)
             continue
 
+        ep_t = torch.as_tensor(priv_np, device=device) if priv_np is not None else None
         with _amp_context(device, precision):
-            values, next_c = model.forward_state(ht, et, emt, state=c_state, time_mask=tmt)
+            values, next_c = model.forward_state(
+                ht, et, emt, state=c_state, time_mask=tmt, enemy_priv=ep_t
+            )
         if end >= eff_max:
             batch_states.pop(b_key, None)
         else:

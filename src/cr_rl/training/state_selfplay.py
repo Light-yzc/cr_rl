@@ -46,6 +46,7 @@ from cr_rl.models.state_policy import (
     PolicyMemory,
     StateValueNetwork,
     clone_memory,
+    enemy_priv_indices,
     rebind_memory,
     reserve_step_memory,
     slice_memory,
@@ -166,6 +167,32 @@ def restore_actor_optimizer(optimizer, state, actor):
             for field in ("exp_avg", "exp_avg_sq"):
                 if field in moments and moments[field].shape != parameter.shape:
                     raise ValueError(f"Actor optimizer moment shape mismatch for {key}: {field}")
+    optimizer.load_state_dict(state)
+
+
+def restore_critic_optimizer(optimizer, state, critic):
+    """Insert empty privileged_encoder moments by parameter name when migrating a v3 critic."""
+    groups = state["param_groups"]
+    names = [name for name, _ in critic.named_parameters()]
+    old_ids = groups[0]["params"]
+    priv_count = sum(name.startswith("privileged_encoder.") for name in names)
+    if len(groups) == 1 and len(old_ids) == len(names) - priv_count:
+        ids = iter(old_ids)
+        next_id = max(old_ids, default=-1) + 1
+        migrated_ids = []
+        for name in names:
+            if name.startswith("privileged_encoder."):
+                migrated_ids.append(next_id)
+                next_id += 1
+            else:
+                migrated_ids.append(next(ids))
+        state = {**state, "param_groups": [{**groups[0], "params": migrated_ids}]}
+    for group, saved in zip(optimizer.param_groups, state["param_groups"], strict=True):
+        for parameter, key in zip(group["params"], saved["params"], strict=True):
+            moments = state["state"].get(key, {})
+            for field in ("exp_avg", "exp_avg_sq"):
+                if field in moments and moments[field].shape != parameter.shape:
+                    raise ValueError(f"Critic optimizer moment shape mismatch for {key}: {field}")
     optimizer.load_state_dict(state)
 
 
@@ -469,6 +496,7 @@ def _new_segment(
         "h0_anchor": h0_anchor,
         "h0_critic": None,
         "_raw_obs": [],
+        "_enemy_priv": [],
         "_legal_masks": [],
         "_actions": [],
         "_old_log_probs": [],
@@ -482,12 +510,16 @@ def _new_segment(
         "_truncated": [],
         "_valid": [],
         "bootstrap_raw": None,
+        "bootstrap_enemy_priv": None,
         "bootstrap_value": 0.0,
     }
 
 
 def _finalize_segment(seg: dict[str, Any]) -> dict[str, Any]:
     raw_obs = np.stack(seg.pop("_raw_obs"))
+    enemy_priv_list = seg.pop("_enemy_priv", None)
+    if enemy_priv_list:
+        seg["enemy_priv"] = np.stack(enemy_priv_list)
     terminated = np.asarray(seg.pop("_terminated"), dtype=bool)
     truncated = np.asarray(seg.pop("_truncated"), dtype=bool)
     excluded = seg.pop("_actor_excluded", ())
@@ -922,7 +954,7 @@ class PersistentStateSelfplay:
             checkpoint.pop("optimizer", None)
             checkpoint.pop("actor_optimizer", None)
             if self.critic_optimizer is not None and checkpoint.get("critic_optimizer"):
-                self.critic_optimizer.load_state_dict(checkpoint["critic_optimizer"])
+                restore_critic_optimizer(self.critic_optimizer, checkpoint["critic_optimizer"], self.critic)
             checkpoint.pop("critic", None)
             checkpoint.pop("critic_optimizer", None)
             resume_actor_lr = getattr(args, "resume_actor_learning_rate", None)
@@ -1062,6 +1094,7 @@ class PersistentStateSelfplay:
             from cr_rl.training.army_elixir import NativeArmyElixir
             self.army_elixir=NativeArmyElixir(self.env,self.rewards.army_elixir_values)
         self.schema = self.env.vector.schema
+        self._enemy_priv_idx = np.asarray(enemy_priv_indices(self.schema), dtype=np.int64)
         self.hand_indices = np.asarray(self.schema.header["hand_card"], dtype=np.int64)
         self.sparky_curriculum = None
         wait_fraction = getattr(args, "sparky_wait_fraction", 0.0)
@@ -2459,6 +2492,7 @@ class PersistentStateSelfplay:
                     if (e, seat) in prefix_excluded:
                         seg.setdefault("_critic_excluded", []).append(len(seg["_raw_obs"]))
                     seg["_raw_obs"].append(raw[e, seat].copy())
+                    seg["_enemy_priv"].append(raw[e, 1 - seat, self._enemy_priv_idx].copy())
                     seg["_legal_masks"].append(masks[e, seat].copy())
                     seg["_actions"].append(int(actions[e, seat]))
                     seg["_old_log_probs"].append(float(old_logp[e, seat]))
@@ -2484,6 +2518,7 @@ class PersistentStateSelfplay:
                         open_segs[ei]["_valid"] = [False] * len(open_segs[ei]["_valid"])
                     elif truncated[ei]:
                         open_segs[ei]["bootstrap_raw"] = following[ei, seat].copy()
+                        open_segs[ei]["bootstrap_enemy_priv"] = following[ei, 1 - seat, self._enemy_priv_idx].copy()
                     elif terminated[ei]:
                         terminal_games += 1
                         r_term = float(raw_reward[ei, seat])
@@ -2538,6 +2573,7 @@ class PersistentStateSelfplay:
                             other["_valid"] = [False] * len(other["_valid"])
                         elif truncated[ei]:
                             other["bootstrap_raw"] = following[ei, 1-seat].copy()
+                            other["bootstrap_enemy_priv"] = following[ei, seat, self._enemy_priv_idx].copy()
                         finished_segs.append(_finalize_segment(other))
                     finished_segs.append(_finalize_segment(open_segs[ei]))
                     if full_episode:
@@ -2568,10 +2604,12 @@ class PersistentStateSelfplay:
                 if self.episode_ids[e] in faulted_episodes:
                     seg["_valid"] = [False] * len(seg["_valid"])
                 seg["bootstrap_raw"] = tail_obs[e, int(self.learner_seats[e])].copy()
+                seg["bootstrap_enemy_priv"] = tail_obs[e, 1 - int(self.learner_seats[e]), self._enemy_priv_idx].copy()
                 finished_segs.append(_finalize_segment(seg))
             other = other_segs[e]
             if other is not None and other["_raw_obs"]:
                 other["bootstrap_raw"] = tail_obs[e, 1-int(self.learner_seats[e])].copy()
+                other["bootstrap_enemy_priv"] = tail_obs[e, int(self.learner_seats[e]), self._enemy_priv_idx].copy()
                 finished_segs.append(_finalize_segment(other))
             if self.traces[e] is not None:
                 self.traces[e].detach_views()
