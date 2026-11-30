@@ -164,7 +164,8 @@ class StateActorCritic(_RecurrentStateMixin, ActorCritic):
     def _forward_state(self, header, entities, entity_mask, legal_action_mask=None, *,
                       state=None, hand_card_ids=None, deck_card_ids=None,
                       enemy_seen_card_ids=None, time_mask=None, compute_value=True,
-                      placement_mask=None, placement_slots=None):
+                      placement_mask=None, placement_slots=None,
+                      allow_selective_placement=False):
         context, token, flat_e, flat_m, memory, batch, steps, single, real_frames = (
             self._encode_state_sequence(
                 header, entities, entity_mask, state=state, time_mask=time_mask
@@ -190,9 +191,9 @@ class StateActorCritic(_RecurrentStateMixin, ActorCritic):
         # A WAIT/ability BC target has no placement loss. Computing its 2304
         # conditional locations wastes most of continuous-trajectory training.
         # The card mass is exactly independent of these normalized tile logits.
-        if placement_mask is not None and not self.training:
+        if placement_mask is not None and not self.training and not allow_selective_placement:
             raise ValueError("Selective placement is a supervised-training optimization only")
-        if placement_slots is not None and (not self.training or placement_mask is None or not hasattr(self, 'learned_placement')):
+        if placement_slots is not None and ((not self.training and not allow_selective_placement) or placement_mask is None or not hasattr(self, 'learned_placement')):
             raise ValueError('GT placement slots require learned-placement supervised training')
         legal_slots = None
         if placement_mask is not None:
@@ -512,10 +513,7 @@ class StateActorCritic(_RecurrentStateMixin, ActorCritic):
 
         actions = torch.zeros(batch, dtype=torch.long, device=dev)
         chosen_logp = card_logp.gather(-1, macro[:, None]).squeeze(-1)
-
-        ab_mask = macro >= 5
-        if ab_mask.any():
-            actions[ab_mask] = 2305 + (macro[ab_mask] - 5)
+        actions = torch.where(macro >= 5, 2305 + (macro - 5), actions)
 
         play_mask = (macro >= 1) & (macro <= 4)
         if play_mask.any():

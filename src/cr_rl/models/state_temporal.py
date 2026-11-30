@@ -141,15 +141,117 @@ def _kda_recurrent_fp32(q, k, v, log_decay, beta, state, time_mask):
     q, k, v, log_decay, beta, state = _prepare_kda(
         q, k, v, log_decay, beta, state, time_mask
     )
+    steps = q.shape[2]
+    if steps == 0:
+        return v[:, :, :0], state
+    if steps == 1:
+        decayed = state * log_decay[:, :, 0].exp().unsqueeze(-1)
+        k0 = k[:, :, 0]
+        predicted = torch.matmul(k0.unsqueeze(-2), decayed).squeeze(-2)
+        residual = beta[:, :, 0, None] * (v[:, :, 0] - predicted)
+        state = decayed + k0.unsqueeze(-1) * residual.unsqueeze(-2)
+        out0 = torch.matmul(q[:, :, 0].unsqueeze(-2), state).squeeze(-2)
+        return out0.unsqueeze(2), state
     outputs = []
-    for t in range(q.shape[2]):
+    for t in range(steps):
         decayed = state * log_decay[:, :, t].exp().unsqueeze(-1)
-        predicted = torch.einsum("bhkv,bhk->bhv", decayed, k[:, :, t])
+        kt = k[:, :, t]
+        predicted = torch.matmul(kt.unsqueeze(-2), decayed).squeeze(-2)
         residual = beta[:, :, t, None] * (v[:, :, t] - predicted)
-        state = decayed + k[:, :, t, :, None] * residual[:, :, None, :]
-        outputs.append(torch.einsum("bhkv,bhk->bhv", state, q[:, :, t]))
-    output = torch.stack(outputs, dim=2) if outputs else v[:, :, :0]
-    return output, state
+        state = decayed + kt.unsqueeze(-1) * residual.unsqueeze(-2)
+        outputs.append(torch.matmul(q[:, :, t].unsqueeze(-2), state).squeeze(-2))
+    return torch.stack(outputs, dim=2), state
+
+
+def _inv_unit_lower_tri(lower: torch.Tensor) -> torch.Tensor:
+    """Exact inverse of (I + lower) for strictly lower-triangular [..., L, L] via recursive block merge."""
+    L = lower.shape[-1]
+    if L == 1:
+        return torch.ones_like(lower)
+    pow2 = 1 << (L - 1).bit_length()
+    if pow2 != L:
+        pad = pow2 - L
+        lower = F.pad(lower, (0, pad, 0, pad))
+    lead = lower.shape[:-2]
+    n2 = pow2 // 2
+    diag2 = lower.reshape(*lead, n2, 2, n2, 2).diagonal(dim1=-4, dim2=-2).movedim(-1, -3)
+    inv = torch.eye(2, dtype=lower.dtype, device=lower.device) - diag2
+    b = 2
+    while b < pow2:
+        nb = pow2 // (2 * b)
+        diag_2b = lower.reshape(*lead, nb, 2, b, nb, 2, b).diagonal(dim1=-6, dim2=-3).movedim(-1, -5)
+        B = diag_2b[..., 1, :, 0, :]
+        inv_pairs = inv.reshape(*lead, nb, 2, b, b)
+        D1 = inv_pairs[..., 0, :, :]
+        D2 = inv_pairs[..., 1, :, :]
+        off = -torch.matmul(torch.matmul(D2, B), D1)
+        zeros = torch.zeros_like(D1)
+        inv = torch.cat((torch.cat((D1, zeros), dim=-1), torch.cat((off, D2), dim=-1)), dim=-2)
+        b *= 2
+    inv = inv.squeeze(-3)
+    return inv[..., :L, :L] if pow2 != L else inv
+
+
+def _kda_chunk_wy_fp32(q, k, v, log_decay, beta, state, chunk_size):
+    """Exact parallel WY + block-inversion KDA rule (eliminates 5D [B,H,L,L,K] tensor & cuSOLVER)."""
+    B, H, T, K = q.shape
+    V = v.shape[-1]
+    if T == 0:
+        return v[:, :, :0], state
+    rem = T % chunk_size
+    pad = (chunk_size - rem) % chunk_size
+    if pad:
+        q = F.pad(q, (0, 0, 0, pad))
+        k = F.pad(k, (0, 0, 0, pad))
+        v = F.pad(v, (0, 0, 0, pad))
+        log_decay = F.pad(log_decay, (0, 0, 0, pad))
+        beta = F.pad(beta, (0, pad))
+    N = (T + pad) // chunk_size
+    L = chunk_size
+    dc = log_decay.reshape(B, H, N, L, K)
+    # Guard shifted-exponent range: exp(+-20) = 4.85e8 (products <= 2.4e17, zero FP32 overflow).
+    if bool(((dc.sum(dim=-2) < -40.0).any() | (dc > 0.0).any()).item()):
+        return None
+    qc = q.reshape(B, H, N, L, K)
+    kc = k.reshape(B, H, N, L, K)
+    vc = v.reshape(B, H, N, L, V)
+    bc = beta.reshape(B, H, N, L)
+
+    cumulative = dc.cumsum(dim=-2)
+    shift = (cumulative[..., -1:, :] * 0.5).detach()
+    ep = (cumulative - shift).exp()
+    em = (shift - cumulative).exp()
+    kc_em_t = (kc * em).transpose(-1, -2)
+
+    causal = torch.ones(L, L, dtype=torch.bool, device=q.device).tril()
+    key_interaction = torch.matmul(kc * ep, kc_em_t)
+    lower = (bc.unsqueeze(-1) * key_interaction).tril(diagonal=-1)
+    A_inv = _inv_unit_lower_tri(lower)
+
+    cum_exp = cumulative.exp()
+    k_scaled = kc * cum_exp
+    q_scaled = qc * cum_exp
+    U = torch.matmul(A_inv, bc.unsqueeze(-1) * vc)
+    P = torch.matmul(A_inv, bc.unsqueeze(-1) * k_scaled)
+
+    final_decay = cumulative[..., -1, :]
+    final_decay_exp = final_decay.exp().unsqueeze(-1)
+    decayed_keys_t = (kc * (final_decay.unsqueeze(-2) - cumulative).clamp_max(0).exp()).transpose(-1, -2)
+
+    states_list = []
+    writes_list = []
+    cur = state
+    for c in range(N):
+        states_list.append(cur)
+        w_c = U[:, :, c] - torch.matmul(P[:, :, c], cur)
+        writes_list.append(w_c)
+        cur = cur * final_decay_exp[:, :, c] + torch.matmul(decayed_keys_t[:, :, c], w_c)
+
+    states_all = torch.stack(states_list, dim=2)
+    writes_all = torch.stack(writes_list, dim=2)
+    read_weights = torch.matmul(qc * ep, kc_em_t).masked_fill(~causal, 0.0)
+    output = torch.matmul(q_scaled, states_all) + torch.matmul(read_weights, writes_all)
+    return output.reshape(B, H, N * L, V)[:, :, :T], cur
 
 
 def kda_chunk(q, k, v, log_decay, beta, state=None, time_mask=None, chunk_size=32, checkpoint_chunks=False):
@@ -171,6 +273,10 @@ def _kda_chunk_fp32(q, k, v, log_decay, beta, state, time_mask, chunk_size, chec
     q, k, v, log_decay, beta, state = _prepare_kda(
         q, k, v, log_decay, beta, state, time_mask
     )
+    if not (checkpoint_chunks and torch.is_grad_enabled()):
+        wy = _kda_chunk_wy_fp32(q, k, v, log_decay, beta, state, chunk_size)
+        if wy is not None:
+            return wy
     outputs = []
     for start in range(0, q.shape[2], chunk_size):
         stop = min(start + chunk_size, q.shape[2])

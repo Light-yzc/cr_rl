@@ -92,13 +92,15 @@ def _aux_episode_batch_size(device, default_bs: int) -> int:
     return default_bs
 
 
-def _batched_episodes(actor, adapter, episodes, device, precision, *, batch_size=16):
+def _batched_episodes(actor, adapter, episodes, device, precision, *, batch_size=16,
+                      selective_masks=None):
     """Run causal full-episode forwards in padded batches without cross-episode leakage."""
     if not episodes:
         return
     hands_idx = list(adapter.schema.header['hand_card'])
     act_dim = int(episodes[0]['legal_masks'].shape[-1])
     seat_ints = int(episodes[0]['raw_obs'].shape[-1])
+    has_lp = hasattr(actor, 'learned_placement')
     for b_start in range(0, len(episodes), batch_size):
         group = episodes[b_start : b_start + batch_size]
         b_cnt = len(group)
@@ -109,15 +111,31 @@ def _batched_episodes(actor, adapter, episodes, device, precision, *, batch_size
         raw_b = np.zeros((b_cnt, max_len, seat_ints), dtype=np.int32)
         leg_b = np.zeros((b_cnt, max_len, act_dim), dtype=bool)
         leg_b[:, :, 0] = True
+        pm_b = np.zeros((b_cnt, max_len), dtype=bool) if selective_masks is not None else None
+        ps_b = np.zeros((b_cnt, max_len), dtype=np.int64) if (selective_masks is not None and has_lp) else None
         for pos, (ep, n_len) in enumerate(zip(group, lengths)):
             raw_b[pos, :n_len] = ep['raw_obs']
             leg_b[pos, :n_len] = ep['legal_masks']
+            if pm_b is not None:
+                acts_ep = np.asarray(ep['actions'][:n_len], dtype=np.int64)
+                sel_ep = np.asarray(selective_masks[b_start + pos][:n_len], dtype=bool)
+                dep = sel_ep & (acts_ep > 0) & (acts_ep < PLACEMENT_END)
+                pm_b[pos, :n_len] = dep
+                if ps_b is not None and dep.any():
+                    ps_b[pos, :n_len][dep] = (acts_ep[dep] - 1) // TILE_COUNT
         header, entities, mask = adapter(raw_b)
         tensor = lambda value: torch.as_tensor(value, device=device)
+        extra_kwargs = {}
+        if pm_b is not None:
+            extra_kwargs['placement_mask'] = tensor(pm_b)
+            extra_kwargs['allow_selective_placement'] = True
+            if ps_b is not None:
+                extra_kwargs['placement_slots'] = tensor(ps_b)
         with amp(device, precision):
             logp, _, _ = actor.forward_state(
                 tensor(header), tensor(entities), tensor(mask), tensor(leg_b),
                 hand_card_ids=tensor(raw_b[..., hands_idx]), state=None, compute_value=False,
+                **extra_kwargs,
             )
         out_logp = logp.float()
         del logp
@@ -131,8 +149,17 @@ def _score(actor, adapter, episodes, device, precision, *, weights=None, referen
     nll = weighted_nll = kl = wait = weight_sum = 0.
     frames = deploy_frames = correct_cards = 0
     probabilities = {}
+    # Holdout scoring only reads GT action NLL, card marginal logp (independent of tile logits),
+    # and WAIT prob, so selective GT placement is mathematically exact while skipping >94% of CNN/attn.
+    sel_masks = (
+        [np.asarray(ep['actor_keep'], dtype=bool) for ep in episodes]
+        if (weights is not None and not capture and reference is None)
+        else None
+    )
     for b_start, group, lengths, logp_b in _batched_episodes(
-        actor, adapter, episodes, device, precision, batch_size=_aux_episode_batch_size(device, 16)
+        actor, adapter, episodes, device, precision,
+        batch_size=_aux_episode_batch_size(device, 16),
+        selective_masks=sel_masks,
     ):
         for pos, (episode, n_len) in enumerate(zip(group, lengths)):
             index = b_start + pos
@@ -181,8 +208,11 @@ def _train_accumulated(actor, adapter, episodes, weights, optimizer, scaler, dev
     for ep in episodes:
         if not int(np.count_nonzero(ep['actor_keep'])):
             raise ValueError('Plan B training requires usable choice frames')
+    train_sel_masks = [np.asarray(w > 0, dtype=bool) for w in weights]
     for b_start, group, lengths, logp_b in _batched_episodes(
-        actor, adapter, episodes, device, precision, batch_size=_aux_episode_batch_size(device, 6)
+        actor, adapter, episodes, device, precision,
+        batch_size=_aux_episode_batch_size(device, 6),
+        selective_masks=train_sel_masks,
     ):
         batch_loss = None
         for pos, (episode, n_len) in enumerate(zip(group, lengths)):

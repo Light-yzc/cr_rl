@@ -1799,7 +1799,8 @@ class PersistentStateSelfplay:
         mem: PolicyMemory,
         *,
         collect_stats: bool = False,
-    ) -> tuple[np.ndarray, np.ndarray, PolicyMemory, dict | None]:
+        return_logp: bool = True,
+    ) -> tuple[np.ndarray, np.ndarray | None, PolicyMemory, dict | None]:
         header, entities, entity_mask = self.adapter(raw_rows)
         non_blocking = device.type == "cuda"
         ht = torch.as_tensor(header).to(device=device, non_blocking=non_blocking)
@@ -1820,7 +1821,7 @@ class PersistentStateSelfplay:
                 )
                 return (
                     act_t.cpu().numpy().astype(np.int64, copy=False),
-                    lp_t.cpu().numpy().astype(np.float32, copy=False),
+                    lp_t.cpu().numpy().astype(np.float32, copy=False) if return_logp else None,
                     next_mem,
                     None,
                 )
@@ -1882,13 +1883,13 @@ class PersistentStateSelfplay:
                                     device=self.opponent_device, detach=True, trim_gqa=False,
                                 )
                         act_np, _, next_mem, _ = self._run_model_step_group(
-                            mdl, self.opponent_device, f_raw, f_masks, mem, collect_stats=False
+                            mdl, self.opponent_device, f_raw, f_masks, mem, collect_stats=False, return_logp=False
                         )
                         wave_fmem[key] = (list(lane_list), next_mem)
                     else:
                         mem = self._align_frozen_opponent_memories(key, mdl, lane_list)
                         act_np, _, next_mem, _ = self._run_model_step_group(
-                            mdl, self.opponent_device, f_raw, f_masks, mem, collect_stats=False
+                            mdl, self.opponent_device, f_raw, f_masks, mem, collect_stats=False, return_logp=False
                         )
                         position_bounds = next_mem.temporal.positions.tolist()
                         for pos, e in enumerate(lane_list):
