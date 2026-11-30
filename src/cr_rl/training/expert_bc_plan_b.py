@@ -89,6 +89,8 @@ def _aux_episode_batch_size(device, default_bs: int) -> int:
             return 1 if default_bs <= 6 else 2
         if vram_gib < 32.0:
             return min(default_bs, 2 if default_bs <= 6 else 4)
+        if vram_gib >= 70.0:
+            return 12 if default_bs <= 6 else 24
     return default_bs
 
 
@@ -466,12 +468,16 @@ class PlanBExpertBC(ExpertBC):
         ]
         parameters = dict(actor.named_parameters())
         original_requires = {name: p.requires_grad for name, p in parameters.items()}
+        original_fp32 = getattr(actor, 'ppo_actor_fp32', None)
         mode = actor.training
         originals = {}
         steps = 0
         baseline = validation = probe_before = probe_after = None
         reasons = []
         try:
+            # Supervised full-episode BC has no streaming-vs-prefill mismatch; use native bf16 on G4/Blackwell.
+            if precision == 'bf16' and original_fp32:
+                actor.ppo_actor_fp32 = False
             names = freeze_actor_readouts(actor)
             if hasattr(actor, 'learned_placement'):
                 for lp_name, lp_param in actor.named_parameters():
@@ -532,6 +538,8 @@ class PlanBExpertBC(ExpertBC):
             self._restore(actor, parameters, originals)
             raise
         finally:
+            if original_fp32 is not None:
+                actor.ppo_actor_fp32 = original_fp32
             for name, parameter in parameters.items():
                 parameter.requires_grad_(original_requires[name])
                 parameter.grad = None

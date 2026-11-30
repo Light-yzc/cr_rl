@@ -429,6 +429,166 @@ class StateActorCritic(_RecurrentStateMixin, ActorCritic):
             acts_np = np.where(bad, legal_b.argmax(axis=-1).astype(np.int32), acts_np)
         return acts_np, memory
 
+    def _step_card_logp(self, header, entities, entity_mask, legal_action_mask, *, state=None, hand_card_ids=None):
+        """Encode 1 step and compute exact factorized 7-way card/WAIT log-probs without placement."""
+        context, token, flat_e, flat_m, memory, batch, _, _, _ = self._encode_state_sequence(
+            header[:, None], entities[:, None], entity_mask[:, None], state=state
+        )
+        dev = header.device
+        hands = (
+            torch.full((batch, 4), -1, dtype=torch.long, device=dev)
+            if hand_card_ids is None
+            else hand_card_ids.reshape(batch, 4)
+        )
+        card_features = self.card_embedding((hands.long() + 1).clamp(0, self.cfg.vocab_size)) + self.card_slot_embedding
+        context_slots = context[:, None].expand(-1, 4, -1)
+        slots_logits = self.slot_actor(torch.cat((context_slots, card_features), -1)).squeeze(-1)
+        wait_logit = self.wait_actor(context) + self.wait_hand_residual(header, slots_logits, hands)
+        card_logits = torch.cat((wait_logit, slots_logits, self.ability_actor(context)), -1).float()
+        legal_t = legal_action_mask.to(device=dev, dtype=torch.bool).reshape(batch, -1)
+        tile_legal = legal_t[:, 1:2305].reshape(batch, 4, 576)
+        slot_any = tile_legal.any(dim=-1)
+        card_legal = torch.cat((legal_t[:, :1], slot_any, legal_t[:, 2305:2307]), dim=-1)
+        hand_present = (hands >= 0) if self.cfg.reserve_to_wait else None
+        compete = card_legal
+        if hand_present is not None:
+            compete = torch.cat(
+                (legal_t[:, :1], (hand_present.bool() & legal_t[:, :1]) | slot_any, legal_t[:, 2305:2307]),
+                dim=-1,
+            )
+        card_logp = torch.log_softmax(card_logits.masked_fill(~compete, -1e9), dim=-1)
+        if hand_present is not None:
+            reserved = hand_present.bool() & ~slot_any & legal_t[:, :1]
+            wait_lse = torch.cat(
+                (card_logp[:, :1], card_logp[:, 1:5].masked_fill(~reserved, float("-inf"))), dim=-1
+            ).logsumexp(-1, keepdim=True)
+            card_logp = torch.cat((wait_lse, card_logp[:, 1:5].masked_fill(reserved, -1e9), card_logp[:, 5:7]), dim=-1)
+        return card_logp, card_legal, tile_legal, legal_t, context, token, flat_e, flat_m, card_features, hands, memory
+
+    def _eval_selected_slot_tiles(self, play_rows, chosen_slots, context, token, flat_e, flat_m, card_features, hands):
+        if hasattr(self, "learned_placement"):
+            out = []
+            for s_off in range(0, len(play_rows), self.frame_microbatch):
+                pr = play_rows[s_off : s_off + self.frame_microbatch]
+                cs = chosen_slots[s_off : s_off + self.frame_microbatch]
+                out.append(
+                    self.learned_placement.forward_gt(
+                        context[pr], token[pr], flat_m[pr], card_features[pr], cs,
+                        entity_xy=flat_e[pr, :, 4:6], card_ids=hands[pr],
+                    ).float()
+                )
+            return torch.cat(out, dim=0)
+        out = []
+        dev = context.device
+        for s_off in range(0, len(play_rows), self.frame_microbatch):
+            pr = play_rows[s_off : s_off + self.frame_microbatch]
+            cs = chosen_slots[s_off : s_off + self.frame_microbatch]
+            full_tl = self.placement_logits(context[pr], token[pr], flat_m[pr], card_features[pr]).float()
+            out.append(full_tl[torch.arange(len(pr), device=dev), cs])
+        return torch.cat(out, dim=0)
+
+    def step_sample_exact(self, header, entities, entity_mask, legal_action_mask, *, state=None, hand_card_ids=None):
+        """Exact two-stage GPU rollout sampler: skips placement on WAIT/ability and runs 1-slot placement on PLAY."""
+        if getattr(self, "ppo_actor_fp32", False):
+            with torch.autocast(header.device.type, enabled=False):
+                return self._step_sample_exact_impl(
+                    header, entities, entity_mask, legal_action_mask, state=state, hand_card_ids=hand_card_ids
+                )
+        return self._step_sample_exact_impl(
+            header, entities, entity_mask, legal_action_mask, state=state, hand_card_ids=hand_card_ids
+        )
+
+    def _step_sample_exact_impl(self, header, entities, entity_mask, legal_action_mask, *, state=None, hand_card_ids=None):
+        card_logp, card_legal, tile_legal, legal_t, context, token, flat_e, flat_m, card_features, hands, memory = (
+            self._step_card_logp(header, entities, entity_mask, legal_action_mask, state=state, hand_card_ids=hand_card_ids)
+        )
+        batch = card_logp.shape[0]
+        dev = card_logp.device
+        c_probs = torch.nan_to_num(card_logp.exp(), nan=0.0, posinf=0.0, neginf=0.0) * card_legal.float()
+        c_denom = c_probs.sum(-1, keepdim=True)
+        c_cnt = card_legal.sum(-1, keepdim=True).clamp_min(1)
+        safe_c = torch.where(c_denom > 0, c_probs / c_denom.clamp_min(1e-12), card_legal.float() / c_cnt)
+        macro = torch.multinomial(safe_c, 1).squeeze(-1)  # [B] in 0..6
+
+        actions = torch.zeros(batch, dtype=torch.long, device=dev)
+        chosen_logp = card_logp.gather(-1, macro[:, None]).squeeze(-1)
+
+        ab_mask = macro >= 5
+        if ab_mask.any():
+            actions[ab_mask] = 2305 + (macro[ab_mask] - 5)
+
+        play_mask = (macro >= 1) & (macro <= 4)
+        if play_mask.any():
+            play_rows = play_mask.nonzero().flatten()
+            chosen_slots = macro[play_rows] - 1
+            slot_logits = self._eval_selected_slot_tiles(
+                play_rows, chosen_slots, context, token, flat_e, flat_m, card_features, hands
+            )
+            slot_leg = tile_legal[play_rows, chosen_slots]
+            tile_lp = torch.log_softmax(slot_logits.masked_fill(~slot_leg, -1e9), dim=-1)
+            tile_lp = tile_lp.masked_fill(~slot_leg, -1e9)
+            t_probs = torch.nan_to_num(tile_lp.exp(), nan=0.0, posinf=0.0, neginf=0.0) * slot_leg.float()
+            t_denom = t_probs.sum(-1, keepdim=True)
+            t_cnt = slot_leg.sum(-1, keepdim=True).clamp_min(1)
+            safe_t = torch.where(t_denom > 0, t_probs / t_denom.clamp_min(1e-12), slot_leg.float() / t_cnt)
+            tiles = torch.multinomial(safe_t, 1).squeeze(-1)
+            actions[play_rows] = 1 + chosen_slots * 576 + tiles
+            chosen_logp[play_rows] = chosen_logp[play_rows] + tile_lp.gather(-1, tiles[:, None]).squeeze(-1)
+
+        return actions, chosen_logp.float(), memory
+
+    def step_argmax_fast(
+        self, header, entities, entity_mask, legal_action_mask, *, state=None, hand_card_ids=None, near_full_elixir=None
+    ):
+        """Exact two-stage greedy/argmax step for fast validation: skips placement on WAIT/ability."""
+        if getattr(self, "ppo_actor_fp32", False):
+            with torch.autocast(header.device.type, enabled=False):
+                return self._step_argmax_fast_impl(
+                    header, entities, entity_mask, legal_action_mask,
+                    state=state, hand_card_ids=hand_card_ids, near_full_elixir=near_full_elixir,
+                )
+        return self._step_argmax_fast_impl(
+            header, entities, entity_mask, legal_action_mask,
+            state=state, hand_card_ids=hand_card_ids, near_full_elixir=near_full_elixir,
+        )
+
+    def _step_argmax_fast_impl(
+        self, header, entities, entity_mask, legal_action_mask, *, state=None, hand_card_ids=None, near_full_elixir=None
+    ):
+        card_logp, card_legal, tile_legal, legal_t, context, token, flat_e, flat_m, card_features, hands, memory = (
+            self._step_card_logp(header, entities, entity_mask, legal_action_mask, state=state, hand_card_ids=hand_card_ids)
+        )
+        if not torch.isfinite(card_logp).all():
+            raise FloatingPointError("Nonfinite frozen-policy card log probabilities")
+        batch = card_logp.shape[0]
+        dev = card_logp.device
+        masked_card = card_logp.masked_fill(~card_legal, -torch.inf)
+        wait_lp = masked_card[:, 0:1].clone()
+        has_non_wait = card_legal[:, 1:].any(dim=-1)
+        if near_full_elixir is not None:
+            wait_lp = torch.where((near_full_elixir & has_non_wait)[:, None], torch.full_like(wait_lp, -torch.inf), wait_lp)
+        non_wait_lp = torch.logsumexp(masked_card[:, 1:], dim=-1, keepdim=True)
+        should_play = ((~legal_t[:, 0:1]) | (non_wait_lp > wait_lp)).squeeze(-1)
+        play_choice = masked_card[:, 1:].argmax(dim=-1)  # 0..3 slots, 4..5 abilities
+
+        actions = torch.zeros(batch, dtype=torch.long, device=dev)
+        is_slot = should_play & (play_choice < 4) & has_non_wait
+        if is_slot.any():
+            play_rows = is_slot.nonzero().flatten()
+            chosen_slots = play_choice[play_rows]
+            slot_logits = self._eval_selected_slot_tiles(
+                play_rows, chosen_slots, context, token, flat_e, flat_m, card_features, hands
+            )
+            if not torch.isfinite(slot_logits).all():
+                raise FloatingPointError("Nonfinite frozen-policy tile logits")
+            slot_leg = tile_legal[play_rows, chosen_slots]
+            best_tiles = slot_logits.masked_fill(~slot_leg, -torch.inf).argmax(dim=-1)
+            actions[play_rows] = 1 + chosen_slots * 576 + best_tiles
+        is_abil = should_play & (play_choice >= 4) & has_non_wait
+        if is_abil.any():
+            actions[is_abil] = 2305 + (play_choice[is_abil] - 4)
+        return actions, memory
+
     def migrate_bc_representation(self, source):
         """Copy matching entity/action tensors, never old temporal weights/moments."""
         target = self.state_dict()

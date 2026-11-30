@@ -1814,6 +1814,16 @@ class PersistentStateSelfplay:
         if getattr(self.args, "full_episode_bptt", False):
             mem = reserve_step_memory(mem, model.temporal_cfg.cache_initial_capacity)
         with _amp_context(device, self.precision):
+            if not collect_stats and hasattr(model, "step_sample_exact"):
+                act_t, lp_t, next_mem = model.step_sample_exact(
+                    ht, et, emt, lt, state=mem, hand_card_ids=hdt
+                )
+                return (
+                    act_t.cpu().numpy().astype(np.int64, copy=False),
+                    lp_t.cpu().numpy().astype(np.float32, copy=False),
+                    next_mem,
+                    None,
+                )
             logp, _, next_mem = model.step(
                 ht, et, emt, legal_action_mask=lt, state=mem, hand_card_ids=hdt, compute_value=False
             )

@@ -232,6 +232,10 @@ class BatchedArgmaxStream:
         tensors = [torch.as_tensor(value, device=self.device) for value in self.adapter(raw)]
         hands = torch.as_tensor(raw[:, self.hand_indices], device=self.device)
         mask = torch.as_tensor(legal, device=self.device, dtype=torch.bool)
+        near_full = None
+        if "elixir" in self.adapter.schema.header:
+            elix_idx = self.adapter.schema.header["elixir"][0]
+            near_full = torch.as_tensor(raw[:, elix_idx] >= 95000, device=self.device, dtype=torch.bool)
         with torch.autocast(
             self.device.type,
             dtype=torch.bfloat16 if self.precision == "bf16" else torch.float16,
@@ -239,6 +243,11 @@ class BatchedArgmaxStream:
         ):
             if self.state is None:
                 self.state = self.model.initial_state(len(lanes), device=self.device)
+            if hasattr(self.model, "step_argmax_fast"):
+                actions_t, self.state = self.model.step_argmax_fast(
+                    *tensors, mask, state=self.state, hand_card_ids=hands, near_full_elixir=near_full
+                )
+                return actions_t.cpu().numpy().astype(np.int64, copy=False)
             logp, _, self.state = self.model.step(
                 *tensors, mask, state=self.state, hand_card_ids=hands, compute_value=False
             )
