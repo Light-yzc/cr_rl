@@ -23,6 +23,7 @@ from cr_rl.models.state_policy import (
 from cr_rl.training.advantages import compute_actor_critic_targets
 from cr_rl.training.fp16 import backward_loss
 from cr_rl.training.ppo import (
+    factorized_anchor_kl,
     factorized_entropy,
     factorized_reverse_kl,
     stop_for_factorized_kl,
@@ -985,7 +986,7 @@ def _actor_run_items(
 
             if anchor_slices:
                 anchor_logp_selected = torch.cat(anchor_slices, dim=0).to(device=device, dtype=torch.float32)
-                anc_card_kl_t, anc_tile_kl_t = factorized_reverse_kl(sel_logp, anchor_logp_selected)
+                anc_card_kl_t, anc_tile_kl_t = factorized_anchor_kl(sel_logp, anchor_logp_selected)
                 anchor_kl = anc_card_kl_t.mean() + anc_tile_kl_t.mean()
             else:
                 anchor_kl = torch.zeros_like(approx_kl)

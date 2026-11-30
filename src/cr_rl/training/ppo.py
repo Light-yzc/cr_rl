@@ -56,14 +56,16 @@ def factorized_reverse_kl(new_log_probs, reference_log_probs):
     reference = torch.log_softmax(reference_log_probs.float(), dim=-1)
 
     def card_logp(joint):
-        return torch.cat(
-            (
-                joint[..., :1],
-                joint[..., 1:2305].reshape(*joint.shape[:-1], 4, 576).logsumexp(-1),
-                joint[..., 2305:2307],
-            ),
-            dim=-1,
+        tiles_j = joint[..., 1:2305].reshape(*joint.shape[:-1], 4, 576)
+        slot_legal = (tiles_j > -1e20).any(dim=-1, keepdim=True)
+        # Prevent all-(-inf) logsumexp backward from producing (-inf) - (-inf) = NaN
+        safe_tiles_j = torch.where(slot_legal, tiles_j, torch.zeros_like(tiles_j))
+        slot_lp = torch.where(
+            slot_legal.squeeze(-1),
+            safe_tiles_j.logsumexp(-1),
+            torch.full_like(joint[..., 1:5], float("-inf")),
         )
+        return torch.cat((joint[..., :1], slot_lp, joint[..., 2305:2307]), dim=-1)
 
     card, reference_card = card_logp(new), card_logp(reference)
     card_difference = torch.where(card.exp() > 0, card - reference_card, 0)
@@ -75,6 +77,55 @@ def factorized_reverse_kl(new_log_probs, reference_log_probs):
     )
     conditional_difference = torch.where(tiles.exp() > 0, conditional_difference, 0)
     tile_kl = (tiles.exp() * conditional_difference).sum((-1, -2))
+    return card_kl, tile_kl
+
+
+def factorized_anchor_kl(new_log_probs, anchor_log_probs, *, card_forward_weight: float = 0.5):
+    """Factorized KL to a fixed BC anchor: mixed Rev+Fwd on 7-way card/WAIT, Reverse on 576 tiles.
+
+    - Card/WAIT head uses `(1-w)*KL(pi||anchor) + w*KL(anchor||pi)` (default 50/50 Jeffreys):
+      blocks OOD garbage plays while guaranteeing non-vanishing restoring gradients so WAIT
+      and heavy cards (Sparky/Collector) cannot collapse to zero.
+    - Conditional 576-tile head keeps 100% Reverse KL so PPO can sharpen optimal placements
+      within the human spatial support instead of smearing mass across blurry tiles.
+    """
+    if new_log_probs.shape != anchor_log_probs.shape or new_log_probs.shape[-1] != 2307:
+        raise ValueError("Factorized anchor KL requires matching 2307-action distributions")
+    new = torch.log_softmax(new_log_probs.float(), dim=-1)
+    anchor = torch.log_softmax(anchor_log_probs.float(), dim=-1)
+
+    def card_logp(joint):
+        tiles_j = joint[..., 1:2305].reshape(*joint.shape[:-1], 4, 576)
+        slot_legal = (tiles_j > -1e20).any(dim=-1, keepdim=True)
+        # Prevent all-(-inf) logsumexp backward from producing (-inf) - (-inf) = NaN
+        safe_tiles_j = torch.where(slot_legal, tiles_j, torch.zeros_like(tiles_j))
+        slot_lp = torch.where(
+            slot_legal.squeeze(-1),
+            safe_tiles_j.logsumexp(-1),
+            torch.full_like(joint[..., 1:5], float("-inf")),
+        )
+        return torch.cat((joint[..., :1], slot_lp, joint[..., 2305:2307]), dim=-1)
+
+    card, anc_card = card_logp(new), card_logp(anchor)
+    valid_card = (card > -1e20) & (anc_card > -1e20)
+    safe_card = torch.where(valid_card, card, torch.zeros_like(card))
+    safe_anc = torch.where(valid_card, anc_card, torch.zeros_like(anc_card))
+    card_p = torch.where(valid_card, safe_card.exp(), torch.zeros_like(safe_card))
+    anc_p = torch.where(valid_card, safe_anc.exp(), torch.zeros_like(safe_anc))
+    rev_card_kl = (card_p * (safe_card - safe_anc)).sum(-1)
+    fwd_card_kl = (anc_p * (safe_anc - safe_card)).sum(-1)
+    w = float(card_forward_weight)
+    card_kl = (1.0 - w) * rev_card_kl + w * fwd_card_kl
+
+    tiles = new[..., 1:2305].reshape(*new.shape[:-1], 4, 576)
+    anc_tiles = anchor[..., 1:2305].reshape(*anchor.shape[:-1], 4, 576)
+    valid_tile = (tiles > -1e20) & (anc_tiles > -1e20)
+    safe_tiles = torch.where(valid_tile, tiles, torch.zeros_like(tiles))
+    safe_anc_tiles = torch.where(valid_tile, anc_tiles, torch.zeros_like(anc_tiles))
+    safe_slot = safe_card[..., 1:5, None]
+    safe_anc_slot = safe_anc[..., 1:5, None]
+    tile_p = torch.where(valid_tile, safe_tiles.exp(), torch.zeros_like(safe_tiles))
+    tile_kl = (tile_p * (safe_tiles - safe_slot - safe_anc_tiles + safe_anc_slot)).sum((-1, -2))
     return card_kl, tile_kl
 
 
