@@ -764,7 +764,7 @@ cfg.update(
     entropy_coef=0.0,
     card_entropy_coef=0.0,
     tile_entropy_coef=0.0,
-    anchor_kl_coef=0.05,
+    anchor_kl_coef=0.03,
     critic_warmup_updates=6 if use_clean_u0_bc else None,
     critic_learning_rate=1.5e-5,
     awbc=False,

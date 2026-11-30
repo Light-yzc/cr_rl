@@ -22,11 +22,19 @@ TILE_COUNT = 576
 PLACEMENT_END = 1 + 4 * TILE_COUNT
 
 
-def frame_weights(episode, schema, sparky_id, *, unbiased_wait: bool = False):
+def frame_weights(episode, schema, sparky_id, *, unbiased_wait: bool = False,
+                  late_only: bool = False, late_min_tick: int = 2400):
     """Weight only decisions with a usable expert label and a legal choice."""
     raw = episode['raw_obs']
     actions = episode['actions']
     keep = np.asarray(episode['actor_keep'], dtype=bool)
+    if late_only:
+        tick_cols = schema.header.get('tick')
+        if tick_cols:
+            ticks = raw[:, int(tick_cols[0])].astype(np.int64)
+            late_keep = keep & (ticks >= int(late_min_tick))
+            if late_keep.any():
+                keep = late_keep
     hand = raw[:, schema.header['hand_card']]
     elixir = raw[:, schema.header['elixir'][0]].astype(np.int64)
     reserved = raw[:, schema.header['elixir_reserved'][0]].astype(np.int64)
@@ -179,10 +187,10 @@ def _train_accumulated(actor, adapter, episodes, weights, optimizer, scaler, dev
         batch_loss = None
         for pos, (episode, n_len) in enumerate(zip(group, lengths)):
             weight = weights[b_start + pos][:n_len]
-            denominator = int(np.count_nonzero(episode['actor_keep'][:n_len])) * n_eps
             selected = weight > 0
             if not selected.any():
                 continue
+            denominator = max(1, int(np.count_nonzero(selected))) * n_eps
             active = torch.as_tensor(selected, device=device)
             actions = torch.as_tensor(episode['actions'][:n_len][selected], device=device)
             row_weights = torch.as_tensor(weight[selected], device=device)
@@ -447,8 +455,15 @@ class PlanBExpertBC(ExpertBC):
             train = plan_b_train
         holdout = self.load(validation_descriptors) + live_val_eps
         use_unbiased = bool(self.experimental)
-        train_weights = [frame_weights(ep, adapter.schema, self.sparky_id, unbiased_wait=use_unbiased) for ep in train]
-        holdout_weights = [frame_weights(ep, adapter.schema, self.sparky_id, unbiased_wait=use_unbiased) for ep in holdout]
+        late_only = bool(self.experimental and (self.phase_count % 2 == 1))
+        train_weights = [
+            frame_weights(ep, adapter.schema, self.sparky_id, unbiased_wait=use_unbiased, late_only=late_only)
+            for ep in train
+        ]
+        holdout_weights = [
+            frame_weights(ep, adapter.schema, self.sparky_id, unbiased_wait=use_unbiased, late_only=late_only)
+            for ep in holdout
+        ]
         parameters = dict(actor.named_parameters())
         original_requires = {name: p.requires_grad for name, p in parameters.items()}
         mode = actor.training
@@ -533,6 +548,7 @@ class PlanBExpertBC(ExpertBC):
         after_wait = probe_after['mean_p_wait'] if probe_after is not None else None
         return dict(
             bc_plan=PLAN, ran=True, accepted=accepted, rejected_reasons=reasons,
+            late_only=late_only,
             actor_attempted=bool(steps), memory_invalidated=invalidated,
             changed_parameters=list(originals) if accepted else [],
             snapshot_id=self.snapshot_id, sequence_descriptors=descriptors,
