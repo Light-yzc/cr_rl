@@ -1,21 +1,20 @@
 # Clash Royale RL (`cr_rl`) 夜间全栈排查、多路线收敛实验与实战修复交接文档
 
-> **生成时间**：2026-12-02 06:15 (UTC+8)  
+> **生成时间**：2026-12-02 07:14 (UTC+8，最终结项版)  
 > **仓库路径**：`G:\Code\cr_rl`（分支：`codex/training-game-budget` → 已推送远端 `origin/codex/training-game-budget`）  
 > **核心目标**：在 **1,264 套真实天梯对称卡组池**（`configs/decks_bc_ladder_verified_1264.yaml`）上训练不坍缩、不发散的架构 v3 通用策略，同时兼顾用户主力实战卡组（`[ZapMachine, Elixir Collector, Wizard, Rage, Giant, DarkPrince, MiniPekka, MinionHorde]`，`slots: [0, 0, 1, 0, 2, 0, 0, 1]`，`King_PrincessTowers`）的离线面板与 Null's Royale 真实模拟器胜率。
 
 ---
 
-## 1. 当前云端与本机实时状态（接手先看这里！）
+## 1. 当前云端与本机实时状态（G4 已安全关机释放，0 算力空转！）
 
-### 1.1 Google Colab G4 实时状态（正在跑 `v3g_multireward` 最后冲刺段！）
-- **实例规格**：`gpu-g4-s-euw4a2-3sintcensfl42`（`NVIDIA RTX PRO 6000 Blackwell Server Edition, 97,887 MiB VRAM`，Google Drive 挂载于 `/content/drive/MyDrive/cr_rl_ppo`）。
-- **当前运行实验**：**`longrun_plan_b_bc1264_v3g_multireward`**（脚本：`scripts/run_g4_v3g_multireward.py --max-target 140`，`supervisor PID=145010`）。
-  - **实时进度（06:12 UTC+8）**：已完成 `u=81..84`（4 轮 Critic 预热）+ `u=85..115`（`eval_100` 已落盘），当前在跑 `u=116 → u=120`（预计 **06:25** 出 `eval_120/scores.json`，**07:02** 出 `eval_140/scores.json` 并**自动正常退出**）。
-  - **内部稳定性极佳（零漂移）**：连续 35 轮 `anchor_kl` 稳锁在 **`0.170 ~ 0.186`**（无任何上漂）、`entropy` 稳在 **`0.85 ~ 0.89`**、有牌可出时等待率 `wait_when_play_legal` 稳守 **`85.0%`**、请求卡均费 **`2.83`**、综合训练胜率 `54% ~ 64%`。
-- **接手后必做的 G4 检查与关机提醒**：
-  1. 查看 `v3g` 的 `u=120` / `u=140` 评估成绩（见第 5 节一键命令）；
-  2. **`u=140` 跑完评估后进程会自动停止（GPU 归零）——请务必确认分数落盘 Drive 后手动释放 Colab G4 实例，避免空转扣费！**
+### 1.1 Google Colab G4 状态（已完成全部评测并释放关停！）
+- **实例状态**：已于 **2026-12-02 07:13 (UTC+8)** 等 `v3g_multireward` 跑完 `u=140` 全量评估并完整落盘 Google Drive 后，调用 `state.client.unassign()` **正式关停释放**（`list_assignments() == []`，无任何后台扣费实例，本地无遗留保活/定时任务）。
+- **最后一轮实验结项（`longrun_plan_b_bc1264_v3g_multireward`，`u=80 → 140`）**：
+  - `u=100`：`Panel A = 90/192`（`BC 51/96 [ho 32/66]`, `Hist 39/96 [ho 26/66]`）| `Hero64 = 51/64` | `Blind = 35/64` | `val_gate = 0.4167`
+  - **`u=120`（本分支峰值）**：**`Panel A = 105/192`**（`BC 61/96 [ho 36/66]`, `Hist 44/96 [ho 28/66]`）| **`Hero64 = 51/64`** | **`Blind = 34/64`** | `val_gate = 0.5104`
+  - `u=140`：`Panel A = 98/192`（`BC 53/96 [ho 32/66]`, `Hist 45/96 [ho 26/66]`）| `Hero64 = 45/64` | `Blind = 35/64` | `val_gate = 0.4792`
+  - **内部稳定性（彻底无漂移）**：全 60 轮 `anchor_kl` 稳锁在 **`0.164 ~ 0.195`（终点 `0.175`）**，`entropy` 稳在 **`0.84 ~ 0.92`（终点 `0.888`）**，Critic `EV` 升至 **`0.667`**，`wait_when_play_legal` 稳守 **`84.8% ~ 85.5%`**。`u=120` 与 `u=140` 两代完整权重均已保存在 Google Drive `longrun_plan_b_bc1264_v3g_multireward/generations/`。
 
 ### 1.2 本机环境速查
 - **OS / Shell**：Windows PowerShell（命令连接请用 `;`，不要用 `&&`）。
@@ -39,7 +38,7 @@
 | `v3d_hist_search` (`u=180→300`) | 20步/轮 + `55% Hist` + 专精 MCTS | `87 → 69/192` | `47 → 36/96` | `40 → 33/96` | `49 → 41/64` | `30 → 39(u240) → 26` | **查实发散退化，已于 `u=304` 终止**（`u=240` 已单独备份） |
 | `v3e_clean_mcts` (`u=180`) | 修复 PPO 低方差 10步/轮 + **开 MCTS** | `87/192` | `53/96` (`35/66`) | `34/96` (`20/66`) | `54/64` (`28/26`) | `26/64` | **单变量锁定 MCTS 跨流派负迁移真凶** |
 | `v3f_pure_ppo` (`u=180`) | 与 `v3e` 完全同超参 + **关 MCTS** | `97/192` (`+10`) | **`60/96` (`39/66`)** | `37/96` (`20/66`) | `48/64` (`27/21`) | `32/64` (`+6`) | 关 MCTS 后 BC 立涨回 `60/96` |
-| **`v3g_multireward`** (`u=80→140`) | **全卡组公平校准多重奖励** + 4轮 Critic 预热 | `u100: 90/192` *(u120/140 运行中)* | `51/96` (`32/66`) | `39/96` (**`ho 26/66`**) | `51/64` (`30/21`) | `35/64` | `u100` 历史留出比 `v3b_u100` 高 `+6`，正冲刺 `u=120/140` |
+| **`v3g_multireward`** (`u=80→140`) | **全卡组公平校准多重奖励** + 4轮 Critic 预热 | **`u120: 105/192`** *(u100: 90, u140: 98)* | **`61/96`** (`36/66`) | `44/96` (`ho 28/66`, `u140: 45/96`) | `51/64` (`29/22`) | `34~35/64` | 彻底消除熵发散与漂移（`aKL=0.175`），`u120` 较 `v3b_u120` 双项高 `+8` |
 
 ---
 
@@ -83,8 +82,11 @@
 - **多奖励实验（运行中，`u=100..140`）**：`longrun_plan_b_bc1264_v3g_multireward/`
 - **其余实验历史备份**：`longrun_plan_b_bc1264_v3d_hist_search/saved_u240_blind39/actor_u0240.pt`、`longrun_plan_b_bc1264_v3e_clean_mcts/`、`longrun_plan_b_bc1264_v3f_pure_ppo/`
 
-### 本机已下载权重 (`G:\Code\cr_rl\artifacts\`)
-- `G:\Code\cr_rl\artifacts\v3d_hist_search\actor_latest.pt`（`v3d u=195`，真机 12 局 30% 胜率实测权重）
+### 本机已就绪权重 (`G:\Code\cr_rl\artifacts\`)
+- **Panel A 综合冠军 (`110~111/192`)**：`G:\Code\cr_rl\artifacts\v3b_u160\actor_latest_u0160.pt`
+- **Hero64 单项冠军 (`55/64`)**：`G:\Code\cr_rl\artifacts\v3_u80\actor_best_val.pt`
+- **Blind 历史最高纪录 (`40/64` + `Hero 55/64`)**：`G:\Code\cr_rl\artifacts\soup_50u80_50u160\actor_export.pt`（已本地生成就绪，可直接上 MuMu 实战！）
+- **此前真机 12 局 30% 胜率实测权重**：`G:\Code\cr_rl\artifacts\v3d_hist_search\actor_latest.pt`（`v3d u=195`）
 
 ---
 
