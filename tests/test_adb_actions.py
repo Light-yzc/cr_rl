@@ -93,11 +93,11 @@ class AdbActionsTest(unittest.TestCase):
     def test_mumu_900x1600_preset(self):
         self.assertEqual((MUMU_900X1600.width, MUMU_900X1600.height), (900, 1600))
         self.assertEqual(MUMU_900X1600.hand_points, ((280, 1448), (450, 1448), (619, 1448), (788, 1448)))
-        self.assertEqual(MUMU_900X1600.board_quad, ((68, 129), (832, 129), (832, 1229), (68, 1229)))
+        self.assertEqual(MUMU_900X1600.board_quad, ((76, 148), (824, 148), (824, 1196), (76, 1196)))
         cal = mumu_900x1600_calibration(validated=True)
         hand_xy, tile_xy = cal.taps(1)
         self.assertEqual(hand_xy, (280, 1448))
-        self.assertEqual(tile_xy, (89, 1212))
+        self.assertEqual(tile_xy, (97, 1180))
 
     def test_abilities_rejected(self):
         with self.assertRaises(ValueError):

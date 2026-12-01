@@ -65,7 +65,21 @@ def main():
     if config.get('allow_tf32'):
         env['CRRL_ALLOW_TF32'] = '1'
     else:
-        env.pop('CRRL_ALLOW_TF32', None)
+        env['CRRL_ALLOW_TF32'] = '0'
+    _opt_pipe = bool(config.get('optimized_rollout_pipe'))
+    for cfg_key, flag_env in (
+        ('compact_training_frames', 'CRRL_COMPACT_TRAINING_FRAMES'),
+        ('rollout_frame_graphs', 'CRRL_ROLLOUT_FRAME_GRAPHS'),
+        ('kda_fused_projections', 'CRRL_KDA_FUSED_PROJECTIONS'),
+        ('kda_fused_step', 'CRRL_KDA_FUSED_STEP'),
+        ('gqa_fused_append', 'CRRL_GQA_FUSED_APPEND'),
+    ):
+        val = config.get(cfg_key)
+        enabled = _opt_pipe if val is None else bool(val)
+        if enabled:
+            env[flag_env] = '1'
+        else:
+            env.pop(flag_env, None)
     if config.get('gradient_checkpointing') is False:
         env.setdefault('PYTORCH_CUDA_ALLOC_CONF', 'expandable_segments:True')
     with (out/'console.log').open('a') as log:
@@ -132,6 +146,9 @@ def main():
                             trainer.wait();forced=True
                 _cleanup_trainer_group(trainer.pid)
                 if trainer.returncode == 0 and not forced:
+                    break
+                if trainer.returncode == 42 and not forced:
+                    print(json.dumps(dict(event='trainer_non_retryable_stop', returncode=42)), flush=True)
                     break
                 if recoveries >= maximum:
                     break

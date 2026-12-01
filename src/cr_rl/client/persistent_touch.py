@@ -4,7 +4,7 @@ import subprocess
 
 
 class PersistentAdbTouch:
-    def __init__(self, serial, *, adb='adb', gap_ms=20, timeout=3.):
+    def __init__(self, serial, *, adb='adb', gap_ms=45, timeout=3.):
         if not 0<=gap_ms<=200:raise ValueError('Tap gap must be within 0..200ms')
         self.gap_ms,self.timeout=gap_ms,timeout
         self.executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='nulls-touch')

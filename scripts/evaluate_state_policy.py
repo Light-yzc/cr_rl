@@ -744,6 +744,13 @@ def summarize_match_panel(valid: list[dict]) -> dict:
     in_pool = [r for r, dk in learner_decks if not dk.startswith("holdout_")]
     holdout = [r for r, dk in learner_decks if dk.startswith("holdout_")]
     plain_sparky = [r for r, dk in learner_decks if dk == "user_giant_sparky_pump_horde_plain"]
+    hero_giant_sparky = [
+        r for r, dk in learner_decks
+        if dk in (
+            "user_giant_sparky_pump_horde_evo_hero_giant",
+            "user_giant_sparky_pump_horde_hero_giant",
+        )
+    ]
     return {
         "win_rate": overall["win_rate"],
         "score_rate": overall["score_rate"],
@@ -757,6 +764,7 @@ def summarize_match_panel(valid: list[dict]) -> dict:
             "in_pool": _bucket(in_pool),
             "holdout": _bucket(holdout),
             "plain_sparky": _bucket(plain_sparky),
+            "hero_giant_sparky": _bucket(hero_giant_sparky),
         },
     }
 

@@ -348,6 +348,40 @@ if TRITON_AVAILABLE:
         tl.store(Sout_ptr + mat_base + offs_k[:, None] * 64 + offs_v[None, :], s_new)
         tl.store(Out_ptr + vec_base + offs_v, out)
 
+    @triton.jit
+    def _kda_projected_step_kernel(
+        Packed, State, Mask, Norm, Output, NextState,
+        H: tl.constexpr, EPS: tl.constexpr,
+    ):
+        """Consume one packed [Q,K,V,decay,beta,gate] row per lane."""
+        bh = tl.program_id(0)
+        lane = bh // H
+        head = bh % H
+        dim = tl.arange(0, 64)
+        width: tl.constexpr = H * 64
+        row = Packed + lane * (5 * width + H)
+        col = head * 64 + dim
+        q = tl.load(row + col).to(tl.float32)
+        k = tl.load(row + width + col).to(tl.float32)
+        v = tl.load(row + 2 * width + col).to(tl.float32)
+        decay = tl.load(row + 3 * width + col).to(tl.float32)
+        beta = tl.sigmoid(tl.load(row + 4 * width + head).to(tl.float32))
+        gate = tl.sigmoid(tl.load(row + 4 * width + H + col).to(tl.float32))
+        valid = tl.load(Mask + lane)
+        q = q / tl.maximum(tl.sqrt(tl.sum(q*q, 0)), EPS)
+        k = k / tl.maximum(tl.sqrt(tl.sum(k*k, 0)), EPS)
+        offset = bh * 4096 + dim[:, None] * 64 + dim[None, :]
+        old = tl.load(State + offset)
+        # exp(-softplus(d)) = sigmoid(-d).
+        decayed = old * tl.sigmoid(-decay)[:, None]
+        residual = beta * (v - tl.sum(decayed * k[:, None], 0))
+        new = tl.where(valid, decayed + k[:, None] * residual[None, :], old)
+        tl.store(NextState + offset, new)
+        out = tl.sum(new * q[:, None], 0)
+        out = out * tl.rsqrt(tl.sum(out*out, 0) / 64 + EPS)
+        out = out * tl.load(Norm + dim).to(tl.float32) * gate
+        tl.store(Output + bh * 64 + dim, tl.where(valid, out, 0.0))
+
     class _KDAIntraChunkFn(torch.autograd.Function):
         @staticmethod
         def forward(ctx, qc: torch.Tensor, kc: torch.Tensor, cumulative: torch.Tensor):
@@ -468,3 +502,15 @@ def triton_kda_step(
     s_new = torch.empty_like(state)
     _kda_step_fwd_kernel[(B * H,)](q0, k0, v0, ld0, b0, state, out, s_new, num_warps=4)
     return out, s_new
+
+
+def triton_projected_kda_step(packed, state, time_mask, norm_weight, eps, output_dtype):
+    batch, heads = state.shape[:2]
+    state = state.contiguous()
+    next_state = torch.empty_like(state)
+    output = torch.empty((batch, 1, heads*64), device=packed.device, dtype=output_dtype)
+    _kda_projected_step_kernel[(batch*heads,)](
+        packed, state, time_mask.contiguous(), norm_weight, output, next_state,
+        H=heads, EPS=eps, num_warps=4,
+    )
+    return output, next_state

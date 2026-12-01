@@ -31,6 +31,7 @@ import zlib
 
 
 DEFAULT_RUN_NAME = "longrun_plan_b_sym32_v1"
+HIST_SEARCH_RUN = "longrun_plan_b_bc1264_v3d_hist_search"
 SEED_SOURCE_RUN_NAME = "longrun_sparky_u1740_deepmcts"
 
 OVERLAY_SYNC_RELPATHS: tuple[str, ...] = (
@@ -40,11 +41,16 @@ OVERLAY_SYNC_RELPATHS: tuple[str, ...] = (
     "src/cr_rl/client/schema_adapter.py",
     "src/cr_rl/envs/crforge.py",
     "src/cr_rl/models/kda_triton.py",
+    "src/cr_rl/models/gqa_triton.py",
+    "src/cr_rl/models/policy.py",
+    "src/cr_rl/models/rollout_frame_graph.py",
     "src/cr_rl/models/state_policy.py",
     "src/cr_rl/models/state_temporal.py",
     "src/cr_rl/opponents/bootstrap.py",
     "src/cr_rl/opponents/league.py",
     "src/cr_rl/training/ppo.py",
+    "src/cr_rl/training/async_publication.py",
+    "src/cr_rl/training/deck_augmentation.py",
     "src/cr_rl/training/expert_bc.py",
     "src/cr_rl/training/expert_bc_plan_b.py",
     "src/cr_rl/training/test_time_search.py",
@@ -65,7 +71,9 @@ OVERLAY_SYNC_RELPATHS: tuple[str, ...] = (
     "configs/decks_expansion_full_meta.yaml",
     "configs/decks_eval_focal.yaml",
     "configs/decks_plan_b_symmetric_32.yaml",
+    "configs/decks_bc_ladder_verified_1264.yaml",
     "configs/decks_eval_plan_b.yaml",
+    "configs/decks_eval_plan_b_hero_giant.yaml",
 )
 
 
@@ -433,6 +441,10 @@ def _build_local_overlay_b64() -> str:
 
 
 def cmd_restore_and_start(args) -> int:
+    history_trial = args.run == "longrun_plan_b_bc1264_v3b_anc003_hist45"
+    control_config = getattr(args, "control_config", None)
+    if history_trial != bool(control_config):
+        raise ValueError("The hist45 experiment requires --control-config pointing to the v3b A-run pipeline JSON on Colab")
     conn = _connect_existing_colab()
     if conn is None:
         print("NO_EXISTING_COLAB_INSTANCE", flush=True)
@@ -451,8 +463,23 @@ if not DRIVE.is_dir():
     raise RuntimeError("Mount Google Drive at /content/drive first")
 
 RUN_NAME = {args.run!r}
+hist_search = RUN_NAME == {HIST_SEARCH_RUN!r}
+if hist_search:
+    import torch
+    if not torch.cuda.is_available() or "RTX PRO 6000" not in torch.cuda.get_device_name(0).upper():
+        raise RuntimeError("The historical-search run requires the requested RTX PRO 6000")
+control_cfg = None
+if {history_trial!r}:
+    control_cfg = json.loads(Path({control_config!r}).read_text())
+    if control_cfg.get("run_name") != "longrun_plan_b_bc1264_v3b_anc003":
+        raise ValueError("Expected the original v3b control run config")
+    role_keys = ("current_opponent_fraction", "historical_opponent_fraction", "anchor_opponent_fraction")
+    if tuple(control_cfg.get(k) for k in role_keys) != (0.35, 0.30, 0.35) or control_cfg.get("envs") != 48:
+        raise ValueError("Control config does not match the 48-lane v3b control")
 SEED_SOURCE_RUN = {SEED_SOURCE_RUN_NAME!r}
 LOCAL_OVERLAY_B64 = {overlay_b64!r}
+is_plan_b_run = "plan_b" in RUN_NAME
+is_v3b_fork = is_plan_b_run and ("v3b" in RUN_NAME or "anc003" in RUN_NAME)
 ROOT = Path("/content/crrl_training")
 PREP = ROOT / "prepared"
 RUN_DIR = ROOT / "runs" / RUN_NAME
@@ -498,15 +525,20 @@ copy_jobs = [
     (base_code_src, Path("/content/crrl_base_code.zip")),
     (DRIVE / "preparation/anchor_actor.pt", PREP / "anchor_actor.pt"),
 ]
-if (DRIVE / "preparation/best_with_v3_critic_v2.pt").is_file() and not (RUN_DIR / "ppo_latest.pt").is_file():
+if hist_search:
+    blind = DRIVE / "training/longrun_plan_b_sym32_v2/opponents/opponent_1073741948.pt"
+    if not all(p.is_file() for p in (blind, val_hist_u2080, DRIVE / "preparation/anchor_actor.pt")):
+        raise FileNotFoundError("Missing frozen evaluation weights for the historical-search run")
+    copy_jobs.append((blind, PREP / "blind_v1_u124.pt"))
+elif (not is_v3b_fork) and (DRIVE / "preparation/best_with_v3_critic_v2.pt").is_file() and not (RUN_DIR / "ppo_latest.pt").is_file():
     copy_jobs.append((DRIVE / "preparation/best_with_v3_critic_v2.pt", PREP / "best_with_v3_critic_v2.pt"))
 if rt_overlay_src.is_file():
     copy_jobs.append((rt_overlay_src, Path("/content/crrl_rt_overlay.zip")))
 if mcts_overlay_src.is_file():
     copy_jobs.append((mcts_overlay_src, Path("/content/crrl_mcts_overlay.zip")))
-if plan_b_zips and not (BC_PLAN_B / "dataset.manifest.json").is_file():
+if (not is_plan_b_run) and plan_b_zips and not (BC_PLAN_B / "dataset.manifest.json").is_file():
     copy_jobs.append((plan_b_zips[-1], Path("/content/crrl_sparky_plan_b.zip")))
-if live_starts_drv.is_file() and not (LIVE_STARTS / "dataset.manifest.json").is_file():
+if (not is_plan_b_run) and live_starts_drv.is_file() and not (LIVE_STARTS / "dataset.manifest.json").is_file():
     copy_jobs.append((live_starts_drv, Path("/content/crrl_live_starts.zip")))
 if val_hist_drv.is_file():
     copy_jobs.append((val_hist_drv, PREP / "validation_history.pt"))
@@ -529,7 +561,8 @@ if LOCAL_OVERLAY_B64:
     overlay_bytes = base64.b64decode(LOCAL_OVERLAY_B64)
     with zipfile.ZipFile(io.BytesIO(overlay_bytes)) as zf:
         zf.extractall(ROOT)
-    # Persist merged overlay back onto Google Drive so future VM restarts never revert to stale code!
+if LOCAL_OVERLAY_B64 and not hist_search:
+    # Preserve the shared runtime overlay for runs using the standard pipeline.
     merged_buf = io.BytesIO()
     with zipfile.ZipFile(merged_buf, "w", compression=zipfile.ZIP_DEFLATED) as mzf:
         if Path("/content/crrl_mcts_overlay.zip").is_file():
@@ -574,7 +607,18 @@ if not (LIVE_STARTS / "dataset.manifest.json").is_file() and Path("/content/crrl
 
 if pip_proc is not None and pip_proc.wait() != 0:
     raise RuntimeError("pip install failed")
-
+'''
+    if args.run == HIST_SEARCH_RUN:
+        remote_code += '''
+driver = ROOT / "scripts/run_g4_plan_b_hist55.py"
+with (RUN_DIR / "supervisor.log").open("a") as log:
+    proc = subprocess.Popen([sys.executable, "-u", str(driver)], cwd=ROOT, stdout=log,
+                            stderr=subprocess.STDOUT, start_new_session=True)
+print(json.dumps({"status": "supervisor_spawned", "pid": proc.pid, "run": RUN_NAME}))
+'''
+        print(conn["exec"](remote_code, timeout_sec=420), flush=True)
+        return 0
+    remote_code += f'''
 sys.path.insert(0, str(ROOT / "src"))
 import torch, yaml
 from cr_rl.training.fast_publication import restore_latest
@@ -584,7 +628,6 @@ ckpt_path = (RUN_DIR / "ppo_latest.pt") if (RUN_DIR / "ppo_latest.pt").is_file()
 seeded_fresh_from_u1940 = False
 clean_u0_seed = PREP / "best_with_v3_critic_v2.pt"
 use_clean_u0_bc = False
-is_plan_b_run = "plan_b" in RUN_NAME
 if is_plan_b_run:
     import hashlib as _sha_hl
     def _file_sha16(_fp: Path) -> str:
@@ -593,13 +636,85 @@ if is_plan_b_run:
             for _blk in iter(lambda: _fh.read(4 * 1024 * 1024), b""):
                 _h.update(_blk)
         return _h.hexdigest()[:16]
-    if not clean_u0_seed.is_file():
-        raise RuntimeError(f"Plan B requires verified generic u=0 BC seed: {{clean_u0_seed}}")
-    _bc_sha = _file_sha16(clean_u0_seed)
     _anc_sha = _file_sha16(PREP / "anchor_actor.pt") if (PREP / "anchor_actor.pt").is_file() else "MISSING"
-    if _bc_sha != "3904a8c2428aa5d4" or _anc_sha != "e0f881b126503bed":
-        raise RuntimeError(f"Plan B seed/anchor SHA mismatch: bc={{_bc_sha}} anchor={{_anc_sha}}")
-    print(f"[plan_b] Verified generic u=0 BC sha={{_bc_sha}} & anchor sha={{_anc_sha}}", flush=True)
+    if _anc_sha != "e0f881b126503bed":
+        raise RuntimeError(f"Plan B anchor SHA mismatch: anchor={{_anc_sha}}")
+    if not is_v3b_fork:
+        if not clean_u0_seed.is_file():
+            raise RuntimeError(f"Plan B requires verified generic u=0 BC seed: {{clean_u0_seed}}")
+        _bc_sha = _file_sha16(clean_u0_seed)
+        if _bc_sha != "3904a8c2428aa5d4":
+            raise RuntimeError(f"Plan B seed SHA mismatch: bc={{_bc_sha}}")
+        print(f"[plan_b] Verified generic u=0 BC sha={{_bc_sha}} & anchor sha={{_anc_sha}}", flush=True)
+    else:
+        print(f"[plan_b] Verified fixed u=0 anchor sha={{_anc_sha}} (v3b fork mode)", flush=True)
+if is_v3b_fork and (ckpt_path is None or not Path(ckpt_path).is_file()):
+    from cr_rl.opponents.league import OpponentEntry, OpponentPool
+    from cr_rl.opponents.role_sampling import historical_policy_id
+    v3_bv = DRIVE / "training/longrun_plan_b_bc1264_v3/best_validation"
+    v3_ppo_src = v3_bv / "ppo_best_val.pt"
+    v3_act_src = v3_bv / "actor_best_val.pt"
+    if not v3_ppo_src.is_file() or not v3_act_src.is_file():
+        raise RuntimeError(f"v3b fork requires verified v3_u80 best_validation in {{v3_bv}}")
+    _copy_atomic(v3_ppo_src, RUN_DIR / "ppo_latest.pt")
+    _copy_atomic(v3_act_src, RUN_DIR / "actor_export.pt")
+    _v3_hdr = torch.load(RUN_DIR / "ppo_latest.pt", map_location="cpu", mmap=True, weights_only=False)
+    _v3_upd = int(_v3_hdr.get("updates", -1))
+    del _v3_hdr
+    if _v3_upd != 80:
+        raise RuntimeError(f"v3b fork expected updates==80 from v3/best_validation, got {{_v3_upd}}")
+    _act_hdr = torch.load(RUN_DIR / "actor_export.pt", map_location="cpu", mmap=True, weights_only=False)
+    _ref_prov = (_act_hdr.get("backend_commit"), _act_hdr.get("data_version"), _act_hdr.get("content_sha"))
+    del _act_hdr
+    _opp_dir = RUN_DIR / "opponents"
+    _opp_dir.mkdir(parents=True, exist_ok=True)
+    _anc_dst = _opp_dir / "opponent_000000.pt"
+    _copy_atomic(PREP / "anchor_actor.pt", _anc_dst)
+    _pool = OpponentPool(max_entries=12, ema_decay=0.95, uniform_mix=0.1)
+    _pool.add(OpponentEntry(0, str(_anc_dst.resolve()), 0, role="anchor"))
+    _v3b_candidates = [
+        DRIVE / "preparation/anchor_actor_old_u929.pt",
+        DRIVE / "preparation/validation_history_u2080.pt",
+        DRIVE / "training/longrun_sparky_u1940_conserved/best_validation/actor_best_val.pt",
+        DRIVE / "training/longrun_sparky_u1940_conserved/generations/update_002140/actor_export.pt",
+        DRIVE / "training/longrun_sparky_clean_v1/generations/update_000170/actor_export.pt",
+        DRIVE / "training/longrun_sparky_pure_win_v1/best_validation/actor_best_val.pt",
+        DRIVE / "training/longrun_sparky_pure_win_v1/generations/update_000110/actor_export.pt",
+        DRIVE / "training/longrun_sparky_gauntlet_v1/generations/update_000240/actor_export.pt",
+    ]
+    _seen_g = set()
+    for _cand in _v3b_candidates:
+        if not _cand.is_file():
+            continue
+        _st = torch.load(_cand, map_location="cpu", weights_only=False, mmap=True)
+        _g = _st.get("updates", _st.get("progress", {{}}).get("update"))
+        _prov = (_st.get("backend_commit"), _st.get("data_version"), _st.get("content_sha"))
+        del _st
+        if _g is None or int(_g) <= 0 or int(_g) in _seen_g:
+            continue
+        if all(_ref_prov) and _prov != _ref_prov:
+            print(f"[v3b_fork] skip provenance mismatch: {{_cand.name}} {{_prov}} != {{_ref_prov}}", flush=True)
+            continue
+        _pid = historical_policy_id(int(_g))
+        _dst = _opp_dir / f"opponent_{{_pid:06d}}.pt"
+        _copy_atomic(_cand, _dst)
+        _pool.add(
+            OpponentEntry(
+                _pid,
+                str(_dst.resolve()),
+                int(_g),
+                deck_id="multi_deck",
+                role="historical",
+                origin="seed",
+                admitted_update=0,
+            )
+        )
+        _seen_g.add(int(_g))
+    if len(_pool.entries) < 7:
+        raise RuntimeError(f"v3b fork expected 7 league entries (1 anchor + 6 historical seeds), got {{len(_pool.entries)}}: {{sorted(_seen_g)}}")
+    _pool.save(RUN_DIR / "opponent_pool.json")
+    ckpt_path = RUN_DIR / "ppo_latest.pt"
+    print(f"[v3b_fork] Forked u=80 from Drive v3/best_validation with {{len(_pool.entries)}} pool entries (seeds={{sorted(_seen_g)}})", flush=True)
 if (ckpt_path is None or not Path(ckpt_path).is_file()) and clean_u0_seed.is_file():
     use_clean_u0_bc = True
     restored_update = 0
@@ -878,10 +993,10 @@ if vram_gib >= 70.0:
     )
 elif vram_gib >= 38.0:
     profile_tag = "mid_40g"
-    cfg.update(gradient_checkpointing=True, sparse_placement=True, temporal_checkpoint_mode="block", frame_microbatch=256, actor_batch_size=2, critic_batch_size=4, publication_interval=20, cache_state_frames=True, cache_reference=True, opponent_cache_size=6, training_opponent_cache_size=4, env_threads=min(12, ncpu), torch_threads=min(8, ncpu), lookahead_distill_games=12, lookahead_distill_parallel_games=12, lookahead_distill_parallel_searches=4, lookahead_distill_threads=min(12, ncpu), lookahead_distill_candidates=8, lookahead_distill_horizon=30, lookahead_distill_rollouts=3, lookahead_distill_steps=2, validation_argmax_lanes=8)
+    cfg.update(precision="bf16" if use_bf16 else "fp16", allow_tf32=False, ppo_actor_fp32=True, keep_periodic_checkpoints=0, validation_interval=20, gradient_checkpointing=True, sparse_placement=True, temporal_checkpoint_mode="block", frame_microbatch=256, actor_batch_size=2, critic_batch_size=4, publication_interval=20, cache_state_frames=True, cache_reference=True, opponent_cache_size=6, training_opponent_cache_size=4, env_threads=min(12, ncpu), torch_threads=min(8, ncpu), lookahead_distill_games=12, lookahead_distill_parallel_games=12, lookahead_distill_parallel_searches=4, lookahead_distill_threads=min(12, ncpu), lookahead_distill_candidates=8, lookahead_distill_horizon=30, lookahead_distill_rollouts=3, lookahead_distill_steps=2, validation_argmax_lanes=8)
 elif vram_gib >= 20.0:
     profile_tag = "l4_22g"
-    cfg.update(gradient_checkpointing=True, sparse_placement=True, temporal_checkpoint_mode="block", frame_microbatch=128, actor_batch_size=2, critic_batch_size=2, publication_interval=5, cache_state_frames=False, cache_reference=False, opponent_cache_size=4, training_opponent_cache_size=2, env_threads=min(12, ncpu), torch_threads=min(8, ncpu), lookahead_distill_games=8, lookahead_distill_parallel_games=8, lookahead_distill_parallel_searches=4, lookahead_distill_threads=min(12, ncpu), lookahead_distill_candidates=8, lookahead_distill_rollouts=2, lookahead_distill_horizon=20, lookahead_distill_batch_episodes=8, lookahead_distill_steps=2, macro_search_candidates=6, macro_search_batch_episodes=6, validation_argmax_lanes=8)
+    cfg.update(precision="bf16" if use_bf16 else "fp16", allow_tf32=False, ppo_actor_fp32=True, keep_periodic_checkpoints=0, validation_interval=20, gradient_checkpointing=True, sparse_placement=True, temporal_checkpoint_mode="block", frame_microbatch=128, actor_batch_size=2, critic_batch_size=2, publication_interval=20, cache_state_frames=False, cache_reference=True, opponent_cache_size=4, training_opponent_cache_size=2, env_threads=min(12, ncpu), torch_threads=min(8, ncpu), lookahead_distill_games=8, lookahead_distill_parallel_games=8, lookahead_distill_parallel_searches=4, lookahead_distill_threads=min(12, ncpu), lookahead_distill_candidates=8, lookahead_distill_rollouts=2, lookahead_distill_horizon=20, lookahead_distill_batch_episodes=8, lookahead_distill_steps=2, macro_search_candidates=6, macro_search_batch_episodes=6, validation_argmax_lanes=8)
 else:
     profile_tag = "compact_t4_15g"
     cfg.update(gradient_checkpointing=True, sparse_placement=True, temporal_checkpoint_mode="block", frame_microbatch=32, actor_batch_size=1, critic_batch_size=1, publication_interval=5, cache_state_frames=False, cache_reference=False, opponent_cache_size=4, training_opponent_cache_size=1, env_threads=min(8, ncpu), torch_threads=min(4, ncpu), lookahead_distill_games=8, lookahead_distill_parallel_games=8, lookahead_distill_parallel_searches=2, lookahead_distill_threads=min(8, ncpu), lookahead_distill_candidates=8, lookahead_distill_rollouts=2, lookahead_distill_horizon=20, lookahead_distill_batch_episodes=8, lookahead_distill_steps=2, macro_search_candidates=4, macro_search_batch_episodes=4, validation_argmax_lanes=8)
@@ -911,11 +1026,78 @@ if "plan_b" in RUN_NAME:
         resume_critic_learning_rate=None,
         override_adaptive_actor_lr=False,
     )
-    if "v2" in RUN_NAME:
+    if "v3" in RUN_NAME:
+        profile_tag = f"{{profile_tag}}_bc1264_v3"
+        v3_envs = 96 if vram_gib >= 70.0 else (48 if vram_gib >= 20.0 else 16)
+        v3_steps = 200 if vram_gib >= 70.0 else (400 if vram_gib >= 20.0 else 400)
+        cfg.update(
+            decks=str(ROOT / "configs/decks_bc_ladder_verified_1264.yaml"),
+            validation_decks=str(ROOT / "configs/decks_eval_plan_b.yaml"),
+            expand_decks=None,
+            focal_decks=None,
+            focal_deck_prob=0.0,
+            tower_troop_mixture=None,
+            action_delay_min=0,
+            action_delay_max=0,
+            envs=v3_envs,
+            steps=v3_steps,
+            full_episode_bptt=True,
+            tbptt_chunk=64,
+            actor_effective_batch_size=2048,
+            critic_effective_batch_size=8192,
+            pool_capacity=12,
+            current_opponent_fraction=0.35,
+            historical_opponent_fraction=0.30,
+            anchor_opponent_fraction=0.35,
+            history_snapshot_interval=1_200_000,
+            learning_rate=3.5e-6,
+            resume_actor_learning_rate=None if use_clean_u0_bc else 3.5e-6,
+            adaptive_actor_lr=True,
+            adaptive_actor_lr_min=3.5e-6,
+            adaptive_actor_lr_max=3.5e-6,
+            override_adaptive_actor_lr=True,
+            critic_learning_rate=1.5e-5,
+            critic_warmup_updates=6 if use_clean_u0_bc else None,
+            anchor_kl_coef=0.0,
+            entropy_coef=0.0,
+            card_entropy_coef=0.0,
+            tile_entropy_coef=0.0,
+            reference_kl_coef=0.01,
+            target_card_kl=0.008,
+            target_tile_kl=0.010,
+            max_initial_logp_error=0.40,
+            validation_interval=20,
+            publication_interval=20,
+            optimized_rollout_pipe=True,
+            rollout_frame_graphs=False,
+        )
+        if "v3b" in RUN_NAME or "anc003" in RUN_NAME:
+            profile_tag = f"{{profile_tag}}_anc003"
+            cfg.update(
+                learning_rate=2.5e-6,
+                resume_actor_learning_rate=2.5e-6,
+                adaptive_actor_lr=True,
+                adaptive_actor_lr_min=2.5e-6,
+                adaptive_actor_lr_max=2.5e-6,
+                override_adaptive_actor_lr=True,
+                critic_learning_rate=1.5e-5,
+                anchor_kl_coef=0.003,
+                allow_tf32=False,
+                max_initial_logp_error=0.05,
+                optimized_rollout_pipe=True,
+                rollout_frame_graphs=False,
+                kda_fused_step=True,
+            )
+    elif "v2" in RUN_NAME:
         profile_tag = f"{{profile_tag}}_v2"
         cfg.update(
             action_delay_min=0,
             action_delay_max=0,
+            envs=96,
+            full_episode_bptt=True,
+            tbptt_chunk=64,
+            actor_effective_batch_size=2048,
+            critic_effective_batch_size=8192,
             pool_capacity=12,
             history_snapshot_interval=1_200_000,
             learning_rate=3.5e-6,
@@ -929,13 +1111,18 @@ if "plan_b" in RUN_NAME:
             publication_interval=20,
         )
 
+if control_cfg is not None:
+    if not 80 <= restored_update < 100:
+        raise ValueError(f"hist45 requires a checkpoint in u80..99, found u{{restored_update}}")
+    cfg = dict(control_cfg, run_name=RUN_NAME, historical_opponent_fraction=0.45,
+               anchor_opponent_fraction=0.20, updates=100-restored_update)
+    profile_tag = "v3b_hist45_control_config"
 (PREP / "cr_train_config.json").write_text(json.dumps(cfg, indent=2) + "\\n")
 env = dict(os.environ, PYTHONPATH=f"{{ROOT / 'src'}}:{{ROOT / '.cache/vendor/crforge/python'}}", PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True")
 env.pop("CUDA_VISIBLE_DEVICES", None)
 if cfg.get("sparse_placement"):
     env["CRRL_SPARSE_PLACEMENT"] = "1"
-if cfg.get("allow_tf32"):
-    env["CRRL_ALLOW_TF32"] = "1"
+env["CRRL_ALLOW_TF32"] = "1" if cfg.get("allow_tf32") else "0"
 res = subprocess.run([sys.executable, str(ROOT / "scripts/cr_train_pipeline.py"), "start"], cwd=ROOT, env=env, capture_output=True, text=True, check=True)
 print(json.dumps({{"status": "RESTORED_AND_STARTED_OK", "gpu": props.name, "vram_gib": round(vram_gib, 1), "cpus": ncpu, "profile": profile_tag, "run_name": RUN_NAME, "seeded_fresh_from_u1940": seeded_fresh_from_u1940, "restored_from_update": restored_update, "elapsed_sec": round(time.perf_counter() - t0, 1), "pipeline": json.loads(res.stdout.strip())}}, indent=2))
 '''
@@ -1138,10 +1325,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("start", help="Start cr_train_pipeline.py worker on Colab")
     sub.add_parser("stop", help="Request graceful checkpoint-safe stop on Colab")
     sub.add_parser("restart", help="Gracefully stop and restart cr_train_pipeline.py worker on Colab")
-    sub.add_parser(
+    restore = sub.add_parser(
         "restore-and-start",
         help="Restore latest Drive checkpoint/opponents/code to /content SSD (auto-adapting G4/A100/L4/T4 VRAM) and start training",
     )
+    restore.add_argument("--control-config", help="Colab path to the original v3b pipeline JSON for the hist45 experiment")
 
     p_dl = sub.add_parser("download-actors", help="Download & SHA256-verify actor_latest.pt and actor_best_val.pt")
     p_dl.add_argument("--out", type=Path, default=Path("artifacts/g4_heavy_mcts"))

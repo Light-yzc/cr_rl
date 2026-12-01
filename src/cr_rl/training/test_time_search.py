@@ -1298,6 +1298,34 @@ def _potential_value(raw_obs: np.ndarray, schema) -> float:
     return 0.15 * crowns + 0.06 * ((own_hp - opp_hp) / 3000.0) + army_term + elix_diff_term + leak_pen
 
 
+def _critic_aligned_potential(raw_obs: np.ndarray, schema, reward_config=None) -> float:
+    """Exact PPO potential Φ_PPO(s) so γ^H Φ(s_H) cancels Critic's -Φ_PPO(s_H) without army/leak bias."""
+    from cr_rl.training.rewards import RewardConfig, army_potentials, tower_potentials
+
+    cfg = (
+        reward_config
+        if reward_config is not None
+        else RewardConfig(princess=0.05, king=0.04, crown=0.10, overflow=0.0, enabled=True, army_potential_weight=0.0)
+    )
+    if not getattr(cfg, "enabled", True):
+        return 0.0
+    obs_arr = np.asarray(raw_obs)
+    if "own_left_max_hp" in schema.header:
+        hp, crown = tower_potentials(obs_arr, schema, cfg)
+        total = float(hp) + float(crown)
+        if getattr(cfg, "army_potential_weight", 0.0) and getattr(cfg, "army_reward_mode", "uniform") == "uniform":
+            total += float(army_potentials(obs_arr, schema, cfg))
+        return total
+    # Fallback for lightweight mock schemas in unit tests that omit *_max_hp fields
+    crowns = float(obs_arr[schema.header["crowns"][0]] - obs_arr[schema.header["crowns_enemy"][0]])
+    hp_sum = 0.0
+    for tower, weight, max_hp in (("left", cfg.princess, 3052.0), ("right", cfg.princess, 3052.0), ("king", cfg.king, 4824.0)):
+        own_f = float(np.clip(float(obs_arr[schema.header[f"own_{tower}_hp"][0]]) / max_hp, 0.0, 1.0))
+        opp_f = float(np.clip(float(obs_arr[schema.header[f"enemy_{tower}_hp"][0]]) / max_hp, 0.0, 1.0))
+        hp_sum += weight * (own_f - opp_f)
+    return hp_sum + float(cfg.crown) * crowns
+
+
 def _eval_critic_sequence_leaf(
     critic: StateValueNetwork,
     crit_mem: PolicyMemory,
@@ -1359,9 +1387,11 @@ class LookaheadPolicyStream:
         collector_card_ids: Sequence[int] = (),
         giant_card_ids: Sequence[int] = (),
         non_tank_card_ids: Sequence[int] = (),
+        reward_config=None,
     ):
         self.actor = actor.eval()
         self.critic = critic.eval() if critic is not None else None
+        self.reward_config = reward_config
         self.adapter = adapter
         self.device = torch.device(device)
         if self.critic is not None:
@@ -1459,16 +1489,17 @@ class LookaheadPolicyStream:
         return nullcontext()
 
     @torch.inference_mode()
-    def observe_opponent(self, opp_raw: np.ndarray, opp_legal: np.ndarray) -> None:
+    def observe_opponent(self, opp_raw: np.ndarray, opp_legal: np.ndarray) -> torch.Tensor:
         """Advance opponent's self-play mirror memory so lookahead rollouts start warm."""
         h, e, m = self.adapter(np.asarray(opp_raw)[None])
         tensors = [torch.as_tensor(v, device=self.device) for v in (h, e, m)]
         hand = torch.as_tensor(np.asarray(opp_raw)[self.hand_indices][None], device=self.device)
         legal_t = torch.as_tensor(np.asarray(opp_legal, dtype=bool)[None], device=self.device)
         with self._autocast(for_actor=True):
-            _, _, self.opp_actor_state = self.actor.step(
+            logp, _, self.opp_actor_state = self.actor.step(
                 *tensors, legal_t, state=self.opp_actor_state, hand_card_ids=hand, compute_value=False
             )
+        return logp
 
     def prepare_step_from_logp(
         self, raw: np.ndarray, legal: np.ndarray, logp_1d: torch.Tensor
@@ -1694,8 +1725,9 @@ class LookaheadPolicyStream:
             torch.cuda.synchronize(self.device)
         started = time.perf_counter()
 
+        root_opp_logp = None
         if opp_raw is not None and opp_legal is not None:
-            self.observe_opponent(opp_raw, opp_legal)
+            root_opp_logp = self.observe_opponent(opp_raw, opp_legal)
 
         h, e, m = self.adapter(np.asarray(raw)[None])
         tensors = [torch.as_tensor(v, device=self.device) for v in (h, e, m)]
@@ -1719,7 +1751,8 @@ class LookaheadPolicyStream:
         if candidates is not None:
             t_s = time.perf_counter()
             raw_choice, score_gain = self._run_lookahead(
-                candidates, logp[0], raw, chosen_action, return_gain=True, root_legal=legal
+                candidates, logp[0], raw, chosen_action, return_gain=True, root_legal=legal,
+                root_opp_logp=root_opp_logp,
             )
             chosen_action = self.apply_search_result(
                 raw, raw_choice, score_gain, pending, time.perf_counter() - t_s
@@ -1790,6 +1823,7 @@ class LookaheadPolicyStream:
         *,
         return_gain: bool = False,
         root_legal: np.ndarray | None = None,
+        root_opp_logp: torch.Tensor | None = None,
     ):
         k = len(candidates)
         r = self.cfg.rollouts_per_candidate
@@ -1815,8 +1849,13 @@ class LookaheadPolicyStream:
             with self._autocast(for_actor=True):
                 opp_mem = self.actor.initial_state(lanes_used, device=self.device)
         crit_mem = slice_memory(self.critic_state, [0] * lanes_used) if self.critic_state is not None else None
+        use_critic_pot = self.critic is not None and crit_mem is not None
 
-        root_pot = _potential_value(root_raw, schema)
+        root_pot = (
+            _critic_aligned_potential(root_raw, schema, self.reward_config)
+            if use_critic_pot
+            else _potential_value(root_raw, schema)
+        )
         returns = np.zeros(lanes_used, dtype=np.float64)
         discounts = np.ones(lanes_used, dtype=np.float64)
         prev_pot = np.full(lanes_used, root_pot, dtype=np.float64)
@@ -1862,7 +1901,11 @@ class LookaheadPolicyStream:
             oh, oe, om = self.adapter(opp_raw_b)
             opp_mem = reserve_step_memory(opp_mem, 128)
             with self._autocast(for_actor=True):
-                if hasattr(self.actor, "step_sample_crn"):
+                if h_step == 0 and root_opp_logp is not None:
+                    opp_acts = self._sample_legal_crn(
+                        root_opp_logp.expand(lanes_used, -1), opp_mask_b, np.tile(crn_draws[0, :, 1], k)
+                    )
+                elif hasattr(self.actor, "step_sample_crn"):
                     opp_acts, opp_mem = self.actor.step_sample_crn(
                         torch.as_tensor(oh, device=self.device),
                         torch.as_tensor(oe, device=self.device),
@@ -1986,22 +2029,36 @@ class LookaheadPolicyStream:
             vector.step_lanes(active)
 
             for lane in active:
-                cur_pot = _potential_value(self.search_env.observations[lane, seat], schema)
-                step_shaping = self.cfg.gamma * cur_pot - prev_pot[lane]
-                prev_pot[lane] = cur_pot
                 if self.search_env.dones[lane]:
                     info = vector.info(lane)
-                    if info.get("fault"):
-                        term = 0.0
-                    elif info["winner"] == seat:
-                        term = 1.0
-                    elif info["winner"] == opp_seat:
-                        term = -1.0
+                    is_fault = bool(info.get("fault", 0))
+                    winner = -1 if is_fault else info["winner"]
+                    term = float(int(winner == seat) - int(winner == opp_seat))
+                    if use_critic_pot:
+                        is_trunc = bool(info.get("truncated", 0)) or is_fault
+                        cur_pot = (
+                            _critic_aligned_potential(
+                                self.search_env.observations[lane, seat], schema, self.reward_config
+                            )
+                            if is_trunc
+                            else 0.0
+                        )
                     else:
-                        term = 0.0
+                        cur_pot = _potential_value(self.search_env.observations[lane, seat], schema)
+                    step_shaping = self.cfg.gamma * cur_pot - prev_pot[lane]
+                    prev_pot[lane] = cur_pot
                     returns[lane] += discounts[lane] * (term + step_shaping)
                     live[lane] = False
                 else:
+                    cur_pot = (
+                        _critic_aligned_potential(
+                            self.search_env.observations[lane, seat], schema, self.reward_config
+                        )
+                        if use_critic_pot
+                        else _potential_value(self.search_env.observations[lane, seat], schema)
+                    )
+                    step_shaping = self.cfg.gamma * cur_pot - prev_pot[lane]
+                    prev_pot[lane] = cur_pot
                     returns[lane] += discounts[lane] * step_shaping
                     discounts[lane] *= self.cfg.gamma
 
@@ -2073,6 +2130,7 @@ def run_batched_lookahead(
     device: torch.device,
     critic_device: torch.device,
     precision: str = "fp16",
+    reward_config=None,
 ) -> list[tuple[int, float]]:
     """Run short-horizon CRN lookahead rollouts for multiple matches simultaneously in one batch."""
     if not tasks:
@@ -2169,12 +2227,12 @@ def run_batched_lookahead(
         if (critic is not None and critic_mem is not None)
         else None
     )
+    use_critic_pot = critic is not None and crit_mem is not None
 
     lane_rows = np.arange(total_lanes, dtype=np.int32)
     lane_seat = np.empty(total_lanes, dtype=np.int32)
     returns = np.zeros(total_lanes, dtype=np.float64)
     discounts = np.ones(total_lanes, dtype=np.float64)
-    prev_pot = np.empty(total_lanes, dtype=np.float64)
     root_pots = np.empty(total_lanes, dtype=np.float64)
     live = np.ones(total_lanes, dtype=bool)
     lane_bank_slot = np.full(total_lanes, -1, dtype=np.int32)
@@ -2189,8 +2247,8 @@ def run_batched_lookahead(
         cands = task["candidates"]
         r_raw = task["root_raw"]
         lane_seat[lo_l:hi_l] = int(st.seat)
-        rp = _potential_value(r_raw, schema)
-        prev_pot[lo_l:hi_l] = rp
+        eff_rcfg = reward_config if reward_config is not None else getattr(st, "reward_config", None)
+        rp = _critic_aligned_potential(r_raw, schema, eff_rcfg) if use_critic_pot else _potential_value(r_raw, schema)
         root_pots[lo_l:hi_l] = rp
         crn_b = st.rng.random((cfg.horizon_steps, r, 2), dtype=np.float32)
         u_draws[:, lo_l:hi_l, :] = np.tile(crn_b, (1, k_b, 1))
@@ -2241,30 +2299,11 @@ def run_batched_lookahead(
             opp_mask_b[~live, 0] = True
 
         if h_step == 0:
-            oh, oe, om = adapter(opp_raw_b)
-            opp_mem = reserve_step_memory(opp_mem, 128)
-            with actor_ctx:
-                if hasattr(actor, "step_sample_crn"):
-                    opp_acts, opp_mem = actor.step_sample_crn(
-                        torch.as_tensor(oh, device=device),
-                        torch.as_tensor(oe, device=device),
-                        torch.as_tensor(om, device=device),
-                        opp_mask_b,
-                        u_draws[h_step, :, 1],
-                        state=opp_mem,
-                        hand_card_ids=torch.as_tensor(opp_raw_b[:, hand_indices], device=device),
-                    )
-                else:
-                    opp_lp, _, opp_mem = actor.step(
-                        torch.as_tensor(oh, device=device),
-                        torch.as_tensor(oe, device=device),
-                        torch.as_tensor(om, device=device),
-                        torch.as_tensor(opp_mask_b, dtype=torch.bool, device=device),
-                        state=opp_mem,
-                        hand_card_ids=torch.as_tensor(opp_raw_b[:, hand_indices], device=device),
-                        compute_value=False,
-                    )
-                    opp_acts = LookaheadPolicyStream._sample_legal_crn(opp_lp, opp_mask_b, u_draws[h_step, :, 1])
+            # Both recurrent states already include the real root observation.
+            # Reuse the learner's enemy-seat predictions with independent rollout
+            # draws. All candidates in a match share the same draws.
+            opp_lp = torch.stack([task["root_opp_logp"] for task in tasks])[lane_task_idx]
+            opp_acts = LookaheadPolicyStream._sample_legal_crn(opp_lp, opp_mask_b, u_draws[0, :, 1])
             own_acts = root_own_acts.copy()
             both_mem = stack_memories([own_mem, opp_mem], device=device)
         else:
@@ -2375,32 +2414,51 @@ def run_batched_lookahead(
         vector.actions[lane_rows, lane_opp_seat] = opp_acts
         vector.step_lanes(active)
 
-        for lane in active:
+        finished = active[np.asarray(search_env.dones[:total_lanes], dtype=bool)[active]]
+        # Discounted potential differences telescope to gamma**T * phi_T - phi_0
+        # (with phi_T = 0 on true battle termination to match PPO shaped_rewards).
+        for lane in finished:
             s_l = int(lane_seat[lane])
-            cur_pot = _potential_value(search_env.observations[lane, s_l], schema)
-            step_shaping = cfg.gamma * cur_pot - prev_pot[lane]
-            prev_pot[lane] = cur_pot
-            if search_env.dones[lane]:
-                info = vector.info(lane)
-                if info.get("fault"):
-                    term = 0.0
-                elif info["winner"] == s_l:
-                    term = 1.0
-                elif info["winner"] == (1 - s_l):
-                    term = -1.0
-                else:
-                    term = 0.0
-                returns[lane] += discounts[lane] * (term + step_shaping)
-                live[lane] = False
+            info = vector.info(lane)
+            is_fault = bool(info.get("fault", 0))
+            winner = -1 if is_fault else info["winner"]
+            term = float(int(winner == s_l) - int(winner == 1 - s_l))
+            if use_critic_pot:
+                is_trunc = bool(info.get("truncated", 0)) or is_fault
+                eff_rcfg = (
+                    reward_config
+                    if reward_config is not None
+                    else getattr(tasks[lane_task_idx[int(lane)]]["stream"], "reward_config", None)
+                )
+                potential = (
+                    _critic_aligned_potential(search_env.observations[lane, s_l], schema, eff_rcfg)
+                    if is_trunc
+                    else 0.0
+                )
             else:
-                returns[lane] += discounts[lane] * step_shaping
-                discounts[lane] *= cfg.gamma
+                potential = _potential_value(search_env.observations[lane, s_l], schema)
+            returns[lane] = discounts[lane] * (term + cfg.gamma * potential) - root_pots[lane]
+        live[finished] = False
+        discounts[live] *= cfg.gamma
 
     # 3. Batched 1-shot fused leaf Critic bootstrap across surviving lanes of all tasks
     if live.any():
         live_rows = np.flatnonzero(live)
         leaf_obs = search_env.observations[live_rows, lane_seat[live_rows]]
-        if critic is not None and crit_mem is not None:
+        if use_critic_pot:
+            leaf_potential = np.array(
+                [
+                    _critic_aligned_potential(
+                        obs,
+                        schema,
+                        reward_config
+                        if reward_config is not None
+                        else getattr(tasks[lane_task_idx[int(lane)]]["stream"], "reward_config", None),
+                    )
+                    for obs, lane in zip(leaf_obs, live_rows)
+                ],
+                dtype=np.float64,
+            )
             lh, le, lm = adapter(leaf_obs)
             leaf_vals = _eval_critic_sequence_leaf(
                 critic,
@@ -2415,11 +2473,13 @@ def run_batched_lookahead(
                 critic_device,
                 critic_ctx,
             )
-            for pos_l, lane in enumerate(live_rows):
-                returns[lane] += discounts[lane] * float(leaf_vals[pos_l])
+            returns[live_rows] = (
+                discounts[live_rows] * (leaf_potential + leaf_vals.astype(np.float64)) - root_pots[live_rows]
+            )
         else:
-            for pos_l, lane in enumerate(live_rows):
-                returns[lane] += discounts[lane] * (_potential_value(leaf_obs[pos_l], schema) - root_pots[lane])
+            leaf_potential = np.array([_potential_value(obs, schema) for obs in leaf_obs])
+            returns[live_rows] = discounts[live_rows] * leaf_potential - root_pots[live_rows]
+            returns[live_rows] += discounts[live_rows] * (leaf_potential - root_pots[live_rows])
 
     # 4. Per-match candidate aggregation and override margin gating
     outputs: list[tuple[int, float]] = []

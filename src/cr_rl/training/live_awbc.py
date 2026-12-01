@@ -237,7 +237,7 @@ def reference_pass(actor, adapter, episodes, indices, *, device='cpu', precision
                     refs.append(new.exp().cpu().numpy())
                 keep=torch.as_tensor(ep['actor_keep'][start:end],device=device)
                 if not keep.any():continue
-                actions=torch.as_tensor(ep['actions'][start:end],device=device)
+                actions=torch.as_tensor(ep['actions'][start:end],device=device,dtype=torch.long)
                 action_nll=-new.gather(-1,actions[:,None]).squeeze(-1)
                 total+=float(action_nll[keep].sum())
                 if weights is not None:

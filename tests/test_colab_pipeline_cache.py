@@ -12,9 +12,13 @@ def test_resident_cache_default_and_explicit_configuration(tmp_path):
     assert command[command.index('--checkpoint-interval')+1]=='5'
     for option in ('--opponent-cache-size','--training-opponent-cache-size'):
         assert command[command.index(option)+1]=='4'
-    command=ppo_command(tmp_path,dict(config,opponent_cache_size=3,training_opponent_cache_size=2))
+    assert '--historical-cohort-size' not in command
+    command=ppo_command(tmp_path,dict(config,opponent_cache_size=3,training_opponent_cache_size=2,
+                                      historical_cohort_size=0,historical_cohort_updates=4))
     assert command[command.index('--opponent-cache-size')+1]=='3'
     assert command[command.index('--training-opponent-cache-size')+1]=='2'
+    assert command[command.index('--historical-cohort-size')+1]=='0'
+    assert command[command.index('--historical-cohort-updates')+1]=='4'
     command=ppo_command(tmp_path,dict(config,async_checkpoint=False,checkpoint_interval=3))
     assert '--async-checkpoint' not in command
     assert command[command.index('--checkpoint-interval')+1]=='3'

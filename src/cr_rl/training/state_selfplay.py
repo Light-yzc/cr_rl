@@ -59,6 +59,7 @@ from cr_rl.opponents.bootstrap import seed_history
 from cr_rl.opponents.league import OpponentEntry, OpponentPool
 from cr_rl.opponents.role_sampling import (
     RoleMixture,
+    pfsp_probabilities,
     frozen_policy_version,
     next_history_snapshot_id,
 )
@@ -794,10 +795,15 @@ class PersistentStateSelfplay:
         # The fused eval Transformer differs from the training encoder in both
         # FP32 and FP16. Always use the same attention path in rollout and PPO.
         torch.backends.mha.set_fastpath_enabled(False)
-        if os.environ.get("CRRL_ALLOW_TF32") == "1":
-            torch.set_float32_matmul_precision("high")
-            torch.backends.cuda.matmul.allow_tf32 = True
-            torch.backends.cudnn.allow_tf32 = True
+        allow_tf32 = os.environ.get("CRRL_ALLOW_TF32") == "1"
+        torch.set_float32_matmul_precision("high" if allow_tf32 else "highest")
+        torch.backends.cuda.matmul.allow_tf32 = allow_tf32
+        torch.backends.cudnn.allow_tf32 = allow_tf32
+        self.tf32_effective = {
+            "env": os.environ.get("CRRL_ALLOW_TF32"),
+            "matmul": bool(torch.backends.cuda.matmul.allow_tf32),
+            "cudnn": bool(torch.backends.cudnn.allow_tf32),
+        }
         checkpoint.pop("model", None)
         checkpoint.pop("actor", None)
         want_reserve = bool(getattr(args, "reserve_to_wait", False))
@@ -1547,9 +1553,7 @@ class PersistentStateSelfplay:
         candidates = [e for key,e in available.items() if key not in occupied and key != retiring]
         count = min(max(0, capacity-len(occupied)), len(candidates))
         if count:
-            scores = np.array([self.pool.score_for(e, "multi_deck", "multi_deck", self.update) for e in candidates])
-            weights = np.maximum(1-scores, 1e-3)
-            weights = (1-self.pool.uniform_mix)*weights/weights.sum()+self.pool.uniform_mix/len(weights)
+            weights = pfsp_probabilities(self.pool, candidates, "multi_deck", "multi_deck", self.update)
             for idx in self.rng.choice(len(candidates), size=count, replace=False, p=weights):
                 desired.add(str(Path(candidates[int(idx)].checkpoint).resolve()))
         self.active_historical_keys = desired
@@ -1867,14 +1871,17 @@ class PersistentStateSelfplay:
         rows = np.arange(envs) if active_lanes is None else np.asarray(active_lanes, dtype=np.int64)
         nactive = len(rows)
         cur_opp_lanes = [int(e) for e in rows if self.opponents[e] is None]
+        loaded_policies: dict[int, tuple[str, torch.nn.Module]] = {}
         frozen_groups: dict[str, tuple[torch.nn.Module, list[int]]] = {}
         for e in rows:
             entry = self.opponents[e]
             if entry is not None:
-                k, mdl = self._load_opponent_model(entry)
-                if k not in frozen_groups:
-                    frozen_groups[k] = (mdl, [])
-                frozen_groups[k][1].append(e)
+                if entry.policy_id not in loaded_policies:
+                    loaded_policies[entry.policy_id] = self._load_opponent_model(entry)
+                key, model = loaded_policies[entry.policy_id]
+                if key not in frozen_groups:
+                    frozen_groups[key] = (model, [])
+                frozen_groups[key][1].append(e)
 
         self._rollout_max_frozen_groups = max(getattr(self, "_rollout_max_frozen_groups", 0), len(frozen_groups))
 
@@ -2403,12 +2410,26 @@ class PersistentStateSelfplay:
             next_masks = self.env.masks.copy() if save_rollout_buffer else None
             raw_reward = self.env.rewards.copy().astype(np.float32)
             done = self.env.dones.astype(bool).copy() & active
-            infos = [self.env.vector.info(i) for i in range(envs)]
-            fault_codes = np.array([int(info.get("fault", 0) or 0) for info in infos], dtype=np.int32)
-            faulted = fault_codes != 0
-            truncated = done & (
-                np.array([bool(info.get("truncated", 0)) for info in infos], dtype=bool) | faulted
+            vector = self.env.vector
+            info_fields = ("fault", "truncated", "episode_step", "tick", "winner") if buf_rows is not None else (
+                "fault", "truncated", "episode_step"
             )
+            if hasattr(vector, "infos"):
+                columns = vector.schema.info
+                # The native buffer is overwritten on reset. Snapshot just the fields we consume.
+                info_values = {
+                    name: (np.zeros(envs, np.int32) if name in ("fault", "truncated") and name not in columns
+                           else vector.infos[:, columns[name]].copy())
+                    for name in info_fields
+                }
+            else:
+                infos = [vector.info(i) for i in range(envs)]
+                info_values = {name: np.array([info.get(name, 0) if name in ("fault", "truncated") else info[name]
+                                               for info in infos], dtype=np.int32)
+                               for name in info_fields}
+            fault_codes = info_values["fault"]
+            faulted = fault_codes != 0
+            truncated = done & (info_values["truncated"].astype(bool) | faulted)
             terminated = done & ~truncated
             if curriculum is not None:
                 curriculum.record_followups(following, terminated, truncated | faulted, sparky_stats)
@@ -2492,9 +2513,9 @@ class PersistentStateSelfplay:
                         "opponent_ids": versions[:, ::-1].copy(),
                         "episode_ids": self.episode_ids.copy(),
                         "episode_start": game_records[-1]["episode_start"],
-                        "episode_steps": np.array([info["episode_step"] for info in infos]),
-                        "ticks": np.array([info["tick"] for info in infos]),
-                        "winner": np.array([infos[i]["winner"] if terminated[i] else -1 for i in range(envs)]),
+                        "episode_steps": info_values["episode_step"].astype(np.int64),
+                        "ticks": info_values["tick"].astype(np.int64),
+                        "winner": np.where(terminated, info_values["winner"], -1).astype(np.int64),
                         "end_reason": np.where(faulted, 3, np.where(truncated, 2, terminated.astype(int))),
                         "fault_codes": fault_codes,
                         "seeds": self.seeds.copy(),
@@ -2590,7 +2611,7 @@ class PersistentStateSelfplay:
                             update=self.update + 1,
                             learner_samples_total=self.samples + primary_samples * self.world_size,
                             reward=r_term,
-                            episode_length=int(infos[ei]["episode_step"]),
+                            episode_length=int(info_values["episode_step"][ei]),
                             learner_deck=self.match_decks[ei][0],
                             opponent_deck=self.match_decks[ei][1],
                             opponent_role=opp_role,
@@ -2656,6 +2677,8 @@ class PersistentStateSelfplay:
             for seg in finished_segs:
                 seg["full_episode"] = True
                 seg["behavior_version"] = self.update
+            # Every lane has finished. Only new-wave matches should pin opponents during the redraw.
+            self.opponents[:] = [None] * envs
             for e in range(envs):
                 self._reset_match(e)
 
@@ -3152,6 +3175,15 @@ class PersistentStateSelfplay:
         self.emit(phase='macro_search', update=self.update, **result)
         return result
 
+    def _load_lookahead_opponent(self, entry):
+        _, model = self._load_opponent_model(entry)
+        return model
+
+    def _release_lookahead_opponents(self):
+        # Keep frozen models available across search waves, then reclaim the
+        # training memory budget before the actor's distillation backward pass.
+        self._trim_opponent_cache(self.training_opponent_cache_size)
+
     def _lookahead_distill_due(self, update: int) -> bool:
         return (
             getattr(self, 'lookahead_distiller', None) is not None
@@ -3171,6 +3203,7 @@ class PersistentStateSelfplay:
             atomic_json(self.out / 'lookahead_distill_latest_report.json', dict(update=self.update, **result))
             self.emit(phase='lookahead_distill', update=self.update, **result)
             return result
+        historical = getattr(self.args, "lookahead_distill_historical", False)
         result = ld.run_phase(
             self.actor,
             self.critic,
@@ -3181,6 +3214,9 @@ class PersistentStateSelfplay:
             forms=self.forms,
             deck_names=self.deck_names,
             deck_probabilities=self.deck_probabilities,
+            opponent_pool=self.pool if historical else None,
+            load_opponent=self._load_lookahead_opponent if historical else None,
+            release_opponents=self._release_lookahead_opponents if historical else None,
             update=self.update,
             device=self.device,
             precision=self.precision,
@@ -3193,12 +3229,15 @@ class PersistentStateSelfplay:
             trigger_elixir=getattr(self.args, 'lookahead_distill_trigger_elixir', 6.0),
             max_searches_per_game=getattr(self.args, 'lookahead_distill_max_searches', 16),
             batch_episodes=getattr(self.args, 'lookahead_distill_batch_episodes', 4),
+            min_admitted_episodes=getattr(self.args, 'lookahead_distill_min_episodes', None),
             optimizer_steps=getattr(self.args, 'lookahead_distill_steps', 1),
             override_margin=getattr(self.args, 'lookahead_distill_margin', 0.008),
             lr=getattr(self.args, 'lookahead_distill_learning_rate', 1e-6),
             max_kl=getattr(self.args, 'lookahead_distill_max_kl', 0.005),
             include_placement=bool(getattr(self.args, 'lookahead_distill_placement', True)),
             temporal_blocks=getattr(self.args, 'lookahead_distill_temporal_blocks', None),
+            ppo_optimizer=getattr(self, 'actor_optimizer', None),
+            reward_config=getattr(self, 'rewards', None),
             threads=(
                 int(getattr(self.args, 'lookahead_distill_threads', 0) or 0)
                 or min(44, max(8, (os.cpu_count() or 12) - 4))
@@ -3209,11 +3248,11 @@ class PersistentStateSelfplay:
                 else None
             ),
             tower_troop_mixture=getattr(self, 'tower_troop_mixture', None),
+            deck_towers=getattr(self, 'deck_towers', None),
         )
         if result.get('memory_invalidated'):
-            for name, param in self.actor.named_parameters():
-                if name in result.get('changed_parameters', []):
-                    self.actor_optimizer.state.pop(param, None)
+            # Distillation edits weights in place with its own optimizer. Keep the
+            # PPO gradient history across these frequent, KL-limited updates.
             self.actor_weights_dirty = True
             self._sync_behavior_model()
             if self.peer_actor is not None:
@@ -3425,10 +3464,12 @@ class PersistentStateSelfplay:
             if actor_enabled and not awbc_result.get('ran') else {'ran': False})
         lookahead_distill_seconds = time.perf_counter() - lookahead_distill_started
         # Snapshot only after auxiliary updates; next rollout rebuilds recurrent states.
-        self._update_opponent_pool(opt_out["actor_steps"] + int(awbc_result.get('accepted', False))
+        snapshot_steps = (opt_out["actor_steps"] + int(awbc_result.get('accepted', False))
                                    + int(expert_bc_result.get('accepted', False))
                                    + int(macro_search_result.get('accepted', False))
                                    + int(lookahead_distill_result.get('accepted', False)))
+        history_gate = getattr(self.args, "history_validation_min_score", None)
+        self._update_opponent_pool(snapshot_steps if history_gate is None else 0)
 
         rollout_file = None
         if want_rollout and rollout_out["buffer_rows"] is not None and self.rank == 0:
@@ -3483,7 +3524,16 @@ class PersistentStateSelfplay:
         if should_ckpt and val_interval > 0 and self.update % val_interval == 0 and self.rank == 0:
             self._flush_async_checkpoint(wait=True)
             val_ckpt = self.out / "actor_export.pt"
-            self._run_validation(val_ckpt if val_ckpt.is_file() else ckpt_path)
+            results = self._run_validation(val_ckpt if val_ckpt.is_file() else ckpt_path)
+            if history_gate is not None and snapshot_steps and self.admission.ready(self.samples):
+                score = self._history_validation_score(results, 2 * self.args.validation_pairs)
+                self.emit(phase="history_validation_gate", update=self.update, score=score, minimum=history_gate)
+                if score is not None and score >= history_gate:
+                    previous = self.admission.last_admitted_samples
+                    self._update_opponent_pool(snapshot_steps)
+                    if self.admission.last_admitted_samples != previous:
+                        # Persist the accepted pool and its admission clock as a single restore point.
+                        self.checkpoint()
         elif should_ckpt and val_interval <= 0 and self.rank == 0:
             pending = getattr(self, "_pending_checkpoint", None)
             if pending is not None:
@@ -3913,6 +3963,9 @@ class PersistentStateSelfplay:
             self._atomic_snapshot_file(ppo_src, self.out / "ppo_best_val.pt")
         if actor_src.is_file():
             self._atomic_snapshot_file(actor_src, self.out / "actor_best_val.pt")
+        pool_src = self.out / "opponent_pool.json"
+        if pool_src.is_file():
+            self._atomic_snapshot_file(pool_src, self.out / "opponent_pool_best_val.json")
         atomic_json(
             best_meta_path,
             {
@@ -4036,7 +4089,14 @@ class PersistentStateSelfplay:
             "error": proc_error or "missing evaluation.json",
         }
 
-    def _run_validation(self, checkpoint: Path) -> None:
+    @staticmethod
+    def _history_validation_score(results, games_per_opponent):
+        panels = [results.get(label, {}) for label in ("bc", "history")]
+        if any(p.get("games") != games_per_opponent or p.get("invalid_games", 0) for p in panels):
+            return None
+        return sum(p["wins"] + 0.5 * p["draws"] for p in panels) / (2 * games_per_opponent)
+
+    def _run_validation(self, checkpoint: Path) -> dict:
         root = Path(__file__).resolve().parents[3]
         evaluator = root / "scripts" / "evaluate_state_policy.py"
         decks = Path(getattr(self.args, "validation_decks", None) or "configs/decks_eval.yaml")
@@ -4060,8 +4120,12 @@ class PersistentStateSelfplay:
                 hist_entries = [e for e in self.pool.entries if e.role == "historical"]
             if hist_entries:
                 opponents.append(("history", Path(hist_entries[0].checkpoint)))
-        big_vram = (val_devices[0].type == "cuda" and torch.cuda.get_device_properties(val_devices[0]).total_memory >= 45 * 1024**3)
-        parallel = (len(val_devices) >= 2 or big_vram) and len(opponents) >= 2
+        parallel = len(opponents) >= 2 and (
+            len(val_devices) >= 2 or (
+                val_devices[0].type == "cuda"
+                and torch.cuda.get_device_properties(val_devices[0]).total_memory >= 45 * 1024**3
+            )
+        )
 
         specs: list[tuple[str, Path, list[str]]] = []
         for idx, (label, opponent) in enumerate(opponents):
@@ -4161,6 +4225,7 @@ class PersistentStateSelfplay:
         event = {"phase": "validation", "update": self.update, "results": results, "time_unix": time.time()}
         self.emit(**event)
         print(json.dumps(event), flush=True)
+        return results
 
     @staticmethod
     def _atomic_snapshot_file(src: Path, dst: Path) -> None:
@@ -4216,6 +4281,9 @@ class PersistentStateSelfplay:
             self._atomic_snapshot_file(ppo_src, self.out / "ppo_best_val.pt")
         if actor_src.is_file():
             self._atomic_snapshot_file(actor_src, self.out / "actor_best_val.pt")
+        pool_src = self.out / "opponent_pool.json"
+        if pool_src.is_file():
+            self._atomic_snapshot_file(pool_src, self.out / "opponent_pool_best_val.json")
         atomic_json(
             best_meta_path,
             {

@@ -1,6 +1,7 @@
 """Bounded deck-form augmentation and family-balanced PPO sampling."""
 from collections import defaultdict
 from copy import deepcopy
+import math
 
 
 def augment_forms(pool, tables):
@@ -58,11 +59,33 @@ def augment_forms(pool, tables):
 
 
 def deck_probabilities(pool, names):
-    """Uniform families, then 50% ordinary / 50% upgraded within each family."""
+    """Return normalized deck sampling probabilities, or None for uniform sampling."""
     config = pool.get('deck_sampling', {})
     if not config:
         return None  # Preserve legacy uniform sampling and RNG consumption.
-    if config.get('mode') != 'family_balanced':
+    mode = config.get('mode')
+    if mode == 'explicit_weights':
+        raw = config.get('weights')
+        if not isinstance(raw, dict):
+            raise ValueError('explicit_weights requires a weights mapping')
+        name_set = set(names)
+        key_set = set(raw.keys())
+        if key_set != name_set:
+            missing = sorted(name_set - key_set)[:5]
+            extra = sorted(key_set - name_set)[:5]
+            raise ValueError(
+                f'explicit_weights keys must match deck names (missing={missing}, extra={extra})'
+            )
+        if not names:
+            return []
+        vals = [float(raw[n]) for n in names]
+        if any((not math.isfinite(v)) or v <= 0.0 for v in vals):
+            raise ValueError('explicit_weights values must be finite and strictly positive')
+        total = sum(vals)
+        if (not math.isfinite(total)) or total <= 0.0:
+            raise ValueError('explicit_weights sum must be finite and positive')
+        return [v / total for v in vals]
+    if mode != 'family_balanced':
         raise ValueError('Unknown deck sampling mode')
     ordinary = float(config.get('ordinary_fraction', .5))
     if not 0 <= ordinary <= 1:

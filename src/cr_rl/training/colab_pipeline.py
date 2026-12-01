@@ -33,6 +33,9 @@ def ppo_command(root, config, *, out=None, resume=None):
         '--validation-pairs',str(config.get('validation_pairs',4)),
         '--keep-checkpoints','1','--keep-periodic-checkpoints',str(config.get('keep_periodic_checkpoints',0)),
         '--rollout-save-interval','0','--keep-rollouts','0']
+    for key in ('historical_cohort_size', 'historical_cohort_updates', 'history_validation_min_score'):
+        if config.get(key) is not None:
+            command += ['--' + key.replace('_', '-'), str(config[key])]
     for key,value in dict(updates=config.get('updates',10000),envs=config.get('envs',8),
             steps=config.get('steps',128),epochs=2,critic_epochs=config.get('critic_epochs',2),batch_size=1,
             actor_batch_size=config.get('actor_batch_size',1),
@@ -117,12 +120,15 @@ def ppo_command(root, config, *, out=None, resume=None):
                 command += ['--' + key.replace('_', '-'), str(config[key])]
     if not ppo_only and config.get('lookahead_distill', False):
         command.append('--lookahead-distill')
+        if config.get('lookahead_distill_historical', False):
+            command.append('--lookahead-distill-historical')
         for key in ('lookahead_distill_interval', 'lookahead_distill_offset', 'lookahead_distill_games',
                     'lookahead_distill_parallel_games', 'lookahead_distill_parallel_searches',
                     'lookahead_distill_threads', 'lookahead_distill_max_buffer',
                     'lookahead_distill_candidates', 'lookahead_distill_rollouts',
                     'lookahead_distill_horizon', 'lookahead_distill_trigger_elixir',
                     'lookahead_distill_max_searches', 'lookahead_distill_batch_episodes',
+                    'lookahead_distill_min_episodes',
                     'lookahead_distill_steps', 'lookahead_distill_margin',
                     'lookahead_distill_learning_rate', 'lookahead_distill_max_kl',
                     'lookahead_distill_temporal_blocks'):

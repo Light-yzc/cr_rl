@@ -2,8 +2,17 @@ import numpy as np
 
 from cr_rl.opponents.admission import SnapshotAdmission
 from cr_rl.opponents.league import OpponentEntry, OpponentPool
-from cr_rl.opponents.role_sampling import RoleMixture, historical_policy_id
+from cr_rl.opponents.role_sampling import RoleMixture, historical_policy_id, pfsp_probabilities
 from cr_rl.training.episode_trace import on_policy_seats
+
+
+def test_historical_pfsp_exponent_and_uniform_floor():
+    entries = [OpponentEntry(i, f"{i}.pt", i, role="historical", ema_score=s)
+               for i, s in enumerate((0.25, 0.5, 0.95))]
+    pool = OpponentPool(entries, uniform_mix=0.1)
+    weights = np.array([0.75, 0.5, 0.05]) ** 2.5
+    np.testing.assert_allclose(pfsp_probabilities(pool, entries, "a", "b", 0),
+                               0.9 * weights / weights.sum() + 0.1 / 3)
 
 
 def test_role_draws_separate_bc_history_and_current_and_restore(tmp_path):

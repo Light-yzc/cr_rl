@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import numpy as np
+import pytest
 import torch
 
 from cr_rl.training.test_time_search import (
@@ -413,7 +414,14 @@ def test_hold_to_full_pump_at_6_elixir_and_urgent_balloon_wizard_bank():
     assert encode_hold_full_candidate(2) not in cands_def
 
 
-def test_batched_lookahead_matches_single_stream_across_mixed_seats_and_banking():
+@pytest.mark.parametrize(("use_critic", "end_tick", "winner", "fault"), [
+    (True, None, -1, False),
+    (False, None, -1, False),
+    (True, 3, 1, False),
+    (False, 3, -1, False),
+    (True, 3, 0, True),
+])
+def test_batched_lookahead_matches_single_stream_across_mixed_seats_and_banking(use_critic, end_tick, winner, fault, monkeypatch):
     """Verify `run_batched_lookahead` matches single-stream `act()` across seat=0 & seat=1."""
     from cr_rl.models import ModelConfig
     from cr_rl.models.state_policy import StateActorCritic, StateValueNetwork, stack_memories
@@ -477,6 +485,7 @@ def test_batched_lookahead_matches_single_stream_across_mixed_seats_and_banking(
         def step(self):
             a0, a1 = int(self.actions[0, 0]), int(self.actions[0, 1])
             self._tick += 1
+            self.dones[0] = self._tick == end_tick
             self._populate()
             # Reward deploying higher-slot / unlocked 5-6 cost cards symmetrically per seat!
             if a0 > 0:
@@ -487,7 +496,7 @@ def test_batched_lookahead_matches_single_stream_across_mixed_seats_and_banking(
                 self.observations[0, 0, 36] = self.observations[0, 1, 39]
 
         def info(self, _idx=0):
-            return {"fault": False, "winner": -1}
+            return {"fault": fault, "winner": winner}
 
     class _MockSearchEnv:
         def __init__(self, count: int):
@@ -532,7 +541,7 @@ def test_batched_lookahead_matches_single_stream_across_mixed_seats_and_banking(
     )
     dev = torch.device("cpu")
     actor = StateActorCritic(cfg_m, t_cfg, frame_microbatch=16).to(dev).eval()
-    critic = StateValueNetwork(cfg_m, t_cfg, decision_ticks=8, frame_microbatch=16).to(dev).eval()
+    critic = StateValueNetwork(cfg_m, t_cfg, decision_ticks=8, frame_microbatch=16).to(dev).eval() if use_critic else None
     adapter = _DummyAdapter(schema)
     la_cfg = LookaheadConfig(
         max_candidates=5, rollouts_per_candidate=2, horizon_steps=4, trigger_elixir=4.0, override_margin=0.0
@@ -556,7 +565,8 @@ def test_batched_lookahead_matches_single_stream_across_mixed_seats_and_banking(
             torch.as_tensor(play_lane.masks[0, seat][None]), state=st.actor_state,
             hand_card_ids=torch.as_tensor(play_lane.observations[0, seat, st.hand_indices][None]),
         )
-        _, st.critic_state = critic.step(torch.as_tensor(h0), torch.as_tensor(e0), torch.as_tensor(m0), state=st.critic_state)
+        if critic is not None:
+            _, st.critic_state = critic.step(torch.as_tensor(h0), torch.as_tensor(e0), torch.as_tensor(m0), state=st.critic_state)
         st.record_step_actions(0, 0)
         play_lane.step()
 
@@ -581,7 +591,7 @@ def test_batched_lookahead_matches_single_stream_across_mixed_seats_and_banking(
         streams_b.append(st)
 
     actor_mem = actor.initial_state(4, device=dev)
-    crit_mem = critic.initial_state(2, device=dev)
+    crit_mem = critic.initial_state(2, device=dev) if critic is not None else None
     for step_i in range(2):
         own_r = np.stack([lanes_p[i].observations[0, i] for i in (0, 1)])
         own_m = np.stack([lanes_p[i].masks[0, i] for i in (0, 1)])
@@ -595,7 +605,8 @@ def test_batched_lookahead_matches_single_stream_across_mixed_seats_and_banking(
             torch.as_tensor(both_m), state=actor_mem,
             hand_card_ids=torch.as_tensor(both_r[:, streams_b[0].hand_indices]),
         )
-        _, crit_mem = critic.step(torch.as_tensor(bh[:2]), torch.as_tensor(be[:2]), torch.as_tensor(bm[:2]), state=crit_mem)
+        if critic is not None:
+            _, crit_mem = critic.step(torch.as_tensor(bh[:2]), torch.as_tensor(be[:2]), torch.as_tensor(bm[:2]), state=crit_mem)
         if step_i == 0:
             for i in (0, 1):
                 streams_b[i].record_step_actions(0, 0)
@@ -613,12 +624,22 @@ def test_batched_lookahead_matches_single_stream_across_mixed_seats_and_banking(
                         stream=streams_b[i],
                         candidates=cands,
                         root_logp=both_lp[i],
+                        root_opp_logp=both_lp[2 + i],
                         root_raw=own_r[i],
                         root_legal=own_m[i],
                         baseline_action=base_a,
                         pending=pend,
                     )
                 )
+            step_crn = actor.step_sample_crn
+
+            def check_fork_positions(*args, state, **kwargs):
+                positions = state.temporal.positions
+                own, opponent = positions.chunk(2)
+                assert torch.equal(own, opponent)
+                return step_crn(*args, state=state, **kwargs)
+
+            monkeypatch.setattr(actor, "step_sample_crn", check_fork_positions)
             outs = run_batched_lookahead(
                 tasks,
                 search_env=b_env,
@@ -642,7 +663,7 @@ def test_batched_lookahead_matches_single_stream_across_mixed_seats_and_banking(
             np.testing.assert_allclose(batched_gains, single_gains, rtol=1e-5, atol=1e-6)
 
 
-def test_play_distill_batch_handles_staggered_dones_and_chunked_searches(tmp_path):
+def test_play_distill_batch_handles_staggered_dones_and_chunked_searches(tmp_path, monkeypatch):
     """Verify `_play_distill_batch` shrinks `actor_mem`/`crit_mem` cleanly when games finish at different steps."""
     import sys
     import types
@@ -797,6 +818,35 @@ def test_play_distill_batch_handles_staggered_dones_and_chunked_searches(tmp_pat
         assert len(out) == 3
         assert [rep["steps"] for _ep, rep in out] == [2, 4, 6]
         assert all(rep["won"] and not rep["faulted"] and rep["searches"] >= 1 for _ep, rep in out)
+
+        from copy import deepcopy
+        from cr_rl.opponents.league import OpponentEntry
+        from cr_rl.training import lookahead_distiller
+
+        frozen = {g: deepcopy(actor) for g in (2080, 2140)}
+        for spec, g in zip(specs, (2080, 2140, 2080), strict=True):
+            spec["opponent_entry"] = OpponentEntry(g, f"{g}.pt", g, role="historical")
+        play_env.lanes[1].winner = 0
+
+        def search_choices(tasks, **kwargs):
+            results = []
+            for task in tasks:
+                default = task["pending"]["default_action"]
+                legal = np.flatnonzero(task["root_legal"])
+                # Lane 2 wins without a correction. Lane 1 loses with one.
+                action = default if task["game_idx"] == 2 else next(a for a in legal if a != default)
+                results.append((action, 0.05 if action != default else 0.0))
+            return results
+
+        monkeypatch.setattr(lookahead_distiller, "run_batched_lookahead", search_choices)
+        historical = distiller._play_distill_batch(
+            play_env, search_env, actor, critic, adapter, specs=specs, decks=decks, forms=forms,
+            deck_names=deck_names, device=dev, precision="fp32", cfg=la_cfg, max_game_steps=10,
+            load_opponent=lambda entry: frozen[entry.generation],
+        )
+        assert [ep is not None for ep, _ in historical] == [True, False, False]
+        assert [rep["won"] for _, rep in historical] == [True, False, True]
+        assert [rep["overrides"] > 0 for _, rep in historical] == [True, True, False]
     finally:
         if restore_stub:
             sys.modules.pop("crforge_env", None)
@@ -1072,6 +1122,120 @@ def test_mcts_unburdened_low_elixir_engaged_rage_and_collector_tank_support_excl
     cands_sup = select_macro_candidates(lp_sup, legal_sup, raw, schema, max_candidates=6, collector_card_ids=(10,))
     collector_bridge = [a for a in cands_sup if (1 + 1 * 576) <= a < (1 + 2 * 576) and ((a - 1 - 576) // 18) >= 7]
     assert collector_bridge == []
+
+
+def test_critic_aligned_potential_eliminates_army_bias_and_critic_privileged_dropout():
+    from cr_rl.client.schema_v4 import SchemaV4 as S
+    from cr_rl.models import ModelConfig
+    from cr_rl.models.state_policy import StateValueNetwork
+    from cr_rl.models.state_temporal import StateTemporalConfig
+    from cr_rl.training.rewards import RewardConfig, tower_potentials
+    from cr_rl.training.test_time_search import _critic_aligned_potential, _potential_value
+
+    @dataclass
+    class _FullPotSchema(_DummySchema):
+        header_ints: int = S.HEADER_INTS
+        max_entities: int = S.MAX_ENTITIES
+        entity_ints: int = S.ENTITY_INTS
+        entity: dict = None
+        kinds: dict = None
+        flags: dict = None
+
+        def __post_init__(self):
+            super().__post_init__()
+            self.header.update(
+                {
+                    "own_left_hp": (36,),
+                    "own_left_max_hp": (37,),
+                    "own_right_hp": (38,),
+                    "own_right_max_hp": (39,),
+                    "own_king_hp": (40,),
+                    "own_king_max_hp": (41,),
+                    "enemy_left_hp": (42,),
+                    "enemy_left_max_hp": (43,),
+                    "enemy_right_hp": (44,),
+                    "enemy_right_max_hp": (45,),
+                    "enemy_king_hp": (46,),
+                    "enemy_king_max_hp": (47,),
+                    "entity_count": (S.H_ENTITY_COUNT,),
+                }
+            )
+            self.entity = {
+                "kind": S.E_KIND,
+                "side": S.E_SIDE,
+                "hp": S.E_HP,
+                "max_hp": S.E_MAX_HP,
+                "flags": S.E_FLAGS,
+            }
+            self.kinds = {"character": S.KIND_CHARACTER}
+            self.flags = {"alive": 1}
+
+        def entities(self, raw):
+            cnt = int(raw[S.H_ENTITY_COUNT])
+            return raw[S.HEADER_INTS:].reshape(S.MAX_ENTITIES, S.ENTITY_INTS)[:cnt]
+
+    rcfg = RewardConfig(princess=0.05, king=0.04, crown=0.10, overflow=0.0, enabled=True, army_potential_weight=0.0)
+    schema = _FullPotSchema()
+    obs_empty = np.zeros(S.SEAT_INTS, dtype=np.int32)
+    obs_empty[36], obs_empty[37] = 2500, 3052
+    obs_empty[38], obs_empty[39] = 3052, 3052
+    obs_empty[40], obs_empty[41] = 4824, 4824
+    obs_empty[42], obs_empty[43] = 1800, 3052
+    obs_empty[44], obs_empty[45] = 3052, 3052
+    obs_empty[46], obs_empty[47] = 4824, 4824
+    obs_empty[S.H_ELIXIR] = 50000
+
+    # Add friendly board army + 10.0 elixir on a clone with identical tower HP & crowns
+    obs_army = obs_empty.copy()
+    obs_army[S.H_ELIXIR] = 100000
+    obs_army[S.H_ENTITY_COUNT] = 2
+    rows = obs_army[S.HEADER_INTS:].reshape(S.MAX_ENTITIES, S.ENTITY_INTS)
+    rows[0, S.E_KIND], rows[0, S.E_SIDE], rows[0, S.E_HP], rows[0, S.E_MAX_HP], rows[0, S.E_FLAGS] = S.KIND_CHARACTER, 0, 3500, 3500, 1
+    rows[1, S.E_KIND], rows[1, S.E_SIDE], rows[1, S.E_HP], rows[1, S.E_MAX_HP], rows[1, S.E_FLAGS] = S.KIND_CHARACTER, 0, 1400, 1400, 1
+
+    hp_ref, crown_ref = tower_potentials(obs_empty, schema, rcfg)
+    p_empty = _critic_aligned_potential(obs_empty, schema, rcfg)
+    p_army = _critic_aligned_potential(obs_army, schema, rcfg)
+    assert np.isclose(p_empty, float(hp_ref + crown_ref), atol=1e-12)
+    assert p_empty == p_army  # Zero un-cancelled board army or elixir leak bias when Critic is active!
+    assert _potential_value(obs_army, schema) != _potential_value(obs_empty, schema)
+
+    # Verify StateValueNetwork 50% privileged_dropout calibrates enemy_priv=None in train() while keeping eval() exact
+    torch.manual_seed(123)
+    cfg_m = ModelConfig(
+        entity_dim=16, entity_heads=2, temporal_dim=16, temporal_heads=2, temporal_layers=2,
+        header_dim=8, entity_feature_dim=7, vocab_size=32, reserve_to_wait=False,
+    )
+    t_cfg = StateTemporalConfig(
+        width=16, heads=2, kv_heads=2, head_dim=8, pattern=("kda", "gqa"), ffn_multiplier=2, chunk_size=4, cache_initial_capacity=8
+    )
+    critic = StateValueNetwork(cfg_m, t_cfg, decision_ticks=8, frame_microbatch=64)
+    torch.nn.init.normal_(critic.privileged_encoder[-1].weight, std=0.5)
+    torch.nn.init.constant_(critic.privileged_encoder[-1].bias, 0.25)
+    torch.nn.init.normal_(critic.critic[-1].weight, std=0.5)
+
+    b_sz, t_len = 64, 4
+    h = torch.randn(b_sz, t_len, 8)
+    e = torch.randn(b_sz, t_len, 2, 7)
+    m = torch.ones(b_sz, t_len, 2, dtype=torch.bool)
+    priv = torch.zeros(b_sz, t_len, 24, dtype=torch.int32)
+    priv[..., 0] = 80000
+    priv[..., 3:7] = 5
+
+    critic.eval()
+    with torch.no_grad():
+        v_no_priv, _ = critic.forward_state(h, e, m, enemy_priv=None)
+        v_eval_priv, _ = critic.forward_state(h, e, m, enemy_priv=priv)
+    assert not torch.allclose(v_no_priv, v_eval_priv)
+
+    critic.train()
+    with torch.no_grad():
+        v_train_priv, _ = critic.forward_state(h, e, m, enemy_priv=priv)
+    dropped_seq = (v_train_priv - v_no_priv).abs().amax(dim=-1) < 1e-6
+    kept_seq = (v_train_priv - v_eval_priv).abs().amax(dim=-1) < 1e-6
+    assert torch.equal(dropped_seq | kept_seq, torch.ones(b_sz, dtype=torch.bool))
+    assert 12 <= int(dropped_seq.sum().item()) <= 52
+
 
 
 

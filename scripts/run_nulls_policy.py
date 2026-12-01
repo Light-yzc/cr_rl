@@ -152,7 +152,8 @@ def parse_args(argv=None):
     p.add_argument('--play-threshold',type=float,default=.45)
     p.add_argument('--slot-threshold',type=float,default=.28)
     p.add_argument('--tile-temperature',type=float,default=0.0)
-    p.add_argument('--enable-abilities',action='store_true')
+    p.add_argument('--enable-abilities', action=argparse.BooleanOptionalAction, default=None,
+                   help='Enable skill actions (automatic for a matching calibrated device)')
     p.add_argument('--ood-aliases',dest='ood_aliases',action='store_true',default=True,
                    help='Alias private-server custom/hero/chef entities to trained CrForge vocabulary rows (default)')
     p.add_argument('--no-ood-aliases',dest='ood_aliases',action='store_false',
@@ -166,6 +167,11 @@ def parse_args(argv=None):
                    help='After a recorded terminal, ask the operator for win/loss/draw; unknown stays unlabeled')
     p.add_argument('--ability-calibration',type=Path,default=Path('configs/nulls_abilities_900x1600.json'))
     a=p.parse_args(argv)
+    if a.enable_abilities is None:
+        profile = (json.loads(a.ability_calibration.read_text(encoding='utf-8'))
+                   if a.ability_calibration.is_file() else {})
+        a.enable_abilities = bool(profile.get('validated') and profile.get('serial') == a.serial
+                                  and profile.get('size') == [900, 1600])
     if a.action_mode is not None:
         a.selection_mode = a.action_mode
     if a.matches < 0:
@@ -334,9 +340,9 @@ def run_battle(a, runtime, resources):
     touch=None
     if a.execute and a.touch_transport!='shell':
         try:
-            touch=PersistentAdbTouch(a.serial,adb=a.adb)
+            touch=PersistentAdbTouch(a.serial,adb=a.adb,gap_ms=45)
             transports.callback(touch.close)
-            emit('touch_transport',mode='persistent',gap_ms=20)
+            emit('touch_transport',mode='persistent',gap_ms=45)
         except Exception as error:
             if a.touch_transport=='persistent':raise
             emit('touch_transport',mode='shell',startup_fallback=str(error))
@@ -451,13 +457,14 @@ def run_battle(a, runtime, resources):
                     emit('unattributed_play',tick=snap.tick,delta=delta,
                          reason='No matching exclusive-controller pending play')
             previous_played_count=own.played_count
+            strict_rl_hold = (a.selection_mode == 'policy_sample')
             if isinstance(pending,PendingAbility):
                 result=reconcile_ability(pending,match_id=match_id,abilities=own.abilities,
-                                         now=time.monotonic(),hold_on_late=True)
+                                         now=time.monotonic(),hold_on_late=strict_rl_hold)
             else:
                 result=reconcile_play(pending,match_id=match_id,played_count=own.played_count,
                                       hand=own.hand,now=time.monotonic(),
-                                      pending_commands=own.pending_commands,hold_on_late=True)
+                                      pending_commands=own.pending_commands,hold_on_late=strict_rl_hold)
             if result=='late':
                 late_events+=1
                 emit('receipt_late',decision_id=pending.decision_id,

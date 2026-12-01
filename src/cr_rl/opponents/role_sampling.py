@@ -8,6 +8,12 @@ import numpy as np
 FROZEN_VERSION_BASE = 1 << 30
 
 
+def pfsp_probabilities(pool, candidates, own_deck, enemy_deck, learner_version, *, exponent=2.5):
+    scores = np.asarray([pool.score_for(e, own_deck, enemy_deck, learner_version) for e in candidates])
+    weights = np.maximum(1.0 - scores, 1e-3) ** exponent
+    return (1 - pool.uniform_mix) * weights / weights.sum() + pool.uniform_mix / len(weights)
+
+
 def historical_policy_id(generation):
     if not 0 <= generation < FROZEN_VERSION_BASE:
         raise ValueError("Generation is outside the reserved version namespace")
@@ -73,9 +79,6 @@ class RoleMixture:
             candidates = [e for e in pool.entries if e.role == actual]
         if not candidates:
             raise ValueError("Role league requires a frozen BC anchor")
-        scores = np.array(
-            [pool.score_for(e, own_deck, enemy_deck, learner_version) for e in candidates]
-        )
-        weights = np.maximum(1 - scores, 1e-3)
-        weights = (1 - pool.uniform_mix) * weights / weights.sum() + pool.uniform_mix / len(weights)
-        return candidates[int(rng.choice(len(candidates), p=weights))], requested, actual
+        probabilities = pfsp_probabilities(pool, candidates, own_deck, enemy_deck, learner_version,
+                                           exponent=2.5 if actual == "historical" else 1.0)
+        return candidates[int(rng.choice(len(candidates), p=probabilities))], requested, actual

@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import pytest
 
 from cr_rl.training.fast_publication import publish_snapshot, restore_latest
 
@@ -54,16 +55,20 @@ def test_actor_export_published_with_same_committed_update(tmp_path):
     assert (destination/receipt['actor']).read_bytes()==b'actor only'
 
 
-def test_macro_search_shard_survives_publication_and_ssd_restore(tmp_path):
+@pytest.mark.parametrize(("dirname", "filename"), [
+    ("macro_search_buffer", "combo_000001.npz"),
+    ("lookahead_distill_buffer", "lookahead_000001.npz"),
+])
+def test_search_shard_survives_publication_and_ssd_restore(tmp_path, dirname, filename):
     from cr_rl.training.async_publication import freeze_publication_files
 
     local = tmp_path / 'local'
-    buffer = local / 'macro_search_buffer'
+    buffer = local / dirname
     buffer.mkdir(parents=True)
     (local / 'rollouts').mkdir()
     (local / 'opponent_pool.json').write_text('{"entries":[]}')
     (local / 'ppo_latest.pt').write_bytes(b'checkpoint')
-    shard = buffer / 'combo_000001.npz'
+    shard = buffer / filename
     shard.write_bytes(b'admitted search trajectory')
     snapshot = freeze_publication_files(local, 12)
     shard.unlink()  # Search can evict the underlying local shard during upload.
@@ -72,4 +77,4 @@ def test_macro_search_shard_survives_publication_and_ssd_restore(tmp_path):
     restored = tmp_path / 'new_ssd'
     publish_snapshot(snapshot, destination, 12)
     restore_latest(destination, restored)
-    assert (restored / 'macro_search_buffer' / shard.name).read_bytes() == b'admitted search trajectory'
+    assert (restored / dirname / shard.name).read_bytes() == b'admitted search trajectory'

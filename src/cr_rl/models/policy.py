@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
+from functools import lru_cache
 
 import torch
 from torch import nn
@@ -9,10 +10,22 @@ from torch import nn
 from cr_rl.models.holding_prior import ElixirHoldingPrior
 
 
+@lru_cache(maxsize=64)
+def _field_indices(indices, device):
+    with torch.inference_mode(False):
+        return torch.tensor(indices, device=device, dtype=torch.long)
+
+
+@lru_cache(maxsize=16)
+def _spatial_frequencies(device, dtype):
+    with torch.inference_mode(False):
+        return torch.tensor([0.5, 1.0, 2.0, 4.0], device=device, dtype=dtype)
+
+
 def spatial_features(coordinates, dimensions):
     """Shared nonperiodic coordinates and Fourier basis for units and grid cells."""
     xy = coordinates.float()
-    frequencies = torch.tensor([0.5, 1.0, 2.0, 4.0], device=xy.device)
+    frequencies = _spatial_frequencies(xy.device, torch.get_default_dtype())
     angles = xy[..., :, None] * frequencies * (2 * torch.pi)
     features = torch.cat((xy, angles.sin().flatten(-2), angles.cos().flatten(-2)), -1)
     repeats = (dimensions + features.shape[-1] - 1) // features.shape[-1]
@@ -199,7 +212,7 @@ class EntityFrameEncoder(nn.Module):
         continuous = entities
         if self.cfg.representation_version == 2:
             continuous = entities.clone()
-            continuous[..., list(self.entity_indices.values())] = 0
+            continuous.index_fill_(-1, _field_indices(tuple(self.entity_indices.values()), entities.device), 0)
         x = self.entity_in(continuous)
         if self.cfg.representation_version == 2:
             for name, scale in zip(self.category_fields, self.category_scales, strict=True):
@@ -320,7 +333,13 @@ class HistoryEncoder(nn.Module):
         card_context = None
         if self.cfg.representation_version == 2:
             summaries = []
-            for name, indices in zip(
+            indices = _field_indices(tuple(i for group in self.card_groups for i in group), header.device)
+            raw = header.index_select(-1, indices).float()
+            ids = (raw * self.cfg.vocab_size).round().long() + 1
+            valid = (raw >= 0) & (ids <= self.cfg.vocab_size)
+            embedded = self.card_embedding(torch.where(valid, ids, 0)) * valid.unsqueeze(-1)
+            sizes = tuple(map(len, self.card_groups))
+            for name, features, present in zip(
                 (
                     "hand_card",
                     "next_card",
@@ -330,23 +349,18 @@ class HistoryEncoder(nn.Module):
                     "ability_champion",
                     "enemy_play_card",
                 ),
-                self.card_groups,
+                embedded.split(sizes, dim=-2),
+                valid.split(sizes, dim=-1),
                 strict=True,
             ):
-                raw = header[..., list(indices)].float()
-                ids = (raw * self.cfg.vocab_size).round().long() + 1
-                valid = (raw >= 0) & (ids <= self.cfg.vocab_size)
-                ids = torch.where(valid, ids, 0)
-                embedded = self.card_embedding(ids)
-                pooled = (embedded * valid.unsqueeze(-1)).sum(-2)
-                pooled = pooled / valid.sum(-1, keepdim=True).clamp_min(1)
+                pooled = features.sum(-2) / present.sum(-1, keepdim=True).clamp_min(1)
                 if self.cfg.readout_version == 2 and name in self.ordered_card_context:
-                    ordered = (embedded * valid.unsqueeze(-1)).flatten(-2)
+                    ordered = features.flatten(-2)
                     pooled = pooled + self.ordered_card_context[name](ordered)
                 summaries.append(pooled)
             card_context = self.early_card_context(torch.cat(summaries, dim=-1))
             header = header.clone()
-            header[..., [i for group in self.card_groups for i in group]] = 0
+            header.index_fill_(-1, indices, 0)
         return self.frame(header, entities, entity_mask, card_context)
 
     def encode_history(

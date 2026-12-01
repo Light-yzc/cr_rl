@@ -101,6 +101,54 @@ def test_forward_state_matches_incremental_and_chunked_policy_distributions():
         torch.testing.assert_close(expected.exp().sum(-1), torch.ones(2, 7), atol=2e-6, rtol=2e-6)
 
 
+@pytest.mark.parametrize("need_tokens", [False, True])
+def test_compact_frames_preserve_masked_outputs_and_gradients(need_tokens):
+    _, model = model_pair()
+    h, e, m, _, _ = frames()
+    valid = torch.arange(7)[None] < torch.tensor([7, 3])[:, None]
+    m[~valid] = False
+
+    def evaluate(compact):
+        model.compact_training_frames = compact
+        model.zero_grad(set_to_none=True)
+        context, tokens, *_ = model._encode_state_sequence(
+            h, e, m, time_mask=valid, need_tokens=need_tokens
+        )
+        outputs = [context] if tokens is None else [context, tokens]
+        sum(output.square().mean() for output in outputs).backward()
+        gradients = {name: p.grad.clone() for name, p in model.named_parameters() if p.grad is not None}
+        return [output.detach() for output in outputs], gradients
+
+    dense, dense_grads = evaluate(False)
+    compact, compact_grads = evaluate(True)
+    torch.testing.assert_close(compact, dense, atol=3e-6, rtol=2e-5)
+    torch.testing.assert_close(compact_grads, dense_grads, atol=3e-6, rtol=2e-5)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA graph capture")
+def test_rollout_graph_updates_weights_and_keeps_earlier_outputs():
+    from cr_rl.models.rollout_frame_graph import RolloutFrameGraphs
+
+    _, model = model_pair()
+    model.cuda()
+    graphs = RolloutFrameGraphs()
+    h, e, mask, *_ = frames()
+    inputs = tuple(x[:, 0].contiguous().cuda() for x in (h, e, mask))
+    with torch.inference_mode():
+        for _ in range(5):
+            before = graphs.encode(model, *inputs)
+        assert len(graphs.graphs) == 1
+        saved = tuple(x.clone() for x in before)
+        model.frame.entity_in.weight.add_(0.25)
+        model.mark_weights_updated()
+        expected = model.encode_frames(*inputs)
+        for _ in range(5):
+            after = graphs.encode(model, *inputs)
+        assert any(not torch.equal(x, y) for x, y in zip(after, before))
+        torch.testing.assert_close(after, expected)
+        torch.testing.assert_close(before, saved, rtol=0, atol=0)
+
+
 def test_single_stream_chronological_input_has_same_output():
     _, model = model_pair()
     h, e, m, legal, hands = frames(batch=1)

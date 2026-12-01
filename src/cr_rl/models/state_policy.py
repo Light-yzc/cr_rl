@@ -11,6 +11,7 @@ import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint as activation_checkpoint
 
 from .policy import ActorCritic, HistoryEncoder, ModelConfig, spatial_features
+from .rollout_frame_graph import RolloutFrameGraphs
 from .state_temporal import GQAState, KDAState, StateTemporalConfig, StateTemporalCore, TemporalState
 
 
@@ -31,6 +32,8 @@ class _RecurrentStateMixin:
         self.decision_ticks = int(decision_ticks)
         self.frame_microbatch = int(frame_microbatch)
         self.memory_generation = 0
+        self.rollout_graphs = None
+        self.compact_training_frames = os.environ.get("CRRL_COMPACT_TRAINING_FRAMES") == "1"
 
     def checkpoint_config(self):
         definition = {
@@ -65,6 +68,8 @@ class _RecurrentStateMixin:
     def mark_weights_updated(self):
         """Call after every optimizer update or weight reload; old caches expire."""
         self.memory_generation += 1
+        if hasattr(self, "temporal") and hasattr(self.temporal, "invalidate_caches"):
+            self.temporal.invalidate_caches()
 
     def _check_memory(self, state):
         if state.owner != id(self) or state.generation != self.memory_generation:
@@ -80,7 +85,8 @@ class _RecurrentStateMixin:
                 return activation_checkpoint(function, *args, use_reentrant=False, **kwargs)
         return function(*args, **kwargs)
 
-    def _encode_state_sequence(self, header, entities, entity_mask, *, state=None, time_mask=None):
+    def _encode_state_sequence(self, header, entities, entity_mask, *, state=None, time_mask=None,
+                               need_tokens=True):
         single = header.ndim == 2
         if single:
             header = header[None]
@@ -98,27 +104,44 @@ class _RecurrentStateMixin:
         flat_m = entity_mask.reshape(batch * steps, count)
         real_frames = None if time_mask is None else time_mask.reshape(-1).bool()
         encoder_mask = flat_m
-        if real_frames is not None:
+        frame_rows = None
+        if self.compact_training_frames and real_frames is not None and steps > 1:
+            valid_rows = real_frames.nonzero().flatten()
+            if 0 < len(valid_rows) < len(flat_h):
+                frame_rows = valid_rows
+        if real_frames is not None and frame_rows is None:
             # Eval attention may emit NaN for a completely masked row. Give
             # only synthetic padding a dummy entity, then zero its outputs.
             # NaN * 0 would otherwise poison a real prefix in the KV cache.
             first_entity = torch.arange(count, device=flat_m.device) == 0
             encoder_mask = flat_m.bool() | (~real_frames[:, None] & first_entity[None])
         summaries, tokens = [], []
-        for start in range(0, len(flat_h), self.frame_microbatch):
-            summary, token = self._activation_forward(self.encode_frames,
-                flat_h[start : start + self.frame_microbatch],
-                flat_e[start : start + self.frame_microbatch],
-                encoder_mask[start : start + self.frame_microbatch],
-            )
-            if real_frames is not None:
+        encoded_rows = len(flat_h) if frame_rows is None else len(frame_rows)
+        for start in range(0, encoded_rows, self.frame_microbatch):
+            rows = slice(start, start + self.frame_microbatch)
+            if frame_rows is not None:
+                rows = frame_rows[rows]
+            if (self.rollout_graphs is not None and steps == 1 and flat_h.is_cuda
+                    and not self.training and not torch.is_grad_enabled()):
+                summary, token = self.rollout_graphs.encode(self, flat_h[rows], flat_e[rows], encoder_mask[rows])
+            else:
+                summary, token = self._activation_forward(self.encode_frames,
+                    flat_h[rows], flat_e[rows], encoder_mask[rows])
+            if real_frames is not None and frame_rows is None:
                 padding = ~real_frames[start : start + self.frame_microbatch]
                 summary = summary.masked_fill(padding[:, None], 0)
-                token = token.masked_fill(padding[:, None, None], 0)
+                if need_tokens:
+                    token = token.masked_fill(padding[:, None, None], 0)
             summaries.append(summary)
-            tokens.append(token)
-        summary = torch.cat(summaries).reshape(batch, steps, -1)
-        token = torch.cat(tokens)
+            if need_tokens:
+                tokens.append(token)
+        summary = summaries[0] if len(summaries) == 1 else torch.cat(summaries)
+        token = (tokens[0] if len(tokens) == 1 else torch.cat(tokens)) if need_tokens else None
+        if frame_rows is not None:
+            summary = summary.new_zeros((len(flat_h), summary.shape[-1])).index_copy(0, frame_rows, summary)
+            if need_tokens:
+                token = token.new_zeros((len(flat_h), *token.shape[1:])).index_copy(0, frame_rows, token)
+        summary = summary.reshape(batch, steps, -1)
         self.temporal.gradient_checkpointing = bool(getattr(self, "gradient_checkpointing", False))
         self.temporal.checkpoint_kda_chunks = getattr(self, "temporal_checkpoint_mode", "nested") == "nested"
         temporal, next_temporal = self.temporal.prefill(
@@ -152,6 +175,8 @@ class StateActorCritic(_RecurrentStateMixin, ActorCritic):
         super().__init__(cfg, temporal_factory=lambda: StateTemporalCore(temporal_cfg))
         self._init_recurrent(temporal_cfg, decision_ticks=decision_ticks, frame_microbatch=frame_microbatch)
         self.sparse_placement = os.environ.get("CRRL_SPARSE_PLACEMENT") == "1"
+        if os.environ.get("CRRL_ROLLOUT_FRAME_GRAPHS") == "1":
+            self.rollout_graphs = RolloutFrameGraphs()
 
     def forward_state(self, header, entities, entity_mask, legal_action_mask=None, **kwargs):
         # PPO compares streaming and whole-episode forwards. Volta FP16 kernels
@@ -815,6 +840,7 @@ class StateValueNetwork(_RecurrentStateMixin, HistoryEncoder):
             nn.GELU(),
             nn.Linear(cfg.temporal_dim // 2, 1),
         )
+        self.privileged_dropout: float = 0.5
 
     def _reset_privileged_encoder(self) -> None:
         self.privileged_encoder[0].reset_parameters()
@@ -885,12 +911,17 @@ class StateValueNetwork(_RecurrentStateMixin, HistoryEncoder):
 
     def forward_state(self, header, entities, entity_mask, *, state=None, time_mask=None, enemy_priv=None):
         context, _, _, _, memory, batch, steps, single, real_frames = self._encode_state_sequence(
-            header, entities, entity_mask, state=state, time_mask=time_mask
+            header, entities, entity_mask, state=state, time_mask=time_mask, need_tokens=False
         )
         if enemy_priv is not None:
             priv_delta = self._encode_enemy_priv(enemy_priv, context.dtype).reshape(batch * steps, -1)
             if real_frames is not None:
                 priv_delta = priv_delta.masked_fill(~real_frames[:, None], 0)
+            if self.training and self.privileged_dropout > 0.0:
+                keep = (
+                    torch.rand((batch, 1), device=context.device) >= self.privileged_dropout
+                ).repeat_interleave(steps, dim=0)
+                priv_delta = priv_delta * keep.to(priv_delta.dtype)
             context = context + priv_delta
         value = self.critic(context).squeeze(-1).float().reshape(batch, steps)
         return (value[0], memory) if single else (value, memory)

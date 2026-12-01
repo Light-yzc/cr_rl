@@ -42,3 +42,33 @@ def test_family_sampling_preserves_ordinary_share_despite_variant_count():
     with pytest.raises(ValueError, match='ordinary'):
         deck_probabilities(pool, list(pool['decks']))
     assert deck_probabilities({'decks': {}}, []) is None
+
+
+def test_explicit_weights_validation_and_normalization():
+    pool = {
+        'decks': {'a': list('ABCDEFGH'), 'b': list('IJKLMNOP'), 'c': list('QRSTUVWX')},
+        'deck_sampling': {'mode': 'explicit_weights', 'weights': {'b': 3.0, 'a': 1.0, 'c': 6.0}},
+    }
+    p = deck_probabilities(pool, ['a', 'b', 'c'])
+    assert np.allclose(p, [0.1, 0.3, 0.6])
+    assert abs(sum(p) - 1.0) < 1e-12
+
+    bad_missing = copy.deepcopy(pool)
+    bad_missing['deck_sampling']['weights'].pop('c')
+    with pytest.raises(ValueError, match='keys must match'):
+        deck_probabilities(bad_missing, ['a', 'b', 'c'])
+
+    bad_extra = copy.deepcopy(pool)
+    bad_extra['deck_sampling']['weights']['d'] = 1.0
+    with pytest.raises(ValueError, match='keys must match'):
+        deck_probabilities(bad_extra, ['a', 'b', 'c'])
+
+    bad_zero = copy.deepcopy(pool)
+    bad_zero['deck_sampling']['weights']['a'] = 0.0
+    with pytest.raises(ValueError, match='strictly positive'):
+        deck_probabilities(bad_zero, ['a', 'b', 'c'])
+
+    bad_nan = copy.deepcopy(pool)
+    bad_nan['deck_sampling']['weights']['a'] = float('nan')
+    with pytest.raises(ValueError, match='strictly positive'):
+        deck_probabilities(bad_nan, ['a', 'b', 'c'])

@@ -386,10 +386,7 @@ class IndependentBattles:
 
     def _step_batch(self, batch):
         for index in batch:
-            lane = self.lanes[index]
-            lane.actions[:] = self.actions[index : index + 1]
-            lane.step()
-            self._sync(index)
+            self._step_lane(index)
 
     def _report_slow_step(self, pending_lanes):
         frames = sys._current_frames()

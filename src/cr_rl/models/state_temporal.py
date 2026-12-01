@@ -9,17 +9,20 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import os
 
 import torch
 from torch import nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
+from .gqa_triton import append_step
 
 from .kda_triton import (
     TRITON_AVAILABLE,
     triton_kda_chunk_state,
     triton_kda_intra_chunk,
     triton_kda_step,
+    triton_projected_kda_step,
 )
 
 
@@ -441,17 +444,53 @@ class _KDALayer(nn.Module):
         self.output = nn.Linear(cfg.width, cfg.width, bias=False)
         nn.init.constant_(self.decay.bias, -4.0)
         nn.init.zeros_(self.beta.bias)
+        self.fuse_rollout_projections = os.environ.get("CRRL_KDA_FUSED_PROJECTIONS") == "1"
+        self.fuse_rollout_step = os.environ.get("CRRL_KDA_FUSED_STEP") == "1"
+        self._projection_cache = None
+
+    def _load_from_state_dict(self, *args, **kwargs):
+        super()._load_from_state_dict(*args, **kwargs)
+        self._projection_cache = None
+
+    def _packed_projections(self, x):
+        layers = (self.qkv, self.decay, self.beta, self.gate)
+        params = (self.qkv.weight, self.decay.weight, self.decay.bias,
+                  self.beta.weight, self.beta.bias, self.gate.weight)
+        # Frozen opponents and the learner share this inference path. Optimizer
+        # steps and checkpoint loads invalidate the learner's cached packing.
+        signature = tuple((id(p), p._version, p.device, p.dtype) for p in params)
+        if self._projection_cache is None or self._projection_cache[0] != signature:
+            weight = torch.cat([layer.weight for layer in layers])
+            bias = torch.cat([layer.bias if layer.bias is not None
+                              else layer.weight.new_zeros(layer.out_features) for layer in layers])
+            self._projection_cache = (signature, weight, bias)
+        _, weight, bias = self._projection_cache
+        return F.linear(x, weight, bias)
 
     def forward(self, x, state, positions, time_mask, capacity, reference=False, fresh_prefix=False):
         batch, length, _ = x.shape
-        q, k, v = self.qkv(x).reshape(batch, length, 3, self.cfg.heads, self.cfg.head_dim).unbind(2)
+        packed = (self.fuse_rollout_projections and length == 1 and not reference
+                  and not torch.is_grad_enabled() and not self.qkv.weight.is_inference())
+        if packed:
+            projected = self._packed_projections(x)
+            if self.fuse_rollout_step and TRITON_AVAILABLE and x.is_cuda and self.cfg.head_dim == 64:
+                output, matrix = triton_projected_kda_step(
+                    projected, state.matrix, time_mask, self.output_norm.weight, self.cfg.norm_eps, x.dtype,
+                )
+                return self.output(output), KDAState(matrix)
+            qkv, decay, beta_logits, gate = projected.split(
+                (3*self.cfg.width, self.cfg.width, self.cfg.heads, self.cfg.width), dim=-1,
+            )
+        else:
+            qkv = self.qkv(x)
+        q, k, v = qkv.reshape(batch, length, 3, self.cfg.heads, self.cfg.head_dim).unbind(2)
         q = F.normalize(q.float(), dim=-1, eps=self.cfg.norm_eps).transpose(1, 2)
         k = F.normalize(k.float(), dim=-1, eps=self.cfg.norm_eps).transpose(1, 2)
         v = v.transpose(1, 2)
-        log_decay = -F.softplus(self.decay(x).float()).reshape(
+        log_decay = -F.softplus((decay if packed else self.decay(x)).float()).reshape(
             batch, length, self.cfg.heads, self.cfg.head_dim
         ).transpose(1, 2)
-        beta = self.beta(x).float().sigmoid().transpose(1, 2)
+        beta = (beta_logits if packed else self.beta(x)).float().sigmoid().transpose(1, 2)
         # Single-token inference is already a constant-size matrix update; a
         # one-by-one triangular solve would add unnecessary kernel launches.
         recurrent = reference or length == 1
@@ -463,7 +502,7 @@ class _KDALayer(nn.Module):
         }
         output, matrix = function(q, k, v, log_decay, beta, state.matrix, time_mask, **kwargs)
         output = self.output_norm(output.transpose(1, 2)).reshape(batch, length, self.cfg.width)
-        output = output * self.gate(x).float().sigmoid()
+        output = output * (gate if packed else self.gate(x)).float().sigmoid()
         return self.output(output.to(x.dtype)), KDAState(matrix)
 
 
@@ -472,6 +511,7 @@ class _GQALayer(nn.Module):
         super().__init__()
         self.cfg = cfg
         self.query = nn.Linear(cfg.width, cfg.width, bias=False)
+        self.fused_append = os.environ.get("CRRL_GQA_FUSED_APPEND") == "1"
         self.key_value = nn.Linear(cfg.width, 2 * cfg.kv_heads * cfg.head_dim, bias=False)
         self.output = nn.Linear(cfg.width, cfg.width, bias=False)
         self.register_buffer("inv_frequency", cfg.rope_theta ** (-torch.arange(0, cfg.head_dim, 2).float() / cfg.head_dim), persistent=False)
@@ -515,8 +555,12 @@ class _GQALayer(nn.Module):
         token_positions = positions[:, None] + time_mask.long().cumsum(-1) - 1
         q = self._rope(q, token_positions.clamp_min(0))
         k = self._rope(k, token_positions.clamp_min(0))
-        key = self._append(state.key, k, positions, time_mask, capacity)
-        value = self._append(state.value, v, positions, time_mask, capacity)
+        if (self.fused_append and length == 1 and x.is_cuda and TRITON_AVAILABLE
+                and not torch.is_grad_enabled() and k.stride(-1) == v.stride(-1) == 1):
+            key, value = append_step(state.key, state.value, k, v, positions, time_mask, capacity)
+        else:
+            key = self._append(state.key, k, positions, time_mask, capacity)
+            value = self._append(state.value, v, positions, time_mask, capacity)
         slots = torch.arange(capacity, device=x.device)
         allowed = (slots[None, None, :] <= token_positions[:, :, None]) & time_mask[:, :, None]
         attention_key, attention_value = key, value
@@ -571,6 +615,12 @@ class StateTemporalCore(nn.Module):
         self.cfg = cfg
         self.blocks = nn.ModuleList([_TemporalBlock(cfg, kind) for kind in cfg.pattern])
         self.final_norm = _RMSNorm(cfg.width, cfg.norm_eps)
+
+    def invalidate_caches(self):
+        """Clear cached packed rollout projections (fused AdamW / .data.copy_ do not bump _version)."""
+        for block in self.blocks:
+            if hasattr(block.mixer, "_projection_cache"):
+                block.mixer._projection_cache = None
 
     def init_state(self, batch, device=None, dtype=None):
         parameter = next(self.parameters())

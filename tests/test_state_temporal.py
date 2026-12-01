@@ -17,6 +17,79 @@ def configuration(pattern=("kda", "gqa")):
                                ffn_multiplier=2)
 
 
+def test_packed_rollout_projection_refreshes_after_optimizer_step(monkeypatch):
+    monkeypatch.setenv("CRRL_KDA_FUSED_PROJECTIONS", "1")
+    model = StateTemporalCore(configuration(("kda",)))
+    x = torch.randn(3, 1, 32)
+    state = model.init_state(3)
+    mask = torch.tensor([[True], [False], [True]])
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
+    for _ in range(2):
+        with torch.inference_mode():
+            actual, memory = model.prefill(x, state, mask)
+            expected, reference = model.prefill(x, state, mask, reference=True)
+            torch.testing.assert_close(actual, expected)
+            torch.testing.assert_close(memory.layers[0].matrix, reference.layers[0].matrix)
+        optimizer.zero_grad()
+        model.prefill(x, state, mask)[0].sum().backward()
+        optimizer.step()
+
+
+def test_packed_rollout_projection_refreshes_after_fused_adamw_and_data_copy(monkeypatch):
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA required for fused AdamW check")
+    monkeypatch.setenv("CRRL_KDA_FUSED_PROJECTIONS", "1")
+    model = StateTemporalCore(configuration(("kda",))).cuda()
+    x = torch.randn(3, 1, 32, device="cuda")
+    state = model.init_state(3, device="cuda")
+    mask = torch.tensor([[True], [False], [True]], device="cuda")
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-2, fused=True)
+    with torch.inference_mode():
+        model.prefill(x, state, mask)
+    optimizer.zero_grad()
+    model.prefill(x, state, mask)[0].sum().backward()
+    optimizer.step()
+    model.invalidate_caches()
+    with torch.inference_mode():
+        actual, memory = model.prefill(x, state, mask)
+        expected, reference = model.prefill(x, state, mask, reference=True)
+        torch.testing.assert_close(actual, expected)
+        torch.testing.assert_close(memory.layers[0].matrix, reference.layers[0].matrix)
+    with torch.no_grad():
+        for p in model.parameters():
+            p.data.add_(0.05)
+    model.invalidate_caches()
+    with torch.inference_mode():
+        actual2, _ = model.prefill(x, state, mask)
+        expected2, _ = model.prefill(x, state, mask, reference=True)
+        torch.testing.assert_close(actual2, expected2)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_projected_cuda_step_matches_masked_recurrence(monkeypatch, dtype):
+    from cr_rl.models.kda_triton import TRITON_AVAILABLE
+    if not torch.cuda.is_available() or not TRITON_AVAILABLE:
+        pytest.skip("CUDA Triton required")
+    torch.manual_seed(533)
+    monkeypatch.setenv("CRRL_KDA_FUSED_PROJECTIONS", "1")
+    monkeypatch.setenv("CRRL_KDA_FUSED_STEP", "1")
+    cfg = StateTemporalConfig(width=256, heads=4, kv_heads=1, head_dim=64, pattern=("kda",))
+    model = StateTemporalCore(cfg).to(device="cuda", dtype=dtype).eval()
+    state = model.init_state(7)
+    state.layers[0].matrix.normal_()
+    candidate = state
+    with torch.inference_mode():
+        for step in range(16):
+            x = torch.randn(7, 1, 256, device="cuda", dtype=dtype)
+            mask = ((torch.arange(7, device="cuda") + step) % 3 != 0)[:, None]
+            expected, state = model.prefill(x, state, mask, reference=True)
+            actual, candidate = model.prefill(x, candidate, mask)
+            tol = 0.025 if dtype == torch.bfloat16 else 2e-4
+            torch.testing.assert_close(actual, expected, atol=tol, rtol=tol)
+            torch.testing.assert_close(candidate.layers[0].matrix, state.layers[0].matrix,
+                                       atol=tol, rtol=tol)
+
+
 def kda_inputs(length=13, dtype=torch.float32, gradients=False):
     torch.manual_seed(215)
     shape = (2, 2, length, 8)
@@ -212,6 +285,26 @@ def test_rope_frequencies_remain_exact_float32_after_half_conversion():
     actual = model.blocks[0].mixer.inv_frequency
     assert actual.dtype == torch.float32
     torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_gqa_fused_append_handles_growth_and_reset(dtype):
+    from cr_rl.models.gqa_triton import TRITON_AVAILABLE, append_step
+    from cr_rl.models.state_temporal import _GQALayer
+
+    if not torch.cuda.is_available() or not TRITON_AVAILABLE:
+        pytest.skip("requires CUDA and Triton")
+    old = torch.randn(2, 4, 3, 4, 64, device="cuda", dtype=dtype)
+    packed = torch.randn(4, 1, 2, 3, 64, device="cuda", dtype=dtype)
+    key, value = (x.transpose(1, 2) for x in packed.unbind(2))
+    positions = torch.tensor([4, 0, 3, 2], device="cuda")
+    valid = torch.tensor([[True], [True], [False], [True]], device="cuda")
+    original = old.clone()
+    actual = append_step(old[0], old[1], key, value, positions, valid, 8)
+    for i, new in enumerate((key, value)):
+        expected = _GQALayer._append(old[i], new, positions, valid, 8)
+        torch.testing.assert_close(actual[i], expected, rtol=0, atol=0)
+    torch.testing.assert_close(old, original, rtol=0, atol=0)
 
 
 def test_512_and_768_configuration_and_invalid_shapes():

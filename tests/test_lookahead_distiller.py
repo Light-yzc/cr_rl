@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 if sys.platform == "win32" and not os.environ.get("JAVA_HOME") and Path(r"F:\JDK\bin\java.exe").exists():
     os.environ["JAVA_HOME"] = r"F:\JDK"
@@ -21,6 +23,7 @@ from cr_rl.models import ModelConfig
 from cr_rl.models.state_policy import StateActorCritic, StateValueNetwork
 from cr_rl.models.state_temporal import StateTemporalConfig
 from cr_rl.models.learned_placement import PlacementAdapter, definition_for
+from cr_rl.opponents.league import OpponentEntry, OpponentPool
 from cr_rl.training.colab_pipeline import ppo_command, progress
 from cr_rl.training.lookahead_distiller import (
     MAX_DISTILL_MEAN_P_WAIT,
@@ -30,6 +33,49 @@ from cr_rl.training.lookahead_distiller import (
     lookahead_frame_weights,
     unfreeze_distill_heads,
 )
+
+def test_accepted_lookahead_preserves_ppo_adam_history(tmp_path):
+    from cr_rl.training.state_selfplay import PersistentStateSelfplay
+
+    actor = torch.nn.Linear(2, 1)
+    actor.cfg = SimpleNamespace(reserve_to_wait=False)
+    optimizer = torch.optim.AdamW(actor.parameters(), lr=2.5e-6)
+    for _ in range(3):
+        optimizer.zero_grad()
+        actor(torch.ones(1, 2)).sum().backward()
+        optimizer.step()
+    previous = {p: {k: v.clone() for k, v in state.items()}
+                for p, state in optimizer.state.items()}
+
+    def accepted_step(model, *args, **kwargs):
+        with torch.no_grad():
+            model.weight.add_(1e-6)
+        return dict(ran=True, accepted=True, memory_invalidated=True, changed_parameters=["weight"])
+
+    trainer = PersistentStateSelfplay.__new__(PersistentStateSelfplay)
+    trainer.actor, trainer.actor_optimizer = actor, optimizer
+    trainer.lookahead_distiller = SimpleNamespace(run_phase=accepted_step)
+    trainer.update, trainer.out, trainer.args = 166, tmp_path, SimpleNamespace()
+    trainer.device, trainer.precision = torch.device("cpu"), "fp32"
+    trainer.critic, trainer.adapter, trainer.env = None, None, SimpleNamespace(paths=None)
+    trainer.decks, trainer.forms, trainer.deck_names, trainer.deck_probabilities = [], [], [], None
+    trainer.peer_actor = object()
+    trainer.emit, trainer._sync_behavior_model, trainer._sync_peer_actor = Mock(), Mock(), Mock()
+    (tmp_path / "summary.json").write_text(json.dumps(
+        {"update": 165, "metrics": {"entropy": 1., "anchor_kl": .2}}
+    ))
+
+    assert trainer._maybe_lookahead_distill_phase([])["accepted"]
+    assert trainer.actor_weights_dirty
+    trainer._sync_behavior_model.assert_called_once()
+    trainer._sync_peer_actor.assert_called_once()
+    for p in actor.parameters():
+        for k, value in previous[p].items():
+            assert torch.equal(optimizer.state[p][k], value)
+    optimizer.zero_grad()
+    actor(torch.ones(1, 2)).sum().backward()
+    optimizer.step()
+    assert optimizer.state[actor.weight]["step"].item() == 4
 
 
 def test_lookahead_frame_weights_and_pipeline_flags(tmp_path: Path):
@@ -85,6 +131,7 @@ def test_lookahead_frame_weights_and_pipeline_flags(tmp_path: Path):
             "overflow_penalty": 0.005,
             "allow_reward_migration": True,
             "lookahead_distill": True,
+            "lookahead_distill_historical": True,
             "lookahead_distill_interval": 3,
             "lookahead_distill_offset": 1,
             "lookahead_distill_games": 3,
@@ -96,6 +143,7 @@ def test_lookahead_frame_weights_and_pipeline_flags(tmp_path: Path):
         },
     )
     assert "--lookahead-distill" in cmd
+    assert "--lookahead-distill-historical" in cmd
     assert "--lookahead-distill-interval" in cmd
     assert "--no-lookahead-distill-placement" in cmd
     assert "--allow-reward-migration" in cmd
@@ -139,7 +187,7 @@ def test_lookahead_frame_weights_and_pipeline_flags(tmp_path: Path):
     assert prog["lookahead_distill"] == {"ran": True, "accepted": True}
 
 
-def test_lookahead_distiller_end_to_end_native_and_distillation(tmp_path: Path):
+def test_lookahead_distiller_end_to_end_native_and_distillation(tmp_path: Path, monkeypatch):
     sim_paths = SimulatorPaths.discover()
     _jvm.start(
         sim_paths.install,
@@ -250,10 +298,56 @@ def test_lookahead_distiller_end_to_end_native_and_distillation(tmp_path: Path):
     assert res["parallel_games"] == 3
     assert res["search_lanes"] == 24
 
-    restored = LookaheadDistiller(tmp_path / "ld_buf", max_buffer_episodes=8, state=distiller.state_dict())
+    restored = LookaheadDistiller(tmp_path / "ld_buf", max_buffer_episodes=32, state=distiller.state_dict())
     assert restored.last_update == 1
     assert len(restored.entries) == len(distiller.entries)
     assert any(k.startswith("tile_actor.") for k in res["changed_parameters"]) or not res["accepted"]
+
+    # Even on a mirror-buffer resume, unfinished frozen matches must not admit
+    # an episode or trigger a step. Search continues to use the learner on both seats.
+    import cr_rl.training.lookahead_distiller as ld
+    from copy import deepcopy
+    from cr_rl.training.state_selfplay import _prepare_frozen_opponent
+    precision = "fp16" if device.type == "cuda" else "fp32"
+    opponent = _prepare_frozen_opponent(deepcopy(actor), device=device, precision=precision)
+    real_action = Mock(wraps=opponent.step_factorized_sample_fast)
+    monkeypatch.setattr(opponent, "step_factorized_sample_fast", real_action)
+    search = Mock(wraps=ld.run_batched_lookahead)
+    monkeypatch.setattr(ld, "run_batched_lookahead", search)
+    opp_entry = OpponentEntry(9, "example.pt", 2080, role="historical")
+    historical = restored.run_phase(
+        actor, critic, adapter, probes, env_paths=sim_paths, decks=decks, forms=forms,
+        deck_names=deck_names, update=2, device=device, precision=precision,
+        games=3, parallel_games=3, max_parallel_searches=2, candidates=4, rollouts=1,
+        horizon_steps=3, trigger_elixir=5., max_searches_per_game=2, max_game_steps=36,
+        batch_episodes=16, opponent_pool=OpponentPool([opp_entry]), load_opponent=lambda entry: opponent,
+    )
+    assert real_action.called and search.called
+    assert all(call.kwargs["actor"] is actor for call in search.call_args_list)
+    assert all("a_opp" not in task and "opponent_entry" not in task
+               for call in search.call_args_list for task in call.args[0])
+    assert historical["eligible_episodes"] == 0 and not historical["actor_attempted"]
+    assert [g["opponent_generation"] for g in historical["game_reports"]] == [2080] * 3
+    assert all(g["status"] == "rejected_outcome_or_no_override" for g in historical["game_reports"])
+
+    # Sixteen fresh victories span phases. Persist the consumed IDs, including
+    # a gated batch, so a restart cannot train on the same wins a second time.
+    sample = dict(**probe_ep, weights=synth_weights)
+    metadata = dict(deck=deck_names[0], opp_deck=deck_names[1], crown_diff=1,
+                    overrides=1, override_cards=["Giant"], won=True,
+                    opponent_policy_id=opp_entry.policy_id, opponent_generation=opp_entry.generation)
+    for _ in range(15):
+        restored._save_episode(sample, dict(update=1, **metadata))
+    monkeypatch.setattr(ld.LookaheadDistiller, "_play_distill_batch",
+                        lambda *args, **kwargs: [(sample, dict(status="admitted", **metadata))])
+    opts = dict(env_paths=sim_paths, decks=decks, forms=forms, deck_names=deck_names,
+                device=device, precision=precision, games=1, rollouts=1, candidates=2,
+                batch_episodes=16, opponent_pool=OpponentPool([opp_entry]), load_opponent=lambda entry: opponent)
+    batch = restored.run_phase(actor, critic, adapter, probes, update=3, **opts)
+    assert batch["actor_attempted"] and batch["trained_distill_episodes"] == 16
+    resumed = LookaheadDistiller(tmp_path / "ld_buf", max_buffer_episodes=32, state=restored.state_dict())
+    next_batch = resumed.run_phase(actor, critic, adapter, probes, update=4, **opts)
+    assert not next_batch["actor_attempted"] and next_batch["eligible_episodes"] == 1
 
     # Also verify PlacementAdapter (`card_prior_cnn_001` with frozen `.anchor`, matching L4 production actor!)
     lp_def = definition_for(actor, "card_prior_cnn_001", cnn_channels=32)
@@ -275,3 +369,131 @@ def test_lookahead_distiller_end_to_end_native_and_distillation(tmp_path: Path):
     assert any(n.startswith("wait_actor.") for n in unfrozen_locked)
     assert not any(n.startswith("learned_placement.") for n in unfrozen_locked)
     assert not any(n.startswith("temporal.") for n in unfrozen_locked)
+
+
+def test_min_admitted_episodes_and_ppo_variance_preconditioning(tmp_path: Path, monkeypatch):
+    import cr_rl.training.lookahead_distiller as ld
+
+    # 1) Verify colab_pipeline forwards --lookahead-distill-min-episodes
+    (tmp_path / "prepared/input").mkdir(parents=True)
+    (tmp_path / "prepared/input/ppo_latest.pt").touch()
+    (tmp_path / "prepared/anchor_actor.pt").touch()
+    (tmp_path / "prepared/source_league.yaml").touch()
+    (tmp_path / "prepared/source_metadata.json").write_text(json.dumps({"training_args": {}}))
+    (tmp_path / "prepared/full_dataset.json").write_text(json.dumps({"local_path": str(tmp_path / "ds")}))
+    cmd = ppo_command(
+        tmp_path,
+        {
+            "run_name": "r_min",
+            "lookahead_distill": True,
+            "lookahead_distill_historical": True,
+            "lookahead_distill_min_episodes": 8,
+            "lookahead_distill_batch_episodes": 16,
+        },
+    )
+    assert cmd[cmd.index("--lookahead-distill-min-episodes") + 1] == "8"
+    assert cmd[cmd.index("--lookahead-distill-batch-episodes") + 1] == "16"
+
+    # 2) Verify min_admitted_episodes=8 unlocks distillation at >=8 wins while capping at batch_episodes=16,
+    #    and ppo_optimizer variance preconditioning preserves ppo_optimizer.state bit-identically (including fused=True)
+    deck_a = ["ZapMachine", "Elixir Collector", "Wizard", "Rage", "Giant", "DarkPrince", "MiniPekka", "MinionHorde"]
+    deck_b = ["Knight", "Archer", "Fireball", "Zap", "Giant", "MiniPekka", "Musketeer", "Minions"]
+    sim_paths = SimulatorPaths.discover()
+    with CrForgeVector(1, 1, paths=sim_paths, independent=True, arena="Arena_L", decision_ticks=8) as vec:
+        schema = vec.vector.schema
+        vocab_size = vec.vector.vocabulary_size
+        adapter = CrForgeObservationAdapter(schema, vocab_size, entity_bucket=16)
+        vec.vector.reset_env(0, 99, deck_a, deck_b, [0] * 8, [0] * 8)
+        raw0 = vec.observations[0, 0].copy()
+        mask0 = vec.masks[0, 0].copy()
+        mask0[0] = True
+        mask0[10] = True
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    cfg = ModelConfig(
+        entity_dim=16,
+        entity_heads=2,
+        temporal_dim=16,
+        temporal_heads=2,
+        temporal_layers=2,
+        vocab_size=vocab_size,
+        header_fields=tuple(schema.header_fields),
+        entity_fields=tuple(schema.entity_fields),
+        representation_version=2,
+        readout_version=2,
+        reserve_to_wait=False,
+    )
+    t_cfg = StateTemporalConfig(
+        width=16, heads=2, kv_heads=2, head_dim=8, pattern=("kda", "gqa"),
+        ffn_multiplier=2, chunk_size=4, cache_initial_capacity=8,
+    )
+    actor = StateActorCritic(cfg, t_cfg, frame_microbatch=16).to(device)
+    with torch.no_grad():
+        actor.wait_actor.bias.fill_(0.4)  # Keep mean_p_wait comfortably inside [0.45, 0.78]
+    ppo_opt = torch.optim.AdamW(actor.parameters(), lr=2.5e-6, fused=(device.type == "cuda"))
+
+    h, e, m = adapter(np.repeat(raw0[None], 4, axis=0))
+    ht = torch.as_tensor(h, device=device)[None]
+    et = torch.as_tensor(e, device=device)[None]
+    mt = torch.as_tensor(m, device=device)[None]
+    lt = torch.as_tensor(np.repeat(mask0[None], 4, axis=0), device=device)[None]
+    hand_idx = list(schema.header["hand_card"])
+    hand_t = torch.as_tensor(np.repeat(raw0[hand_idx][None], 4, axis=0), device=device)[None]
+    for _ in range(5):
+        ppo_opt.zero_grad()
+        lp, _, _ = actor.forward_state(ht, et, mt, lt, hand_card_ids=hand_t)
+        (-lp[:, :, 10].mean()).backward()
+        ppo_opt.step()
+
+    # Give wait_actor.weight a 10,000x larger second moment so its preconditioned step must be ~100x damped
+    ppo_opt.state[actor.wait_actor.weight]["exp_avg_sq"].fill_(100.0)
+    saved_ppo_state = {
+        p: {k: (v.detach().clone() if torch.is_tensor(v) else v) for k, v in st.items()}
+        for p, st in ppo_opt.state.items()
+    }
+
+    ep_obs = np.repeat(raw0[None], 6, axis=0)
+    ep_masks = np.repeat(mask0[None], 6, axis=0)
+    ep_acts = np.array([10, 0, 10, 0, 10, 0], dtype=np.int64)
+    ep_keep = np.ones(6, dtype=bool)
+    probes = [dict(raw_obs=ep_obs, legal_masks=ep_masks, actions=ep_acts, actor_keep=ep_keep)]
+    synth_w = lookahead_frame_weights(ep_acts, ep_keep, np.ones(6, dtype=bool), np.ones(6, dtype=bool))
+    sample = dict(raw_obs=ep_obs, legal_masks=ep_masks, actions=ep_acts, actor_keep=ep_keep, weights=synth_w)
+
+    opp_entry = OpponentEntry(11, "hist.pt", 2080, role="historical")
+    meta = dict(
+        deck="d0", opp_deck="d1", crown_diff=1, overrides=2, override_cards=["Giant"],
+        won=True, opponent_policy_id=opp_entry.policy_id, opponent_generation=2080,
+    )
+    distiller = LookaheadDistiller(tmp_path / "ld_min8", max_buffer_episodes=32, seed=7)
+    for _ in range(6):
+        distiller._save_episode(sample, dict(update=165, **meta))
+    monkeypatch.setattr(
+        ld.LookaheadDistiller,
+        "_play_distill_batch",
+        lambda *a, **kw: [(sample, dict(status="admitted", **meta))],
+    )
+
+    common = dict(
+        env_paths=sim_paths, decks=[deck_a, deck_b], forms=[[0] * 8, [0] * 8],
+        deck_names=["d0", "d1"], device=device, precision="fp32", games=1, rollouts=1, candidates=2,
+        min_admitted_episodes=8, batch_episodes=16, optimizer_steps=1, lr=2e-6, max_kl=0.01,
+        opponent_pool=OpponentPool([opp_entry]), load_opponent=lambda _e: actor, ppo_optimizer=ppo_opt,
+    )
+    # 6 + 1 = 7 < 8 -> waits for more episodes without dropping any!
+    r7 = distiller.run_phase(actor, None, adapter, probes, update=168, **common)
+    assert not r7["actor_attempted"] and r7["eligible_episodes"] == 7 and r7["min_admitted_episodes"] == 8
+
+    # Add 1 more prior + 1 played = 9 >= 8 -> distills 9 episodes immediately!
+    distiller._save_episode(sample, dict(update=168, **meta))
+    w_before = actor.wait_actor.weight.detach().clone()
+    r9 = distiller.run_phase(actor, None, adapter, probes, update=173, **common)
+    assert r9["actor_attempted"] and r9["trained_distill_episodes"] == 9
+    if r9["accepted"]:
+        # High exp_avg_sq=100 must damp step well below cold SignSGD's 2e-6!
+        max_delta = float((actor.wait_actor.weight.detach() - w_before).abs().max().item())
+        assert max_delta < 5e-7
+    for p, st_orig in saved_ppo_state.items():
+        for k, v_orig in st_orig.items():
+            assert torch.equal(ppo_opt.state[p][k], v_orig)
+

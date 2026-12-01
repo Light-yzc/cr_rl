@@ -33,6 +33,8 @@ def freeze_publication_files(local, update):
                 _link_or_copy(local / name, snapshot / name)
         for source in (local / 'macro_search_buffer').glob('combo_*.npz'):
             _link_or_copy(source, snapshot / 'macro_search_buffer' / source.name)
+        for source in (local / 'lookahead_distill_buffer').glob('lookahead_*.npz'):
+            _link_or_copy(source, snapshot / 'lookahead_distill_buffer' / source.name)
         receipt = local / '.publication_receipts.json'
         if receipt.exists():
             shutil.copyfile(receipt, snapshot / receipt.name)

@@ -37,6 +37,10 @@ from cr_rl.training.separate import (
 )
 
 
+class NonRetryableTrainingError(RuntimeError):
+    """Deterministic numerical/config failure that watchdog must not auto-retry."""
+
+
 @dataclass
 class StatePPOConfig:
     """Hyperparameters for architecture-v3 PPO with TBPTT and factorized guards."""
@@ -160,6 +164,14 @@ def _cached_segment_batch(batch_segs, adapter, start, end, device, hand_indices)
     steps = max(lengths)
     entities = max(row[1].shape[1] for row in rows)
     batch = len(rows)
+    if min(lengths) == steps and all(row[1].shape[1] == entities for row in rows):
+        # Full chunks already have a common shape. Stack each field directly
+        # instead of clearing four buffers and copying each sample separately.
+        h, e, m, hands = (
+            torch.stack([row[field][start:start + steps] for row in rows])
+            for field in range(4)
+        )
+        return h, e, m, torch.ones((batch, steps), device=device, dtype=torch.bool), hands, np.ones((batch, steps), dtype=bool)
     h = rows[0][0].new_zeros(batch, steps, rows[0][0].shape[-1])
     e = rows[0][1].new_zeros(batch, steps, entities, rows[0][1].shape[-1])
     m = torch.zeros(batch, steps, entities, dtype=torch.bool, device=device)
@@ -783,6 +795,8 @@ def _actor_run_items(
     grp_tile_entropy = 0.0
     grp_ref_kl = 0.0
     grp_anchor_kl = 0.0
+    grp_anchor_card_kl = 0.0
+    grp_anchor_tile_kl = 0.0
     grp_clip_frac = 0.0
     grp_ratio = 0.0
     init_errs: list[float] = []
@@ -949,7 +963,7 @@ def _actor_run_items(
                             "start": start, "end": end,
                             "h0": clone_memory(a_state, device="cpu", detach=True, trim_gqa=True),
                             "episode_ids": [s["episode_id"] for s in batch_segs]}, debug_path+"."+str(device).replace(":","_")+".pt")
-                    raise RuntimeError(
+                    raise NonRetryableTrainingError(
                         f"Actor initial log-prob mismatch {init_err:.6f} exceeds limit {cfg.max_initial_logp_error}; "
                         f"device={device} chunk={start}:{end} episodes={[s['episode_id'] for s in batch_segs]}"
                     )
@@ -960,11 +974,14 @@ def _actor_run_items(
             clipped = ratio.clamp(1.0 - cfg.clip_coef, 1.0 + cfg.clip_coef) * sel_adv
             policy_loss = -torch.minimum(unclipped, clipped).mean()
 
-            card_h, tile_h = factorized_entropy(sel_logp)
+            separate_entropy = cfg.card_entropy_coef is not None and cfg.tile_entropy_coef is not None
+            train_entropy = (cfg.card_entropy_coef or cfg.tile_entropy_coef) if separate_entropy else cfg.entropy_coef
+            # Keep both entropy diagnostics when their loss weights are zero.
+            card_h, tile_h = factorized_entropy(sel_logp if train_entropy else sel_logp.detach())
             card_h_mean = card_h.mean()
             tile_h_mean = tile_h.mean()
             entropy_mean = card_h_mean + tile_h_mean
-            if cfg.card_entropy_coef is not None and cfg.tile_entropy_coef is not None:
+            if separate_entropy:
                 entropy_term = cfg.card_entropy_coef * card_h_mean + cfg.tile_entropy_coef * tile_h_mean
             else:
                 entropy_term = cfg.entropy_coef * entropy_mean
@@ -987,8 +1004,16 @@ def _actor_run_items(
             if anchor_slices:
                 anchor_logp_selected = torch.cat(anchor_slices, dim=0).to(device=device, dtype=torch.float32)
                 anc_card_kl_t, anc_tile_kl_t = factorized_anchor_kl(sel_logp, anchor_logp_selected)
-                anchor_kl = anc_card_kl_t.mean() + anc_tile_kl_t.mean()
+                anc_card_kl_mean = anc_card_kl_t.mean()
+                anc_tile_kl_mean = anc_tile_kl_t.mean()
+                anchor_kl = anc_card_kl_mean + anc_tile_kl_mean
             else:
+                if cfg.anchor_kl_coef > 0 and actor_enabled:
+                    raise NonRetryableTrainingError(
+                        "anchor_kl_coef > 0 but anchor_slices is empty for active actor chunk"
+                    )
+                anc_card_kl_mean = torch.zeros_like(approx_kl)
+                anc_tile_kl_mean = torch.zeros_like(approx_kl)
                 anchor_kl = torch.zeros_like(approx_kl)
 
             actor_chunk_loss = policy_loss - entropy_term
@@ -1008,6 +1033,8 @@ def _actor_run_items(
             grp_tile_kl += float(tile_kl_mean.detach()) * c_actor
             grp_ref_kl += float(ref_kl.detach()) * c_actor
             grp_anchor_kl += float(anchor_kl.detach()) * c_actor
+            grp_anchor_card_kl += float(anc_card_kl_mean.detach()) * c_actor
+            grp_anchor_tile_kl += float(anc_tile_kl_mean.detach()) * c_actor
             grp_clip_frac += float(clip_frac.detach()) * c_actor
             grp_ratio += float(ratio_mean.detach()) * c_actor
 
@@ -1053,6 +1080,8 @@ def _actor_run_items(
         "tile_kl": grp_tile_kl,
         "ref_kl": grp_ref_kl,
         "anchor_kl": grp_anchor_kl,
+        "anchor_card_kl": grp_anchor_card_kl,
+        "anchor_tile_kl": grp_anchor_tile_kl,
         "clip_frac": grp_clip_frac,
         "ratio": grp_ratio,
         "init_errs": init_errs,
@@ -1150,7 +1179,7 @@ def _build_actor_logp_cache(
                 max_error = float(torch.stack(errors).amax())
                 rollout_check.append(max_error)
                 if not math.isfinite(max_error) or max_error > cfg.max_initial_logp_error:
-                    raise RuntimeError(
+                    raise NonRetryableTrainingError(
                         f"Frozen behavior rollout log-prob mismatch {max_error:.6f} "
                         f"exceeds limit {cfg.max_initial_logp_error}; checked all actor rows before updating"
                     )
@@ -1236,6 +1265,8 @@ def _run_actor_optimization(
     sum_tile_kl = 0.0
     sum_ref_kl = 0.0
     sum_anchor_kl = 0.0
+    sum_anchor_card_kl = 0.0
+    sum_anchor_tile_kl = 0.0
     sum_clip_frac = 0.0
     sum_ratio = 0.0
     stat_count = 0
@@ -1403,6 +1434,8 @@ def _run_actor_optimization(
                 grp_tile_kl = main_out["tile_kl"] + peer_out["tile_kl"]
                 grp_ref_kl = main_out["ref_kl"] + peer_out["ref_kl"]
                 grp_anchor_kl = main_out["anchor_kl"] + peer_out["anchor_kl"]
+                grp_anchor_card_kl = main_out["anchor_card_kl"] + peer_out["anchor_card_kl"]
+                grp_anchor_tile_kl = main_out["anchor_tile_kl"] + peer_out["anchor_tile_kl"]
                 grp_clip_frac = main_out["clip_frac"] + peer_out["clip_frac"]
                 grp_ratio = main_out["ratio"] + peer_out["ratio"]
                 initial_logp_errors.extend(main_out["init_errs"])
@@ -1439,6 +1472,8 @@ def _run_actor_optimization(
                 grp_tile_kl = main_out["tile_kl"]
                 grp_ref_kl = main_out["ref_kl"]
                 grp_anchor_kl = main_out["anchor_kl"]
+                grp_anchor_card_kl = main_out["anchor_card_kl"]
+                grp_anchor_tile_kl = main_out["anchor_tile_kl"]
                 grp_clip_frac = main_out["clip_frac"]
                 grp_ratio = main_out["ratio"]
                 initial_logp_errors.extend(main_out["init_errs"])
@@ -1509,6 +1544,8 @@ def _run_actor_optimization(
             sum_tile_kl += grp_tile_kl
             sum_ref_kl += grp_ref_kl
             sum_anchor_kl += grp_anchor_kl
+            sum_anchor_card_kl += grp_anchor_card_kl
+            sum_anchor_tile_kl += grp_anchor_tile_kl
             sum_clip_frac += grp_clip_frac
             sum_ratio += grp_ratio
             stat_count += grp_samples
@@ -1563,6 +1600,8 @@ def _run_actor_optimization(
             "tile_kl": sum_tile_kl / denom if stat_count else 0.0,
             "reference_kl": sum_ref_kl / denom if stat_count else 0.0,
             "anchor_kl": sum_anchor_kl / denom if stat_count else 0.0,
+            "anchor_card_kl": sum_anchor_card_kl / denom if stat_count else 0.0,
+            "anchor_tile_kl": sum_anchor_tile_kl / denom if stat_count else 0.0,
             "clip_fraction": sum_clip_frac / denom if stat_count else 0.0,
             "mean_ratio": sum_ratio / denom if stat_count else 1.0,
             "actor_grad_norm": float(np.mean(grad_norms)) if grad_norms else 0.0,
@@ -1861,21 +1900,33 @@ def optimize_state_separate(
     )
 
     anchor_cache_per_seg: dict[int, torch.Tensor] | None = None
-    if actor_enabled and cfg.anchor_kl_coef > 0 and anchor is not None:
-        anchor_dev = actor_device if anchor_device is None else torch.device(anchor_device)
-        hand_indices = np.asarray(adapter.schema.header["hand_card"], dtype=np.int64)
-        anchor_cache_per_seg = _build_actor_logp_cache(
-            anchor,
-            adapter,
-            segments,
-            cfg,
-            model_device=anchor_dev,
-            store_device=actor_device,
-            h0_key="h0_anchor",
-            hand_indices=hand_indices,
-        )
-        for seg in segments:
-            seg.pop("h0_anchor", None)
+    if actor_enabled and cfg.anchor_kl_coef > 0:
+        has_active_actor_rows = any(int(seg["actor_mask"].sum()) > 0 for seg in segments)
+        if anchor is None and has_active_actor_rows:
+            raise NonRetryableTrainingError("anchor_kl_coef > 0 requires a non-None anchor model")
+        if anchor is not None and has_active_actor_rows:
+            anchor_dev = actor_device if anchor_device is None else torch.device(anchor_device)
+            hand_indices = np.asarray(adapter.schema.header["hand_card"], dtype=np.int64)
+            anchor_cache_per_seg = _build_actor_logp_cache(
+                anchor,
+                adapter,
+                segments,
+                cfg,
+                model_device=anchor_dev,
+                store_device=actor_device,
+                h0_key="h0_anchor",
+                hand_indices=hand_indices,
+            )
+            for seg in segments:
+                seg.pop("h0_anchor", None)
+                expected_rows = int(seg["actor_mask"].sum())
+                if expected_rows > 0:
+                    cached_t = anchor_cache_per_seg.get(id(seg))
+                    if cached_t is None or cached_t.shape != (expected_rows, 2307):
+                        raise NonRetryableTrainingError(
+                            f"Anchor cache coverage mismatch: expected ({expected_rows}, 2307), "
+                            f"got {None if cached_t is None else tuple(cached_t.shape)}"
+                        )
 
     if shared_critic:
         actor_result = _run_actor_optimization(
@@ -2008,6 +2059,8 @@ def optimize_state_separate(
                 "tile_kl": 0.0,
                 "reference_kl": 0.0,
                 "anchor_kl": 0.0,
+                "anchor_card_kl": 0.0,
+                "anchor_tile_kl": 0.0,
                 "clip_fraction": 0.0,
                 "mean_ratio": 1.0,
                 "actor_grad_norm": 0.0,

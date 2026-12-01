@@ -717,7 +717,7 @@ def test_v3_cli_validation_and_continue_script_support(tmp_path):
         "seen = {}; "
         "sys.modules['cr_rl.training.state_selfplay'] = type('M', (), {'run': staticmethod(lambda a: seen.update(vars(a)))})(); "
         "sys.argv = ['train_selfplay.py', '--v3', '--device', 'cpu', '--init-from-bc', "
-        f"'{dummy_bc}', '--out', '{tmp_path / 'out'}', '--envs', '2', '--steps', '8', '--updates', '1', "
+        f"{str(dummy_bc)!r}, '--out', {str(tmp_path / 'out')!r}, '--envs', '2', '--steps', '8', '--updates', '1', "
         "'--batch-size', '2', '--actor-batch-size', '2', '--critic-batch-size', '4', "
         "'--actor-effective-batch-size', '16', '--critic-effective-batch-size', '32', "
         "'--actor-choice-only', '--card-entropy-coef', '0.001', '--tile-entropy-coef', '0.001', "
@@ -740,7 +740,7 @@ def test_v3_cli_validation_and_continue_script_support(tmp_path):
         "seen = {}; "
         "sys.modules['cr_rl.training.state_selfplay'] = type('M', (), {'run': staticmethod(lambda a: seen.update(vars(a)))})(); "
         "sys.argv = ['train_selfplay.py', '--v3', '--device', 'cpu', '--init-from-bc', "
-        f"'{dummy_bc}', '--out', '{tmp_path / 'out_neg'}', '--envs', '2', '--steps', '8', '--updates', '1', "
+        f"{str(dummy_bc)!r}, '--out', {str(tmp_path / 'out_neg')!r}, '--envs', '2', '--steps', '8', '--updates', '1', "
         "'--card-entropy-coef', '0.0003', '--tile-entropy-coef', '-0.0003', '--anchor-kl-coef', '0.005', '--allow-reward-migration', "
         "'--role-league', '--current-opponent-fraction', '0.25', "
         "'--historical-opponent-fraction', '0.30', '--anchor-opponent-fraction', '0.45']; "
@@ -756,7 +756,7 @@ def test_v3_cli_validation_and_continue_script_support(tmp_path):
     probe_v2_neg = (
         "import sys; sys.path.insert(0, 'scripts'); import train_selfplay as ts; "
         "sys.argv = ['train_selfplay.py', '--v2', '--device', 'cpu', '--init-from-bc', "
-        f"'{dummy_bc}', '--out', '{tmp_path / 'out_v2'}', '--card-entropy-coef', '0.001', '--tile-entropy-coef', '-0.001']; "
+        f"{str(dummy_bc)!r}, '--out', {str(tmp_path / 'out_v2')!r}, '--card-entropy-coef', '0.001', '--tile-entropy-coef', '-0.001']; "
         "ts.main()"
     )
     proc_v2_neg = subprocess.run([sys.executable, "-c", probe_v2_neg], capture_output=True, text=True, check=False)
@@ -765,7 +765,7 @@ def test_v3_cli_validation_and_continue_script_support(tmp_path):
     probe_anc_neg = (
         "import sys; sys.path.insert(0, 'scripts'); import train_selfplay as ts; "
         "sys.argv = ['train_selfplay.py', '--v3', '--device', 'cpu', '--init-from-bc', "
-        f"'{dummy_bc}', '--out', '{tmp_path / 'out_anc_neg'}', '--anchor-kl-coef', '-0.01']; "
+        f"{str(dummy_bc)!r}, '--out', {str(tmp_path / 'out_anc_neg')!r}, '--anchor-kl-coef', '-0.01']; "
         "ts.main()"
     )
     proc_anc_neg = subprocess.run([sys.executable, "-c", probe_anc_neg], capture_output=True, text=True, check=False)
@@ -1578,6 +1578,18 @@ def test_frozen_opponent_cache_preserves_pinned_and_bounds_active_set(tmp_path):
         assert trainer.opponents[0].policy_id in {entries[2].policy_id, entries[3].policy_id}
 
 
+def test_history_validation_gate_requires_both_complete_opponents():
+    from cr_rl.training.state_selfplay import PersistentStateSelfplay
+    score = PersistentStateSelfplay._history_validation_score
+    panels = {"bc": dict(games=48, wins=31, draws=0), "history": dict(games=48, wins=20, draws=0)}
+    assert score(panels, 48) < 0.54
+    panels["history"]["wins"] += 1
+    assert score(panels, 48) == 52 / 96
+    assert score({"bc": panels["bc"]}, 48) is None
+    panels["history"]["invalid_games"] = 1
+    assert score(panels, 48) is None
+
+
 def test_validation_prefers_freer_cuda_and_load_releases_ckpt_before_half(tmp_path, monkeypatch):
     import contextlib
     import weakref
@@ -2175,6 +2187,7 @@ def test_collect_current_both_seats_without_duplicating_frozen_lane(full_episode
     trainer.actor=actor;trainer.critic=None;trainer.schema=schema;trainer.adapter=adapter
     trainer.device=torch.device('cpu');trainer.opponent_device=torch.device('cpu')
     trainer.actor_diverged=False;trainer._publisher=None;trainer.training_opponent_cache_size=3
+    trainer._enemy_priv_idx=np.empty(0, dtype=np.int64)
     trainer.behavior_model=actor;trainer.anchor_model=actor
     trainer.opponents=[None,SimpleNamespace(role='anchor')]
     trainer.learner_seats=np.array([0,1]);trainer.episode_ids=np.array([10,11])
@@ -2192,15 +2205,25 @@ def test_collect_current_both_seats_without_duplicating_frozen_lane(full_episode
     env=SimpleNamespace(observations=raw,masks=masks,rewards=np.zeros((2,2)),dones=np.zeros(2,dtype=bool))
     trainer.update=17
     resets=[]
-    trainer._reset_match=lambda e:resets.append(e)
+    def reset_match(e):
+        if full_episode:
+            assert all(entry is None for entry in trainer.opponents[e:])
+            assert all(entry is not None for entry in trainer.opponents[:e])
+        trainer.opponents[e] = SimpleNamespace(role='anchor')
+        resets.append(e)
+    trainer._reset_match=reset_match
     step_count=[0]
     def step(actions):
         step_count[0]+=1
         env.observations[:,:,schema.header['tick'][0]]=step_count[0]*8
         if full_episode:
             env.dones[:]=np.array([step_count[0]>=2,step_count[0]>=3])
+            env.vector.infos[:, 0] = step_count[0]
     env.step=step
     env.vector=SimpleNamespace(info=lambda i:{'episode_step':step_count[0],'tick':step_count[0]*8,'fault':0,'truncated':True})
+    if full_episode:
+        env.vector.schema = SimpleNamespace(info={'episode_step':0, 'truncated':1})
+        env.vector.infos = np.ones((2, 2), dtype=np.int32)
     trainer.env=env
     trainer._step_models=lambda *a,**kw:(np.zeros((2,2),dtype=np.int64),np.array([[10.,20.],[30.,40.]]),None)
     result=trainer.collect()

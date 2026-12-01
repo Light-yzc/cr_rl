@@ -1,0 +1,41 @@
+version: army-elixir-conserved-v2
+backend_commit: 7ee59b39bf1d41d5c01645f01c47ed8c8d3355d6
+data_version: '16.635.3'
+health: alive_0.3_plus_0.7_hp_fraction
+unknown: stat_two_bucket
+allow_variants: true
+universal_direct_units: true
+# Balanced 1,264-deck potential (beta=0.0035, bar_factor=0.85):
+# Fair across beatdown, cycle, siege, graveyard, and log-bait (swarm=0.62 instead of harsh 0.35).
+category_factors:
+  tank: 0.84
+  troop: 0.80
+  split_troop: 0.78
+  swarm: 0.62
+  collector: 0.86
+  building: 0.78
+  spawner: 0.74
+  spell_summon: 0.78
+cards:
+  Elixir Collector: collector
+  Giant: tank
+  Golem: tank
+  ElectroGiant: tank
+  GoblinGiant: tank
+  LavaHound: tank
+  RoyalGiant: tank
+  MinionHorde: swarm
+  SkeletonArmy: swarm
+  Bats: swarm
+  Minions: swarm
+  GoblinGang: swarm
+  SpearGoblins: swarm
+  Skeletons: swarm
+fallback:
+  reference_level: 11
+  hp_threshold: 350
+  damage_threshold: 150
+  low: 0.12
+  high: 0.32
+  side_cap: 2.0
+  calibration: balanced_1264_roster_v3g_20261202

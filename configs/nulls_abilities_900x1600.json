@@ -2,6 +2,9 @@
   "serial": "127.0.0.1:16416",
   "size": [900, 1600],
   "layout": "single_active_champion",
-  "points": [[820, 1215], null],
-  "validated": false
+  "points": [[810, 1212], null],
+  "validated": true,
+  "validated_slots": [0],
+  "calibration_method": "visual_button_center",
+  "evidence": "artifacts/hero_giant_check/skill_capture.png"
 }

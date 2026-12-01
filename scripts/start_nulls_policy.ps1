@@ -83,7 +83,9 @@ if ($Matches -eq 1) {
                   '--play-threshold', "$PlayThreshold", '--slot-threshold', "$SlotThreshold",
                   '--tile-temperature', "$TileTemperature")
     if (!$DryRun) { $argsList += '--execute' }
-    if ($EnableAbilities) { $argsList += '--enable-abilities' }
+    if ($PSBoundParameters.ContainsKey('EnableAbilities')) {
+        $argsList += $(if ($EnableAbilities) { '--enable-abilities' } else { '--no-enable-abilities' })
+    }
     if ($AutoBattle) { $argsList += '--auto-battle' }
     if (!$NoResultPrompt -and !$DryRun) { $argsList += '--prompt-result' }
     Write-Host "Log directory: $runDir"
@@ -111,7 +113,9 @@ if ($Matches -eq 1) {
                   '--play-threshold', "$PlayThreshold", '--slot-threshold', "$SlotThreshold",
                   '--tile-temperature', "$TileTemperature")
     if (!$DryRun) { $argsList += '--execute' }
-    if ($EnableAbilities) { $argsList += '--enable-abilities' }
+    if ($PSBoundParameters.ContainsKey('EnableAbilities')) {
+        $argsList += $(if ($EnableAbilities) { '--enable-abilities' } else { '--no-enable-abilities' })
+    }
     if ($AutoBattle) { $argsList += '--auto-battle' }
     if (!$NoResultPrompt -and !$DryRun) { $argsList += '--prompt-result' }
     $label = if ($Matches -eq 0) { 'unlimited' } else { "$Matches" }

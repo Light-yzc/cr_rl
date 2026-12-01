@@ -1484,6 +1484,8 @@ def main() -> None:
     parser.add_argument("--sparky-play-fraction", type=float, default=0.0,
                         help="v3: disjoint fraction eligible for one forced Sparky card choice")
     parser.add_argument("--historical-cohort-size", type=int, default=2)
+    parser.add_argument("--history-validation-min-score", type=float,
+                        help="Admit eligible snapshots only on their own complete BC and history validation")
     parser.add_argument("--historical-cohort-updates", type=int, default=2)
     parser.add_argument("--princess-reward", type=float, default=0.15)
     parser.add_argument("--king-reward", type=float, default=0.20)
@@ -1688,6 +1690,8 @@ def main() -> None:
     parser.add_argument('--lookahead-distill-interval', type=int, default=3)
     parser.add_argument('--lookahead-distill-offset', type=int, default=1)
     parser.add_argument('--lookahead-distill-games', type=int, default=3)
+    parser.add_argument('--lookahead-distill-historical', action='store_true',
+                        help='Play real search games against PFSP-selected frozen historical policies and distill wins.')
     parser.add_argument('--lookahead-distill-parallel-games', type=int, default=12)
     parser.add_argument('--lookahead-distill-parallel-searches', type=int, default=4)
     parser.add_argument('--lookahead-distill-threads', type=int, default=0)
@@ -1698,6 +1702,7 @@ def main() -> None:
     parser.add_argument('--lookahead-distill-trigger-elixir', type=float, default=6.0)
     parser.add_argument('--lookahead-distill-max-searches', type=int, default=16)
     parser.add_argument('--lookahead-distill-batch-episodes', type=int, default=4)
+    parser.add_argument('--lookahead-distill-min-episodes', type=int, default=None)
     parser.add_argument('--lookahead-distill-steps', type=int, default=1)
     parser.add_argument('--lookahead-distill-margin', type=float, default=0.008)
     parser.add_argument('--lookahead-distill-learning-rate', type=float, default=1e-6)
@@ -1762,6 +1767,7 @@ def main() -> None:
             or args.lookahead_distill_parallel_games < 1 or args.lookahead_distill_parallel_searches < 1
             or args.lookahead_distill_candidates < 2 or args.lookahead_distill_rollouts < 1
             or args.lookahead_distill_max_searches < 1 or args.lookahead_distill_batch_episodes < 1
+            or (args.lookahead_distill_min_episodes is not None and args.lookahead_distill_min_episodes < 1)
             or args.lookahead_distill_steps < 1
             or not 0 <= args.lookahead_distill_offset < args.lookahead_distill_interval
             or not np.isfinite(args.lookahead_distill_trigger_elixir) or not (1.0 <= args.lookahead_distill_trigger_elixir <= 10.0)
@@ -1780,6 +1786,10 @@ def main() -> None:
         parser.error('Invalid AWBC playbuffer settings')
     if not 0 <= args.focal_deck_prob <= 1 or args.historical_cohort_updates < 1:
         parser.error("Invalid focal probability or historical cohort interval")
+    if args.history_validation_min_score is not None and (
+        not 0 <= args.history_validation_min_score <= 1 or args.validation_interval < 1 or args.validation_pairs < 1
+    ):
+        parser.error("Gated history admission requires a score in [0,1] and periodic paired validation")
     if (not 0 <= args.sparky_wait_fraction <= 1 or not 0 <= args.sparky_play_fraction <= 1
             or args.sparky_wait_fraction + args.sparky_play_fraction > 1):
         parser.error("Sparky curriculum fractions must be nonnegative and sum to at most one")
@@ -2070,9 +2080,15 @@ def main() -> None:
             local_rank = int(os.environ.get("LOCAL_RANK", "0"))
             if args.device == "cuda":
                 args.device = f"cuda:{local_rank}"
+        from cr_rl.training.state_ppo import NonRetryableTrainingError
         from cr_rl.training.state_selfplay import run
 
-        run(args)
+        try:
+            run(args)
+        except (NonRetryableTrainingError, ValueError, KeyError, AssertionError):
+            import traceback
+            traceback.print_exc()
+            raise SystemExit(42)
         return
     if args.v2:
         gc.collect()
