@@ -147,12 +147,12 @@ def _amp_context(device: torch.device, precision: str):
 def restore_actor_optimizer(optimizer, state, actor):
     """Insert empty gate moments by parameter name, preserving placement moments."""
     groups = state["param_groups"]
-    names = [name for name,_ in actor.named_parameters()]
+    names = [name for name, _ in actor.named_parameters()]
     old_ids = groups[0]["params"]
     gate_count = sum(name.startswith("wait_hand_gate.") for name in names)
-    if len(groups) == 1 and len(old_ids) == len(names)-gate_count:
+    if len(groups) == 1 and len(old_ids) == len(names) - gate_count:
         ids = iter(old_ids)
-        next_id = max(old_ids, default=-1)+1
+        next_id = max(old_ids, default=-1) + 1
         migrated_ids = []
         for name in names:
             if name.startswith("wait_hand_gate."):
@@ -283,13 +283,17 @@ def _prepare_frozen_opponent(
         for p in model.parameters():
             p.requires_grad_(False)
         if device.type == "cuda" and precision in ("fp16", "bf16"):
-            if precision == "bf16":
-                model.bfloat16()
-            else:
-                model.half()
-            # PlacementAdapter._validate requires its small (~11 MiB) decoder parameters to stay FP32.
-            if hasattr(model, "learned_placement"):
-                model.learned_placement.float()
+            protected = set()
+            for name in ("frame", "card_embedding", "early_card_context", "ordered_card_context",
+                         "wait_hand_gate", "learned_placement"):
+                module = getattr(model, name, None)
+                if module is not None:
+                    protected.update(id(t) for t in module.parameters())
+                    protected.update(id(t) for t in module.buffers())
+            low_dtype = torch.bfloat16 if precision == "bf16" else torch.float16
+            # Route each tensor once. Casting the whole model first loses the FP32 mantissa.
+            model._apply(lambda t: t.to(torch.float32 if id(t) in protected else low_dtype)
+                         if t.is_floating_point() else t)
         _sync_cuda_device(device)
     return model
 
@@ -353,8 +357,11 @@ def _merge_expansion_decks(base_league: dict, expand_path: Path, tables_dir: Pat
         extra = augment_forms(extra, tables_rows)
     decks_dst = merged.setdefault("decks", {})
     slots_dst = merged.setdefault("slots", {})
+    towers_dst = merged.setdefault("towers", {})
     existing_families = {tuple(sorted(c)) for c in decks_dst.values()}
     extra_slots = extra.get("slots", {})
+    extra_towers = extra.get("towers") or {}
+    added_names: list[str] = []
     for name, cards in extra.get("decks", {}).items():
         fam = tuple(sorted(cards))
         if name in decks_dst or (
@@ -378,6 +385,16 @@ def _merge_expansion_decks(base_league: dict, expand_path: Path, tables_dir: Pat
                     continue
         decks_dst[name] = list(cards)
         slots_dst[name] = list(extra_slots.get(name, [0] * 8))
+        if name in extra_towers and extra_towers[name]:
+            towers_dst[name] = str(extra_towers[name])
+        added_names.append(name)
+    ds = merged.get("deck_sampling") or {}
+    if added_names and ds.get("mode") == "explicit_weights" and isinstance(ds.get("weights"), dict):
+        wmap = ds["weights"]
+        base_sum = sum(float(v) for v in wmap.values() if float(v) > 0)
+        per_added = (base_sum * 0.08) / len(added_names) if base_sum > 0 else 1.0
+        for name in added_names:
+            wmap.setdefault(name, per_added)
     return merged
 
 
@@ -857,6 +874,39 @@ class PersistentStateSelfplay:
             self.anchor_model, device=self.opponent_device, precision=self.precision
         )
 
+        kl_anchor_arg = getattr(args, "kl_anchor", None)
+        saved_kl_anchor = checkpoint.get("training_args", {}).get("kl_anchor") or checkpoint.get(
+            "kl_anchor"
+        )
+        kl_anchor_path = (
+            Path(kl_anchor_arg)
+            if kl_anchor_arg is not None
+            else (
+                Path(saved_kl_anchor)
+                if saved_kl_anchor is not None and Path(saved_kl_anchor).is_file()
+                else None
+            )
+        )
+        self.kl_anchor_path = kl_anchor_path
+        if kl_anchor_path is not None and kl_anchor_path.resolve() != self.anchor_path.resolve():
+            if not kl_anchor_path.is_file():
+                raise FileNotFoundError(f"v3 KL anchor not found: {kl_anchor_path}")
+            kl_ckpt = streaming_torch_load(kl_anchor_path, target_device=self.opponent_device)
+            if (
+                kl_ckpt.get("model_architecture_version") != 3
+                or kl_ckpt.get("decision_ticks") != 8
+            ):
+                raise ValueError("KL anchor must be an architecture-v3 8-tick checkpoint")
+            self.kl_anchor_model = state_model_from_checkpoint(kl_ckpt, self.opponent_device)
+            self.kl_anchor_model.frame_microbatch = self.actor.frame_microbatch
+            del kl_ckpt
+            release_host_memory()
+            self.kl_anchor_model = _prepare_frozen_opponent(
+                self.kl_anchor_model, device=self.opponent_device, precision=self.precision
+            )
+        else:
+            self.kl_anchor_model = self.anchor_model
+
         self.behavior_model = _clone_actor_to_device(self.actor, self.device)
 
         self.peer_actor = None
@@ -975,8 +1025,26 @@ class PersistentStateSelfplay:
         else:
             self.resume_learning_rates = None
 
+        self.ema_decay = float(getattr(args, "ema_decay", 0.0) or 0.0)
+        self._ema_actor_state: dict[str, Any] | None = None
+        if 0.0 < self.ema_decay < 1.0:
+            saved_ema = checkpoint.get("ema_model") if args.resume else None
+            src_sd = saved_ema if isinstance(saved_ema, dict) else self.actor.state_dict()
+            self._ema_actor_state = {
+                k: (
+                    v.detach().to(device="cpu", dtype=torch.float32, copy=True)
+                    if torch.is_tensor(v) and torch.is_floating_point(v)
+                    else (
+                        v.detach().to(device="cpu", copy=True)
+                        if torch.is_tensor(v)
+                        else copy.deepcopy(v)
+                    )
+                )
+                for k, v in src_sd.items()
+            }
+
         # Drop any remaining heavy weight/optimizer references immediately after GPU loads finish.
-        for heavy_key in ("model", "actor", "critic", "optimizer", "actor_optimizer", "critic_optimizer"):
+        for heavy_key in ("model", "actor", "ema_model", "critic", "optimizer", "actor_optimizer", "critic_optimizer"):
             checkpoint.pop(heavy_key, None)
         release_host_memory()
 
@@ -1135,6 +1203,9 @@ class PersistentStateSelfplay:
             "Arrows", "Zap", "Fireball", "GiantSnowball", "Snowball", "Poison",
             "Witch", "Executioner", "AxeMan", "ElectroDragon", "Wizard",
             "Valkyrie", "Firecracker", "Bowler", "BabyDragon",
+            "HogRider", "GoblinBarrel", "InfernoTower", "Tesla", "Cannon",
+            "BombTower", "Pekka", "MegaKnight", "Rocket", "Log", "Xbow", "Mortar",
+            "RoyalRecruits", "BattleRam",
         }
         base_p = (
             np.asarray(self.deck_probabilities, dtype=np.float64).copy()
@@ -1706,12 +1777,13 @@ class PersistentStateSelfplay:
             return prefix_raw, h0_behavior, h0_anchor
 
         anchor_kl_coef = float(getattr(getattr(self, "args", None), "anchor_kl_coef", 0.0) or 0.0)
-        want_anchor_burn = anchor_kl_coef > 0 and getattr(self, "anchor_model", None) is not None
+        kl_anc_model = getattr(self, "kl_anchor_model", None) or getattr(self, "anchor_model", None)
+        want_anchor_burn = anchor_kl_coef > 0 and kl_anc_model is not None
 
         def _run_anchor_burn_in() -> list[PolicyMemory]:
             with _cuda_device_ctx(self.opponent_device):
                 burned_anc = burn_in_memory(
-                    self.anchor_model,
+                    kl_anc_model,
                     self.adapter,
                     [prefix_raw[e] for e in cont_lanes],
                     legal_masks=[prefix_masks[e] for e in cont_lanes],
@@ -1839,6 +1911,18 @@ class PersistentStateSelfplay:
         if getattr(self.args, "full_episode_bptt", False):
             mem = reserve_step_memory(mem, model.temporal_cfg.cache_initial_capacity)
         with _amp_context(device, self.precision):
+            if (
+                not return_logp
+                and not collect_stats
+                and bool(getattr(self.args, "opponent_tile_argmax", False))
+                and hasattr(model, "step_factorized_sample_fast")
+            ):
+                u_draws = self.rng.random(len(ht))
+                act_t, _, next_mem = model.step_factorized_sample_fast(
+                    ht, et, emt, lt, state=mem, hand_card_ids=hdt,
+                    macro_uniforms=u_draws, tile_mode="argmax",
+                )
+                return act_t.cpu().numpy().astype(np.int64, copy=False), None, next_mem, None
             if not collect_stats and hasattr(model, "step_sample_exact"):
                 act_t, lp_t, next_mem = model.step_sample_exact(
                     ht, et, emt, lt, state=mem, hand_card_ids=hdt
@@ -2223,7 +2307,7 @@ class PersistentStateSelfplay:
         continuing_other = [e for e,s in enumerate(other_segs) if s is not None and len(s["prefix_raw"])]
         for model, dev, key, coef in (
             (self.behavior_model, self.device, "h0_behavior", self.args.reference_kl_coef if self.actor_diverged else 0),
-            (self.anchor_model, self.opponent_device, "h0_anchor", self.args.anchor_kl_coef),
+            (getattr(self, "kl_anchor_model", self.anchor_model), self.opponent_device, "h0_anchor", self.args.anchor_kl_coef),
         ):
             if not continuing_other or coef <= 0:
                 continue
@@ -2794,6 +2878,7 @@ class PersistentStateSelfplay:
             tile_entropy_coef=getattr(args, "tile_entropy_coef", None),
             reference_kl_coef=float(args.reference_kl_coef),
             anchor_kl_coef=float(getattr(args, "anchor_kl_coef", 0.0) or 0.0),
+            anchor_kl_deadzone=float(getattr(args, "anchor_kl_deadzone", 0.0) or 0.0),
             target_kl=float(args.target_kl),
             target_card_kl=getattr(args, "target_card_kl", None),
             target_tile_kl=getattr(args, "target_tile_kl", None),
@@ -2970,6 +3055,18 @@ class PersistentStateSelfplay:
             ),
             "model": actor_sd,
             "actor": actor_sd,
+            "ema_model": (
+                {
+                    k: (
+                        v.to(dtype=actor_sd[k].dtype)
+                        if torch.is_tensor(v) and torch.is_floating_point(v) and k in actor_sd and torch.is_tensor(actor_sd[k])
+                        else (v.clone() if torch.is_tensor(v) else copy.deepcopy(v))
+                    )
+                    for k, v in self._ema_actor_state.items()
+                }
+                if getattr(self, "_ema_actor_state", None) is not None
+                else None
+            ),
             "optimizer": actor_opt_sd,
             "actor_optimizer": actor_opt_sd,
             "scaler": actor_scaler,
@@ -3018,6 +3115,7 @@ class PersistentStateSelfplay:
             "deck_vs_bc": copy.deepcopy(getattr(self, "_deck_vs_bc", None)),
             "resume_learning_rates": self.resume_learning_rates,
             "bc_anchor": str(self.anchor_path),
+            "kl_anchor": str(self.kl_anchor_path) if getattr(self, "kl_anchor_path", None) is not None else None,
             "backend_commit": meta.get("commit"),
             "data_version": self.env.vector.data_version,
             "content_sha": self.env.vector.content_sha,
@@ -3238,6 +3336,7 @@ class PersistentStateSelfplay:
             temporal_blocks=getattr(self.args, 'lookahead_distill_temporal_blocks', None),
             ppo_optimizer=getattr(self, 'actor_optimizer', None),
             reward_config=getattr(self, 'rewards', None),
+            generalist=bool(getattr(self.args, 'lookahead_distill_generalist', False)),
             threads=(
                 int(getattr(self.args, 'lookahead_distill_threads', 0) or 0)
                 or min(44, max(8, (os.cpu_count() or 12) - 4))
@@ -3428,7 +3527,7 @@ class PersistentStateSelfplay:
                 peer_actor=opt_peer_actor,
                 peer_actor_device=opt_peer_actor_device,
                 peer_behavior=opt_peer_behavior,
-                anchor=self.anchor_model,
+                anchor=getattr(self, "kl_anchor_model", self.anchor_model),
                 anchor_device=self.opponent_device,
                 actor_enabled=actor_enabled,
                 lr_controller=self.actor_lr_controller,
@@ -3468,6 +3567,20 @@ class PersistentStateSelfplay:
                                    + int(expert_bc_result.get('accepted', False))
                                    + int(macro_search_result.get('accepted', False))
                                    + int(lookahead_distill_result.get('accepted', False)))
+        if snapshot_steps > 0 and getattr(self, "_ema_actor_state", None) is not None:
+            with torch.no_grad():
+                for k, v in self.actor.state_dict().items():
+                    if torch.is_tensor(v):
+                        v_cpu = v.detach().to(device="cpu")
+                        prev_ema = self._ema_actor_state.get(k)
+                        if torch.is_floating_point(v_cpu) and torch.is_tensor(prev_ema):
+                            prev_ema.mul_(self.ema_decay).add_(
+                                v_cpu.float(), alpha=1.0 - self.ema_decay
+                            )
+                        else:
+                            self._ema_actor_state[k] = v_cpu.clone()
+                    else:
+                        self._ema_actor_state[k] = copy.deepcopy(v)
         history_gate = getattr(self.args, "history_validation_min_score", None)
         self._update_opponent_pool(snapshot_steps if history_gate is None else 0)
 

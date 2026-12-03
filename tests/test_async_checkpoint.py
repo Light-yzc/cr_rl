@@ -51,6 +51,17 @@ def test_async_save_cannot_observe_subsequent_optimizer_mutation(tmp_path, monke
         writer.close()
 
 
+def test_ema_actor_export_written_when_ema_model_present(tmp_path):
+    p = payload(torch.tensor([3., 4.]))
+    p['ema_model'] = {'weight': torch.tensor([1.5, 2.5])}
+    module.write_checkpoint_files(tmp_path, p, {'entries': []}, 12)
+    actor = torch.load(tmp_path / 'actor_export.pt', weights_only=False)
+    ema = torch.load(tmp_path / 'ema_actor_export.pt', weights_only=False)
+    assert actor['model']['weight'].tolist() == [3., 4.]
+    assert ema['model']['weight'].tolist() == [1.5, 2.5]
+    assert ema['updates'] == 7
+
+
 def test_async_disk_error_preserves_old_latest_and_propagates(tmp_path, monkeypatch):
     (tmp_path/'ppo_latest.pt').write_bytes(b'previous-checkpoint')
 

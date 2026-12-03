@@ -840,7 +840,7 @@ class StateValueNetwork(_RecurrentStateMixin, HistoryEncoder):
             nn.GELU(),
             nn.Linear(cfg.temporal_dim // 2, 1),
         )
-        self.privileged_dropout: float = 0.5
+        self.privileged_dropout: float = 0.0
 
     def _reset_privileged_encoder(self) -> None:
         self.privileged_encoder[0].reset_parameters()
@@ -917,11 +917,12 @@ class StateValueNetwork(_RecurrentStateMixin, HistoryEncoder):
             priv_delta = self._encode_enemy_priv(enemy_priv, context.dtype).reshape(batch * steps, -1)
             if real_frames is not None:
                 priv_delta = priv_delta.masked_fill(~real_frames[:, None], 0)
-            if self.training and self.privileged_dropout > 0.0:
+            if self.training and 0.0 < self.privileged_dropout < 1.0:
                 keep = (
                     torch.rand((batch, 1), device=context.device) >= self.privileged_dropout
                 ).repeat_interleave(steps, dim=0)
-                priv_delta = priv_delta * keep.to(priv_delta.dtype)
+                scale = 1.0 / (1.0 - float(self.privileged_dropout))
+                priv_delta = priv_delta * (keep.to(priv_delta.dtype) * scale)
             context = context + priv_delta
         value = self.critic(context).squeeze(-1).float().reshape(batch, steps)
         return (value[0], memory) if single else (value, memory)

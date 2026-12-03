@@ -64,9 +64,16 @@ OVERLAY_SYNC_RELPATHS: tuple[str, ...] = (
     "scripts/train_selfplay.py",
     "scripts/build_live_replay_starts.py",
     "scripts/evaluate_state_policy.py",
+    "scripts/evaluate_plan_b_checkpoint.py",
+    "scripts/run_g4_v4_warp_generalist.py",
+    "scripts/run_g4_v4b_warp_high_ev.py",
+    "scripts/run_g4_v5_iterated_warp.py",
+    "scripts/run_g4_v6_mmd_ema.py",
+    "scripts/run_g4_v7_fp32id_mmd_ema.py",
     "scripts/run_nulls_policy.py",
     "scripts/cr_train_pipeline.py",
     "configs/army_elixir_conserved.yaml",
+    "configs/army_elixir_balanced_1264.yaml",
     "configs/decks_augmented.yaml",
     "configs/decks_expansion_full_meta.yaml",
     "configs/decks_eval_focal.yaml",
@@ -1161,6 +1168,9 @@ if not latest_src.is_file() and (DRV_RUN / "latest.json").is_file():
 best_src = RUN / "actor_best_val.pt"
 if not best_src.is_file() and (DRV_RUN / "best_validation/actor_best_val.pt").is_file():
     best_src = DRV_RUN / "best_validation/actor_best_val.pt"
+ema_src = RUN / "ema_actor_export.pt"
+if not ema_src.is_file() and (DRV_RUN / "ema_actor_export.pt").is_file():
+    ema_src = DRV_RUN / "ema_actor_export.pt"
 STAGE = Path("/content/crrl_dl_stage")
 if STAGE.exists():
     shutil.rmtree(STAGE)
@@ -1178,7 +1188,7 @@ except Exception:
 
 CHUNK = 8 * 1024 * 1024
 manifest = {{}}
-for tag, src in [("latest", latest_src), ("best_val", best_src)]:
+for tag, src in [("latest", latest_src), ("best_val", best_src), ("ema", ema_src)]:
     if not src.is_file():
         continue
     snap = STAGE / f"{{tag}}_full.tmp"
@@ -1255,7 +1265,8 @@ print("MANIFEST_JSON:" + json.dumps(manifest))
     saved_paths = {}
     for tag, meta in manifest.items():
         dst = out_dir / f"actor_{tag}_u{meta['update']:04d}.pt"
-        alias = out_dir / ("actor_best_val.pt" if tag == "best_val" else "actor_latest.pt")
+        alias_name = "actor_best_val.pt" if tag == "best_val" else ("actor_ema.pt" if tag == "ema" else "actor_latest.pt")
+        alias = out_dir / alias_name
         if dst.is_file() and dst.stat().st_size == meta["raw_size"]:
             if hashlib.sha256(dst.read_bytes()).hexdigest() == meta["sha256"]:
                 if not alias.is_file() or alias.stat().st_size != meta["raw_size"]:
@@ -1278,7 +1289,8 @@ print("MANIFEST_JSON:" + json.dumps(manifest))
         if hashlib.sha256(raw_bytes).hexdigest() != meta["sha256"]:
             raise RuntimeError(f"Full SHA256 mismatch for {tag}")
         dst = out_dir / f"actor_{tag}_u{meta['update']:04d}.pt"
-        alias = out_dir / ("actor_best_val.pt" if tag == "best_val" else "actor_latest.pt")
+        alias_name = "actor_best_val.pt" if tag == "best_val" else ("actor_ema.pt" if tag == "ema" else "actor_latest.pt")
+        alias = out_dir / alias_name
         tmp = dst.with_suffix(".pt.tmp")
         tmp.write_bytes(raw_bytes)
         del raw_bytes

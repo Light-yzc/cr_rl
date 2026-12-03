@@ -276,11 +276,15 @@ class OpponentPool:
             checkpoint = Path(row["checkpoint"])
             if not checkpoint.is_absolute():
                 row["checkpoint"] = str((Path(path).resolve().parent / checkpoint).resolve())
+        entries = [OpponentEntry(**row) for row in raw["entries"]]
+        ema_decay = raw["ema_decay"] if "ema_decay" in raw else (
+            0.95 if any(e.ema_score is not None for e in entries) else None
+        )
         return cls(
-            [OpponentEntry(**row) for row in raw["entries"]],
+            entries,
             raw["uniform_mix"],
             max_entries=raw.get("max_entries"),
-            ema_decay=raw.get("ema_decay"),
+            ema_decay=ema_decay,
             version_decay=raw.get("version_decay", 0.99),
             diversity_retention=DiversityRetention.from_state(raw["diversity_retention"])
             if raw.get("diversity_retention") is not None else None,

@@ -126,6 +126,19 @@ class CrForgeObservationAdapter:
                 entity_divisors[index] = np.float32(entity_field_divisors[name])
         self._entity_divisors = entity_divisors
         self._entity_zero_indices = np.asarray(entity_zero_indices, dtype=np.int64)
+        self._ability_units = tuple(i for i, field in enumerate(schema.header_fields)
+                                    if field == "ability_unit")[:2]
+        self._instance_id = next((i for i, field in enumerate(schema.entity_fields) if field == "id"), None)
+
+    def _mark_ability_units(self, raw_header, raw_entities, entities):
+        # Compare integer IDs before conversion. Only a two-bit slot marker leaves the adapter.
+        if self._instance_id is None or not self._ability_units:
+            return
+        ids = raw_entities[..., self._instance_id]
+        marker = entities[..., self._instance_id]
+        for slot, column in enumerate(self._ability_units):
+            unit = raw_header[..., column, None]
+            marker += ((unit > 0) & (ids == unit)) * (1 << slot)
 
     @staticmethod
     def _scale(values: np.ndarray, divisor: float) -> np.ndarray:
@@ -155,6 +168,7 @@ class CrForgeObservationAdapter:
         ent_3d /= self._entity_divisors
         if self._entity_zero_indices.size:
             ent_3d[:, :, self._entity_zero_indices] = 0.0
+        self._mark_ability_units(hdr_raw, ent_view, ent_3d)
         np.less(self._arange_max[:limit], cnt_1d[:, None], out=msk_2d)
         msk_2d[:, 0] |= cnt_1d == 0
 
@@ -202,15 +216,15 @@ class CrForgeObservationAdapter:
             )
 
         header = observations[..., : self.schema.header_ints].astype(np.float32, copy=True)
-        entities = (
+        raw_entities = (
             observations[..., self.schema.header_ints :]
             .reshape(
                 *observations.shape[:-1],
                 self.schema.max_entities,
                 self.schema.entity_ints,
             )[..., :limit, :]
-            .astype(np.float32, copy=True)
         )
+        entities = raw_entities.astype(np.float32, copy=True)
         entity_mask = self._arange_max[:limit] < counts[..., None]
         entity_mask[..., 0] |= counts == 0
 
@@ -224,4 +238,5 @@ class CrForgeObservationAdapter:
         entities /= self._entity_divisors
         if self._entity_zero_indices.size:
             entities[..., self._entity_zero_indices] = 0.0
+        self._mark_ability_units(observations, raw_entities, entities)
         return header, entities, entity_mask

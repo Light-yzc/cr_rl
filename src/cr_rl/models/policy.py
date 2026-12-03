@@ -209,11 +209,19 @@ class EntityFrameEncoder(nn.Module):
         entity_mask: torch.Tensor,
         card_context=None,
     ):
+        w_dtype = self.entity_in.weight.dtype
         continuous = entities
         if self.cfg.representation_version == 2:
             continuous = entities.clone()
             continuous.index_fill_(-1, _field_indices(tuple(self.entity_indices.values()), entities.device), 0)
-        x = self.entity_in(continuous)
+        # The adapter reuses the formerly zero instance-ID column for tactical slot
+        # membership. Keep that metadata out of pretrained frame/critic projections.
+        if self.cfg.entity_feature_dim == 34 or "id" in self.cfg.entity_fields:
+            if continuous is entities:
+                continuous = entities.clone()
+            id_col = self.cfg.entity_fields.index("id") if "id" in self.cfg.entity_fields else 0
+            continuous[..., id_col] = 0
+        x = self.entity_in(continuous.to(w_dtype))
         if self.cfg.representation_version == 2:
             for name, scale in zip(self.category_fields, self.category_scales, strict=True):
                 raw = entities[..., self.entity_indices[name]].float()
@@ -222,21 +230,21 @@ class EntityFrameEncoder(nn.Module):
                 ids = torch.where((raw >= 0) & (ids < embedding.num_embeddings), ids, 0)
                 x = x + embedding(ids).to(x.dtype)
             flags = (entities[..., self.entity_indices["flags"]].float() * 65535).round().long()
-            bits = ((flags.unsqueeze(-1) >> self.flag_bits) & 1).to(entities.dtype)
+            bits = ((flags.unsqueeze(-1) >> self.flag_bits) & 1).to(w_dtype)
             x = x + self.flag_projection(bits).to(x.dtype)
         if self.cfg.spatial_fourier:
             if entities.shape[-1] < 6:
                 raise ValueError("Spatial encoding requires pinned entity x/y fields 4 and 5")
-            spatial = spatial_features(entities[..., 4:6], self.cfg.entity_dim).to(x.dtype)
+            spatial = spatial_features(entities[..., 4:6].to(w_dtype), self.cfg.entity_dim).to(x.dtype)
             x = x + (
                 self.spatial_projection(spatial)
                 if self.cfg.readout_version == 2
                 else 0.02 * spatial
             )
         x = self.encoder(x, src_key_padding_mask=~entity_mask.bool())
-        header_state = self.header(header)
+        header_state = self.header(header.to(w_dtype))
         if card_context is not None:
-            header_state = header_state + card_context
+            header_state = header_state + card_context.to(header_state.dtype)
         if self.cfg.representation_version == 2 and self.cfg.entity_pooling != "mean":
             queries = self.pool_queries.expand(x.shape[0], -1, -1)
             if self.cfg.entity_pooling == "dynamic4":
@@ -327,6 +335,8 @@ class HistoryEncoder(nn.Module):
         if self.cfg.frame_encoder_fp32 and self.frame.entity_in.weight.dtype == torch.float32:
             with torch.autocast(header.device.type, enabled=False):
                 return self._encode_frames(header.float(), entities.float(), entity_mask)
+        if self.frame.entity_in.weight.dtype == torch.bfloat16:
+            return self._encode_frames(header.float(), entities.float(), entity_mask)
         return self._encode_frames(header.to(self.frame.entity_in.weight.dtype), entities.to(self.frame.entity_in.weight.dtype), entity_mask)
 
     def _encode_frames(self, header, entities, entity_mask):
@@ -337,7 +347,7 @@ class HistoryEncoder(nn.Module):
             raw = header.index_select(-1, indices).float()
             ids = (raw * self.cfg.vocab_size).round().long() + 1
             valid = (raw >= 0) & (ids <= self.cfg.vocab_size)
-            embedded = self.card_embedding(torch.where(valid, ids, 0)) * valid.unsqueeze(-1)
+            embedded = self.card_embedding(torch.where(valid, ids, 0)) * valid.unsqueeze(-1).to(self.card_embedding.weight.dtype)
             sizes = tuple(map(len, self.card_groups))
             for name, features, present in zip(
                 (
@@ -353,12 +363,14 @@ class HistoryEncoder(nn.Module):
                 valid.split(sizes, dim=-1),
                 strict=True,
             ):
-                pooled = features.sum(-2) / present.sum(-1, keepdim=True).clamp_min(1)
+                denom = present.sum(-1, keepdim=True).clamp_min(1).to(features.dtype)
+                pooled = features.sum(-2) / denom
                 if self.cfg.readout_version == 2 and name in self.ordered_card_context:
                     ordered = features.flatten(-2)
-                    pooled = pooled + self.ordered_card_context[name](ordered)
+                    pooled = pooled + self.ordered_card_context[name](ordered.to(self.ordered_card_context[name].weight.dtype))
                 summaries.append(pooled)
-            card_context = self.early_card_context(torch.cat(summaries, dim=-1))
+            cat_sum = torch.cat(summaries, dim=-1).to(self.early_card_context.weight.dtype)
+            card_context = self.early_card_context(cat_sum)
             header = header.clone()
             header.index_fill_(-1, indices, 0)
         return self.frame(header, entities, entity_mask, card_context)
@@ -504,7 +516,7 @@ class ActorCritic(HistoryEncoder):
             nn.init.zeros_(self.wait_hand_gate[-1].weight)
             nn.init.zeros_(self.wait_hand_gate[-1].bias)
             state_dict = dict(state_dict)
-            state_dict.update({k:v for k,v in self.state_dict().items() if k.startswith("wait_hand_gate.")})
+            state_dict.update({k: v for k, v in self.state_dict().items() if k.startswith("wait_hand_gate.")})
         return super().load_state_dict(state_dict, strict=strict, assign=assign)
 
     def wait_hand_residual(self, header, slots, hands):

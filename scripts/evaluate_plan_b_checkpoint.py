@@ -22,13 +22,22 @@ def summarize(rows):
 
 
 def run_pairs(policy, opponent, decks, out, pairs, seeds):
+    import shutil
     report = out / "evaluation.json"
-    if not report.exists():
-        sampling, simulator, pairing = seeds
+    sampling, simulator, pairing = seeds
+    for attempt in range(3):
+        if report.exists():
+            chk = json.loads(report.read_text())
+            if chk.get("fault_games", 0) > 0 and chk.get("illegal_submissions", 0) == 0 and attempt < 2:
+                shutil.rmtree(out, ignore_errors=True)
+            else:
+                break
+        elif out.exists() and any(out.iterdir()):
+            shutil.rmtree(out, ignore_errors=True)
         cmd = [sys.executable, str(Path(esp.__file__)), "--policy", str(policy), "--opponent", str(opponent),
                "--decks", str(decks), "--out", str(out), "--pairs", str(pairs), "--envs", "24",
                "--batch-eval", "--action-mode", "factorized_sample", "--precision", "bf16",
-               "--sampling-seed", str(sampling), "--simulator-seed-base", str(simulator),
+               "--sampling-seed", str(sampling + attempt), "--simulator-seed-base", str(simulator),
                "--pairing-seed", str(pairing), "--no-native-audit", "--no-file-hashes"]
         proc = subprocess.run(cmd)
         if not report.exists():

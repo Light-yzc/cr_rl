@@ -63,3 +63,17 @@ def test_manifest_requires_a_file_and_v2(cli, capsys, tmp_path):
     assert "requires v2" in capsys.readouterr().err
     args = cli("--v2", "--league-diversity-manifest", str(manifest))
     assert args.league_diversity_manifest == Path(manifest)
+
+
+def test_kl_anchor_ema_and_opponent_tile_argmax_flags(cli, tmp_path):
+    magnet = tmp_path / "magnet.pt"
+    magnet.write_bytes(b"stub")
+    args = cli(
+        "--v2",
+        "--kl-anchor", str(magnet),
+        "--ema-decay", "0.95",
+        "--opponent-tile-argmax",
+    )
+    assert args.kl_anchor == magnet
+    assert args.ema_decay == pytest.approx(0.95)
+    assert args.opponent_tile_argmax is True

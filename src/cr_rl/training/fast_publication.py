@@ -30,6 +30,8 @@ def publish_snapshot(snapshot, destination, update, *, keep_generations=2):
     pool = json.loads((snapshot/'opponent_pool.json').read_text())
     for row in pool['entries']:
         source = Path(row['checkpoint'])
+        if not source.is_absolute():
+            source = snapshot / source
         relative = Path('opponents')/source.name
         target = destination/relative
         if not target.exists(): copy_once(source,target)
@@ -41,6 +43,9 @@ def publish_snapshot(snapshot, destination, update, *, keep_generations=2):
         copy_once(actor, generation/'actor_export.pt')
         actor_receipt = dict(actor=str((generation/'actor_export.pt').relative_to(destination)),
                              actor_bytes=actor.stat().st_size)
+    ema_actor = snapshot/'ema_actor_export.pt'
+    if ema_actor.is_file():
+        copy_once(ema_actor, generation/'ema_actor_export.pt')
     atomic_json(generation/'opponent_pool.json',pool)
     for name in ('summary.json','progress.jsonl','wandb_run.json','run_config.json'):
         if (snapshot/name).exists(): copy_once(snapshot/name,generation/name)
@@ -87,7 +92,7 @@ def restore_latest(destination, local, *, checkpoint_source=None):
         if not source.is_relative_to(destination.resolve()): raise ValueError('Unsafe opponent path')
         copy_once(source,local/relative)
         row['checkpoint'] = str((local/relative).resolve())
-    for name in ('summary.json','progress.jsonl','wandb_run.json','run_config.json'):
+    for name in ('summary.json','progress.jsonl','wandb_run.json','run_config.json','ema_actor_export.pt'):
         if (generation/name).exists(): copy_once(generation/name,local/name)
     for source in (generation/'macro_search_buffer').glob('combo_*.npz'):
         copy_once(source, local/'macro_search_buffer'/source.name)

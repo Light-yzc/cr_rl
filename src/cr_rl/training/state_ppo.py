@@ -60,6 +60,7 @@ class StatePPOConfig:
     tile_entropy_coef: float | None = None
     reference_kl_coef: float = 0.01
     anchor_kl_coef: float = 0.0
+    anchor_kl_deadzone: float = 0.0
     target_kl: float = 0.02
     target_card_kl: float | None = None
     target_tile_kl: float | None = None
@@ -1020,7 +1021,9 @@ def _actor_run_items(
             if cfg.reference_kl_coef > 0 and ref_logp_selected is not None:
                 actor_chunk_loss = actor_chunk_loss + cfg.reference_kl_coef * ref_kl
             if cfg.anchor_kl_coef > 0 and anchor_slices:
-                actor_chunk_loss = actor_chunk_loss + cfg.anchor_kl_coef * anchor_kl
+                dz = float(getattr(cfg, "anchor_kl_deadzone", 0.0) or 0.0)
+                eff_anchor_kl = torch.clamp_min(anchor_kl - dz, 0.0) if dz > 0.0 else anchor_kl
+                actor_chunk_loss = actor_chunk_loss + cfg.anchor_kl_coef * eff_anchor_kl
             chunk_loss = chunk_loss + actor_chunk_loss * float(c_actor)
 
             grp_samples += c_actor
@@ -1167,7 +1170,11 @@ def _build_actor_logp_cache(
                                     old = torch.as_tensor(seg["old_log_probs"][start:seg_end][m_slice],
                                                           device=model_device, dtype=torch.float32)
                                     errors.append((ref_t.gather(1, selected[:, None]).squeeze(1) - old).abs().amax())
-                                ref_t = ref_t.to(torch.float16)
+                                use_fp32_cache = (
+                                    store_device.type == "cuda"
+                                    and torch.cuda.mem_get_info(store_device)[0] > 4 * 1024**3
+                                )
+                                ref_t = ref_t.float() if use_fp32_cache else ref_t.to(torch.float16)
                                 if store_device.type == "cuda":
                                     seg_chunks[pos].append(ref_t.to(device=store_device, non_blocking=True))
                                 else:

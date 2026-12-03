@@ -154,14 +154,33 @@ def _buff_slot_rank(buff: NullsBuff) -> int:
 
 
 def _entity_level(level_raw: int | None) -> int:
-    """Decode grid entity `level_raw` (handles plain `abs_level - 1` or PackedLevel)."""
-    if level_raw is None or level_raw < 0:
+    """Decode grid entity `level_raw` (handles plain `abs_level - 1` or PackedLevel); reject torn reads."""
+    if level_raw is None or level_raw < 0 or level_raw > 0xFFFF:
         return SchemaV4.UNKNOWN
     if level_raw >= 256:
         rel = (level_raw >> 8) & 0xFF
         steps = level_raw & 0xFF
-        return max(1, steps + 1 + rel)
-    return max(1, level_raw + 1)
+        lvl = max(1, steps + 1 + rel)
+    else:
+        lvl = max(1, level_raw + 1)
+    return lvl if lvl <= 20 else SchemaV4.UNKNOWN
+
+
+def _power_level_mult(level: int) -> int:
+    """Supercell integer PowerLevelMultiplier=110 step curve (L1=100, L11=256, L16=409)."""
+    m = 100
+    for _ in range(1, max(1, int(level))):
+        m = (110 * m) // 100
+    return m
+
+
+def _default_timeline_full_bar_ms(time_ms: int) -> int:
+    """CrForge Default 1v1 timeline ElixirFullBarMS ([28000, 14000, 9300] at [120s, 120s, 60s])."""
+    if time_ms < 120_000:
+        return 28_000
+    if time_ms < 240_000:
+        return 14_000
+    return 9_300
 
 
 class NullsToSchemaV4Adapter:
@@ -178,6 +197,8 @@ class NullsToSchemaV4Adapter:
         decision_ticks: int = 8,
         default_own_seat: int | None = None,
         allow_abilities: bool = False,
+        target_level: int | None = None,
+        crforge_header_parity: bool = False,
     ) -> None:
         self.tables_dir = Path(tables_dir)
         self.vocab = vocab or Vocabulary.from_tables(self.tables_dir)
@@ -189,6 +210,10 @@ class NullsToSchemaV4Adapter:
         self.decision_ticks = int(decision_ticks)
         self.default_own_seat = default_own_seat
         self.allow_abilities = bool(allow_abilities)
+        self.target_level = int(target_level) if target_level is not None else None
+        self.crforge_header_parity = bool(crforge_header_parity)
+        self._cur_level_shift: int = 0
+        self._cur_hp_scale: float = 1.0
 
         self._unit_stats: dict[str, dict] = {}
         for table in ("characters", "buildings"):
@@ -551,7 +576,7 @@ class NullsToSchemaV4Adapter:
             dc = own_sum.deck[k]
             dname = self.normalize_name(dc.name)
             o[SchemaV4.H_DECK + k] = self.vocab.row_id(dname)
-            o[SchemaV4.H_DECK_LEVEL + k] = self.card_level(dname, dc.level_raw)
+            o[SchemaV4.H_DECK_LEVEL + k] = self._adjust_level(self.card_level(dname, dc.level_raw))
             if dc.slot_flags is None:
                 o[SchemaV4.H_DECK_SLOTS + k] = SchemaV4.UNKNOWN
                 o[SchemaV4.H_DECK_EVOLUTION + k] = SchemaV4.UNKNOWN
@@ -676,11 +701,13 @@ class NullsToSchemaV4Adapter:
         for t_idx, key in enumerate(tower_order):
             tent = live_towers.get(key)
             if tent is not None and tent.hp is not None and tent.max_hp is not None:
-                o[SchemaV4.H_TOWERS + 2 * t_idx] = tent.hp
-                o[SchemaV4.H_TOWERS + 2 * t_idx + 1] = tent.max_hp
+                m_hp = self._adjust_hp(tent.max_hp)
+                c_hp = min(m_hp, self._adjust_hp(tent.hp))
+                o[SchemaV4.H_TOWERS + 2 * t_idx] = c_hp
+                o[SchemaV4.H_TOWERS + 2 * t_idx + 1] = m_hp
             else:
                 o[SchemaV4.H_TOWERS + 2 * t_idx] = 0
-                o[SchemaV4.H_TOWERS + 2 * t_idx + 1] = self._tower_max_hp.get(key, 0)
+                o[SchemaV4.H_TOWERS + 2 * t_idx + 1] = self._adjust_hp(self._tower_max_hp.get(key, 0))
 
         def _crowns_for_capturer(defender_side: int) -> int:
             if not self._saw_side_towers.get(defender_side, False):
@@ -1084,7 +1111,7 @@ class NullsToSchemaV4Adapter:
             o[at + SchemaV4.E_SHIELD] = 0
             o[at + SchemaV4.E_STATE] = SchemaV4.NO_STATE
             o[at + SchemaV4.E_FLAGS] = SchemaV4.F_ALIVE
-            o[at + SchemaV4.E_LEVEL] = _entity_level(ent.level_raw)
+            o[at + SchemaV4.E_LEVEL] = self._adjust_level(_entity_level(ent.level_raw))
             self._write_entity_target(o, at, ent.target_eid, resolved_seat, id_to_seat_pos, ent_by_eid)
             o[at + SchemaV4.E_DEPLOY_MS] = 0
             o[at + SchemaV4.E_ATTACK_MS] = 0
@@ -1139,9 +1166,9 @@ class NullsToSchemaV4Adapter:
             o[at + SchemaV4.E_ABILITY_TICKS] = SchemaV4.NO_STATE
             return
 
-        o[at + SchemaV4.E_HP] = ent.hp if ent.hp is not None else SchemaV4.UNKNOWN
-        o[at + SchemaV4.E_MAX_HP] = ent.max_hp if ent.max_hp is not None else SchemaV4.UNKNOWN
-        o[at + SchemaV4.E_SHIELD] = ent.shield if ent.shield is not None else SchemaV4.UNKNOWN
+        o[at + SchemaV4.E_HP] = self._adjust_hp(ent.hp) if ent.hp is not None else SchemaV4.UNKNOWN
+        o[at + SchemaV4.E_MAX_HP] = self._adjust_hp(ent.max_hp) if ent.max_hp is not None else SchemaV4.UNKNOWN
+        o[at + SchemaV4.E_SHIELD] = self._adjust_hp(ent.shield) if ent.shield is not None else SchemaV4.UNKNOWN
 
         stats = self._unit_stats.get(nname or "", {})
         deploy_time = max(0, int(stats.get("DeployTime", 1000) or 0))
@@ -1174,7 +1201,7 @@ class NullsToSchemaV4Adapter:
             ent.state if ent.state is not None and 0 <= ent.state <= 16 else inferred_state
         )
         o[at + SchemaV4.E_FLAGS] = flags
-        o[at + SchemaV4.E_LEVEL] = _entity_level(ent.level_raw)
+        o[at + SchemaV4.E_LEVEL] = self._adjust_level(_entity_level(ent.level_raw))
         self._write_entity_target(
             o, at, ent.target_eid, resolved_seat, id_to_seat_pos, ent_by_eid, hide_enemy_underground=True
         )
@@ -1198,7 +1225,11 @@ class NullsToSchemaV4Adapter:
             o[at + SchemaV4.E_BUFF_COUNT] = SchemaV4.UNKNOWN
             self._clear_buff_slots(o, at, unknown_ms=True)
         else:
-            sorted_buffs = sorted(ent.buffs, key=_buff_slot_rank)
+            valid_buffs = [
+                b for b in ent.buffs
+                if b.name and -1 <= int(b.time_left) <= 1_000_000
+            ]
+            sorted_buffs = sorted(valid_buffs, key=_buff_slot_rank)
             listed = min(len(sorted_buffs), SchemaV4.BUFF_SLOTS)
             o[at + SchemaV4.E_BUFF_COUNT] = len(sorted_buffs)
             for b_idx in range(SchemaV4.BUFF_SLOTS):
@@ -1213,8 +1244,12 @@ class NullsToSchemaV4Adapter:
                     bid = self.vocab.buff_id(self.aliases[buff.name])
                 if bid == SchemaV4.UNKNOWN and buff.name:
                     self.unmatched_names.add(buff.name)
-                o[slot_at] = bid
-                o[slot_at + 1] = buff.time_left
+                if bid == SchemaV4.UNKNOWN:
+                    o[slot_at] = -1
+                    o[slot_at + 1] = 0
+                else:
+                    o[slot_at] = bid
+                    o[slot_at + 1] = max(-1, min(360_000, int(buff.time_left)))
 
         o[at + SchemaV4.E_AIM_X] = 0
         o[at + SchemaV4.E_AIM_Y] = 0
@@ -1226,6 +1261,30 @@ class NullsToSchemaV4Adapter:
             o[at + SchemaV4.E_ABILITY_TICKS] = ent.ability_ticks
         else:
             o[at + SchemaV4.E_ABILITY_TICKS] = SchemaV4.NO_STATE
+
+    def _adjust_level(self, lvl: int) -> int:
+        if self.target_level is None or lvl <= 0:
+            return lvl
+        return max(1, min(15, int(lvl) - self._cur_level_shift))
+
+    def _adjust_hp(self, val: int) -> int:
+        if self.target_level is None or val <= 0:
+            return val
+        return max(1, int(round(float(val) * self._cur_hp_scale)))
+
+    def _update_level_calibration(self, own_sum) -> None:
+        if self.target_level is None:
+            self._cur_level_shift = 0
+            self._cur_hp_scale = 1.0
+            return
+        own_lvls = [
+            lvl
+            for dc in own_sum.deck
+            if (lvl := self.card_level(self.normalize_name(dc.name), dc.level_raw)) > 0
+        ]
+        ref_lvl = int(round(float(np.median(own_lvls)))) if own_lvls else int(self.target_level)
+        self._cur_level_shift = ref_lvl - int(self.target_level)
+        self._cur_hp_scale = _power_level_mult(int(self.target_level)) / float(_power_level_mult(ref_lvl))
 
     def adapt(
         self,
@@ -1249,6 +1308,7 @@ class NullsToSchemaV4Adapter:
 
         own_sum = snap.summoners[resolved_seat]
         enemy_sum = snap.summoners[1 - resolved_seat]
+        self._update_level_calibration(own_sum)
         deck_sig = tuple(
             f"{self.normalize_name(c.name)}:{c.level_raw}" for c in own_sum.deck
         ) + (str(resolved_seat),)
@@ -1326,20 +1386,25 @@ class NullsToSchemaV4Adapter:
             if snap.sec_len_ms > 0
             else SchemaV4.UNKNOWN
         )
-        o[SchemaV4.H_FULL_BAR_MS] = self._full_bar_ms
+        o[SchemaV4.H_FULL_BAR_MS] = (
+            _default_timeline_full_bar_ms(max(0, snap.time_ms))
+            if self.crforge_header_parity
+            else self._full_bar_ms
+        )
         o[SchemaV4.H_OVERTIME] = (
             1 if sec_type in (SchemaV4.SECTION_OVERTIME, SchemaV4.SECTION_BONUS_TIME) else 0
         )
         o[SchemaV4.H_PLAY_OPEN_IN_TICKS] = max(0, START_COOLDOWN_TICKS - max(0, snap.tick))
-        o[SchemaV4.H_LAST_REFUSAL] = last_refusal if last_refusal is not None else SchemaV4.UNKNOWN
+        default_refusal = SchemaV4.REFUSAL_NONE if self.crforge_header_parity else SchemaV4.UNKNOWN
+        o[SchemaV4.H_LAST_REFUSAL] = last_refusal if last_refusal is not None else default_refusal
         o[SchemaV4.H_LAST_RUN_REFUSAL] = (
-            last_run_refusal if last_run_refusal is not None else SchemaV4.UNKNOWN
+            last_run_refusal if last_run_refusal is not None else default_refusal
         )
-        o[SchemaV4.H_ILLEGAL] = illegal if illegal is not None else SchemaV4.UNKNOWN
+        o[SchemaV4.H_ILLEGAL] = illegal if illegal is not None else default_refusal
         o[SchemaV4.H_LAST_ABILITY_RUN_REFUSAL] = (
             last_ability_run_refusal
             if last_ability_run_refusal is not None
-            else SchemaV4.UNKNOWN
+            else default_refusal
         )
 
         hidden_proj_eids = self._update_and_write_enemy_plays(

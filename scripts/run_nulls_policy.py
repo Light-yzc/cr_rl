@@ -40,90 +40,29 @@ from cr_rl.client.rl_recording import (CONTRACT, actor_fingerprint, atomic_json,
 from cr_rl.training.awbc_inbox import exclusive_lock
 
 
-# Map unseen private-server tower/hero/custom entities to their closest trained Schema v4 rows
-# so entity & card embeddings never hit untrained out-of-distribution row indices in live play.
+# Map ONLY genuinely unseen private-server custom/mod entities (absent from 16.635.3 Vocabulary
+# or absent from the 1,264-deck CrForge training distribution) to their closest trained Schema v4 rows.
+# All 16 trained CrForge Heroes (GiantHero, WizardHero, MiniPekkaHero, DarkPrinceHero, KnightHero, etc.),
+# trained Evolutions, and trained Towers (ChefTower, TowerCannoneer, TowerKnifeThrower) keep exact IDs!
 NULLS_OOD_ALIASES: dict[str, str] = {
-    'ChefTower': 'PrincessTower',
-    'ChefTowerKing': 'KingTower',
-    'Cannoneer': 'PrincessTower',
-    'CannoneerTower': 'PrincessTower',
-    'TowerCannoneer': 'PrincessTower',
-    'DaggerDuchess': 'PrincessTower',
-    'DaggerDuchessTower': 'PrincessTower',
-    'TowerKnifeThrower': 'PrincessTower',
-    'TowerPrincess': 'PrincessTower',
+    'CannoneerTower': 'TowerCannoneer',
+    'DaggerDuchessTower': 'TowerKnifeThrower',
     'GoblinQueenTower': 'KingTower',
     'GoblinQueenTowerTopCharacter': 'KingTower',
     'GoblinQueenSecondaryTower': 'PrincessTower',
-    'TowerKnifeThrowerProjectile': 'TowerPrincessProjectile',
-    'CannoneerProjectile': 'TowerPrincessProjectile',
-    'CannoneerProjectile_AoE': 'TowerPrincessProjectile',
-    'TowerCannonball': 'TowerPrincessProjectile',
-    'ChefTower_pancake_projectile': 'KingProjectile',
-    'ChefTower_spatula_projectile': 'TowerPrincessProjectile',
     'GoblinQueenSecondaryTowerProjectile': 'TowerPrincessProjectile',
-    'Chef': 'PrincessTower',
     'Ronin': 'Prince',
-    'GoblinMachine': 'GiantSkeleton',
     'MinionGiant': 'MegaMinion',
-    'MiniPekkaHero': 'MiniPekka',
-    'ValkyrieHero': 'Valkyrie',
-    'GiantHero': 'Giant',
-    'MusketeerHero': 'Musketeer',
-    'KnightHero': 'Knight',
     'ElectroWizardHero': 'ElectroWizard',
-    'BalloonHero': 'Balloon',
-    'WizardHero': 'Wizard',
-    'WizardHero_air': 'BabyDragon',
-    'MegaMinionHero': 'MegaMinion',
-    'IceGolemiteHero': 'IceGolemite',
-    'BowlerHero': 'Bowler',
-    'DarkPrinceHero': 'DarkPrince',
-    'DarkPrinceHero_Walking': 'DarkPrince',
-    'DarkPrinceHero_Mount': 'DarkPrince',
     'IceWizardHero': 'IceWizard',
-    'BerserkerHero': 'Berserker',
-    'BerserkerHero_BearForm': 'GiantSkeleton',
-    'EliteArcherHero': 'Archer',
-    'GoblinHero': 'Goblin',
-    'GoblinHero_Base': 'Goblin',
-    'GoblinHero_Flag_Building': 'GoblinHut',
-    'BarbLogBarbarianHero': 'Barbarian',
-    'BarbLogBarbarianHeroNaked': 'Barbarian',
-    'TombstoneHero': 'Tombstone',
-    'TombstoneHeroSkeleton': 'Skeleton',
-    'TombstoneHero_Monster_Passive': 'GiantSkeleton',
-    'TombstoneHero_Monster_Active': 'GiantSkeleton',
-    'BalloonHero_Bomb': 'GiantSkeletonBomb',
     'IceWizardHero_IceCube': 'IceWizard',
     'IceWizardHeroProjectile': 'chr_wizardProjectile',
     'IceWizard_EV1': 'IceWizard',
     'Princess_EV1': 'Princess',
     'Princess_EV1_Projectile': 'PrincessProjectile',
     'Princess_EV1_FreezeProjectile': 'PrincessProjectile',
-    'BabyDragon_EV1': 'BabyDragon',
-    'Furnace_EV1': 'FirespiritHut',
-    'BlowdartGoblin_EV1': 'BlowdartGoblin',
-    'AngryBarbarian_EV1': 'AngryBarbarian',
-    'AngryBarbarian_EV1_2': 'AngryBarbarian',
     'MinionHorde_EV1': 'Minion',
     'Giant_EV1': 'Giant',
-    'ElectroGiant_EV1': 'ElectroGiant',
-    'GoblinGiant_EV1': 'GoblinGiant',
-    'IceSpirits_EV1': 'IceSpirits',
-    'Pekka_EV1': 'Pekka',
-    'Recruit_EV1': 'Recruit',
-    'RoyalGiant_EV1': 'RoyalGiant',
-    'Ghost_EV1_Clone': 'Ghost',
-    'Ghost_EV1_Summon_Base': 'Ghost',
-    'Ghost_EV1_Summon_Left': 'Ghost',
-    'Ghost_EV1_Summon_Right': 'Ghost',
-    'GoblinCage_EV1_GoblinBrawler': 'GoblinBrawler',
-    'RoyalHog_EV1_Grounded': 'RoyalHog',
-    'SkeletonArmy_EV1_General_Base': 'Skeleton',
-    'SkeletonArmy_EV1_Spectral': 'Skeleton',
-    'Witch_EV1_Healing_Skeleton': 'Skeleton',
-    'Witch_EV1_Skeleton_Interval': 'Skeleton',
 }
 
 
@@ -222,6 +161,9 @@ class PolicyRuntime:
         if rtw_override is not None and bool(rtw_override) != bool(model.cfg.reserve_to_wait):
             from dataclasses import replace
             model.cfg = replace(model.cfg, reserve_to_wait=bool(rtw_override))
+        ckpt_lp = checkpoint.get('level_profile') if isinstance(checkpoint, dict) else None
+        c_lvls = ckpt_lp.get('card_levels') if isinstance(ckpt_lp, dict) else None
+        ckpt_target_level = int(round(float(np.median(c_lvls)))) if c_lvls else 11
         del checkpoint
         if ticks != 8:
             raise ValueError('Private-server controller requires 8-tick v3 policy')
@@ -246,6 +188,8 @@ class PolicyRuntime:
             args.tables,
             aliases=NULLS_OOD_ALIASES if getattr(args, 'ood_aliases', True) else None,
             allow_abilities=args.enable_abilities,
+            target_level=ckpt_target_level,
+            crforge_header_parity=True,
         )
         if adapter.vocab.names and len(adapter.vocab.names) != model.cfg.vocab_size:
             raise ValueError('Checkpoint and table vocabularies differ')

@@ -50,6 +50,7 @@ class LookaheadConfig:
     max_prior_penalty_nats: float = 2.5
     override_margin: float = 0.004
     threads: int = 6
+    generalist: bool = False
 
 
 def encode_bank_candidate(slot: int) -> int:
@@ -972,8 +973,9 @@ def select_macro_candidates(
     collector_card_ids: Sequence[int] = (),
     giant_card_ids: Sequence[int] = (),
     non_tank_card_ids: Sequence[int] = (),
+    generalist: bool = False,
 ) -> list[int]:
-    """Select up to `max_candidates` macro-distinct actions (WAIT + legal slots + front-tank + collector + bank + tactical)."""
+    """Select up to `max_candidates` macro-distinct actions (pure model-prior in generalist mode)."""
     if max_candidates < 1:
         raise ValueError("max_candidates must be positive")
     legal = np.asarray(legal_mask, dtype=bool).reshape(-1)
@@ -1003,7 +1005,7 @@ def select_macro_candidates(
         if legal[lo:hi].any():
             rel = int(np.argmax(masked_lp[lo:hi]))
             act = lo + rel
-            if not _is_engaged_global_spell(act, raw_obs, legal, schema, rage_card_ids=rage_card_ids):
+            if (not generalist) and (not _is_engaged_global_spell(act, raw_obs, legal, schema, rage_card_ids=rage_card_ids)):
                 # Rescue engaged push Rage or tower-swarm spell counters when raw argmax missed the cluster!
                 rescued = _engaged_push_rage_action(
                     slot, raw_obs, legal, schema, rage_card_ids=rage_card_ids, min_push_hp=700
@@ -1029,46 +1031,47 @@ def select_macro_candidates(
     if legal[0] and 0 not in candidates and elixir_bars < 9.8 and len(candidates) < max_candidates:
         candidates.append(0)
 
-    # Pass 1.2: Front-Tank Synergy (prioritize BANK_FOR_SLOT(Giant) when <1.5 bars short, then Giant/front-tank ahead of Sparky)
-    ft_acts, ft_bank_giant = _front_tank_candidates(
-        raw_obs,
-        legal,
-        masked_lp,
-        schema,
-        giant_card_ids=giant_card_ids,
-        non_tank_card_ids=non_tank_card_ids,
-    )
-    if include_bank_macros:
-        for g_slot in ft_bank_giant:
-            if len(candidates) >= max_candidates:
-                break
-            g_macro = encode_bank_candidate(g_slot)
-            if g_macro not in candidates:
-                candidates.append(g_macro)
-    for ft_act in ft_acts:
-        if len(candidates) >= max_candidates:
-            break
-        if ft_act not in candidates:
-            candidates.append(ft_act)
-
-    # Pass 1.25: Engaged-Push / Proactive Bridge-Push Rage (2-cost steamroll multiplier on Giant/Sparky waves!)
-    if rage_card_ids and len(candidates) < max_candidates:
-        for slot in range(hand_slots):
-            if len(candidates) >= max_candidates:
-                break
-            pr_act = _engaged_push_rage_action(
-                slot, raw_obs, legal, schema, rage_card_ids=rage_card_ids, min_push_hp=1200
-            )
-            if pr_act is not None and pr_act not in candidates:
-                candidates.append(pr_act)
-
-    # Pass 1.3: Safe behind-tower corner Elixir Collector on calm non-overtime boards (evaluated by 38-step deep MCTS!)
-    if collector_card_ids and len(candidates) < max_candidates:
-        col_act = _safe_collector_candidate(
-            raw_obs, legal, masked_lp, schema, collector_card_ids=collector_card_ids
+    if not generalist:
+        # Pass 1.2: Front-Tank Synergy (prioritize BANK_FOR_SLOT(Giant) when <1.5 bars short, then Giant/front-tank ahead of Sparky)
+        ft_acts, ft_bank_giant = _front_tank_candidates(
+            raw_obs,
+            legal,
+            masked_lp,
+            schema,
+            giant_card_ids=giant_card_ids,
+            non_tank_card_ids=non_tank_card_ids,
         )
-        if col_act is not None and col_act not in candidates:
-            candidates.append(col_act)
+        if include_bank_macros:
+            for g_slot in ft_bank_giant:
+                if len(candidates) >= max_candidates:
+                    break
+                g_macro = encode_bank_candidate(g_slot)
+                if g_macro not in candidates:
+                    candidates.append(g_macro)
+        for ft_act in ft_acts:
+            if len(candidates) >= max_candidates:
+                break
+            if ft_act not in candidates:
+                candidates.append(ft_act)
+
+        # Pass 1.25: Engaged-Push / Proactive Bridge-Push Rage (2-cost steamroll multiplier on Giant/Sparky waves!)
+        if rage_card_ids and len(candidates) < max_candidates:
+            for slot in range(hand_slots):
+                if len(candidates) >= max_candidates:
+                    break
+                pr_act = _engaged_push_rage_action(
+                    slot, raw_obs, legal, schema, rage_card_ids=rage_card_ids, min_push_hp=1200
+                )
+                if pr_act is not None and pr_act not in candidates:
+                    candidates.append(pr_act)
+
+        # Pass 1.3: Safe behind-tower corner Elixir Collector on calm non-overtime boards (evaluated by 38-step deep MCTS!)
+        if collector_card_ids and len(candidates) < max_candidates:
+            col_act = _safe_collector_candidate(
+                raw_obs, legal, masked_lp, schema, collector_card_ids=collector_card_ids
+            )
+            if col_act is not None and col_act not in candidates:
+                candidates.append(col_act)
 
     for _score, act, _slot in group_best:
         if len(candidates) >= max_candidates:
@@ -1085,27 +1088,28 @@ def select_macro_candidates(
             min_card_cost=bank_min_card_cost,
             max_deficit=bank_max_deficit,
         )
-        for slot in bank_slots[:3]:
+        for slot in bank_slots[: (2 if generalist else 3)]:
             if len(candidates) >= max_candidates:
                 break
             macro_act = encode_bank_candidate(slot)
             if macro_act not in candidates:
                 candidates.append(macro_act)
-        hold_slots = _hold_to_full_slots(
-            raw_obs,
-            legal,
-            schema,
-            min_card_cost=bank_min_card_cost,
-        )
-        for slot in hold_slots[:2]:
-            if len(candidates) >= max_candidates:
-                break
-            macro_act = encode_hold_full_candidate(slot)
-            if macro_act not in candidates:
-                candidates.append(macro_act)
+        if not generalist:
+            hold_slots = _hold_to_full_slots(
+                raw_obs,
+                legal,
+                schema,
+                min_card_cost=bank_min_card_cost,
+            )
+            for slot in hold_slots[:2]:
+                if len(candidates) >= max_candidates:
+                    break
+                macro_act = encode_hold_full_candidate(slot)
+                if macro_act not in candidates:
+                    candidates.append(macro_act)
 
     # Pass 1.8: add tactical defense (point-blank vs standoff) & alive/low-HP tower finisher proposals for simulator rollout evaluation
-    if len(candidates) < max_candidates:
+    if (not generalist) and len(candidates) < max_candidates:
         for tac_act in _tactical_spatial_candidates(
             raw_obs,
             legal,
@@ -1146,7 +1150,7 @@ def select_macro_candidates(
             depth_shift = np.abs(grid_r - r0) >= spatial_min_l1
             alt_scores = np.where(
                 far_mask,
-                masked_lp[lo:hi] + 0.35 * (opp_lane | depth_shift).astype(np.float64),
+                masked_lp[lo:hi] + (0.0 if generalist else 0.35 * (opp_lane | depth_shift).astype(np.float64)),
                 -np.inf,
             )
             alt_rel = int(np.argmax(alt_scores))
@@ -1154,7 +1158,7 @@ def select_macro_candidates(
             if (
                 legal[alt_act]
                 and alt_act not in candidates
-                and _is_engaged_global_spell(alt_act, raw_obs, legal, schema, rage_card_ids=rage_card_ids)
+                and (generalist or _is_engaged_global_spell(alt_act, raw_obs, legal, schema, rage_card_ids=rage_card_ids))
             ):
                 candidates.append(alt_act)
 
@@ -1183,7 +1187,7 @@ def should_trigger_search(
     lp_np = logp.detach().float().cpu().numpy().reshape(-1)
     masked_lp = np.where(legal, lp_np, -np.inf)
     default_action = _hierarchical_default_action(lp_np, legal, raw_obs, schema)
-    if default_action > 0 and not _is_engaged_global_spell(
+    if (not cfg.generalist) and default_action > 0 and not _is_engaged_global_spell(
         default_action, raw_obs, legal, schema, rage_card_ids=rage_card_ids
     ):
         return True
@@ -1205,7 +1209,7 @@ def should_trigger_search(
                 return True
 
     # Unconditional engaged / bridge-push Rage trigger at >=2.0 elixir
-    if avail >= 2.0 and rage_card_ids:
+    if (not cfg.generalist) and avail >= 2.0 and rage_card_ids:
         hand_slots = int(getattr(schema, "hand_slots", 4))
         for s_r in range(hand_slots):
             if (
@@ -1219,7 +1223,7 @@ def should_trigger_search(
     if avail >= cfg.trigger_elixir:
         return True
 
-    if avail >= 3.5:
+    if (not cfg.generalist) and avail >= 3.5:
         ft_acts, ft_bank_giant = _front_tank_candidates(
             raw_obs,
             legal,
@@ -1633,6 +1637,7 @@ class LookaheadPolicyStream:
                 collector_card_ids=self.collector_card_ids,
                 giant_card_ids=self.giant_card_ids,
                 non_tank_card_ids=self.non_tank_card_ids,
+                generalist=self.cfg.generalist,
             )
             if chosen_action != default_action and chosen_action >= 0 and chosen_action not in candidates:
                 candidates[0] = chosen_action
@@ -2097,7 +2102,7 @@ class LookaheadPolicyStream:
                 raw_priors.append(bank_prior)
             else:
                 p_val = float(lp_np[a])
-                if int(a) > 0 and not _is_engaged_global_spell(
+                if (not self.cfg.generalist) and int(a) > 0 and not _is_engaged_global_spell(
                     int(a), root_raw, saved_root_legal, schema, rage_card_ids=self.rage_card_ids
                 ):
                     p_val -= 4.0
@@ -2500,7 +2505,7 @@ def run_batched_lookahead(
                 raw_priors.append(bank_prior)
             else:
                 p_val = float(lp_np[a])
-                if int(a) > 0 and not _is_engaged_global_spell(
+                if (not cfg.generalist) and int(a) > 0 and not _is_engaged_global_spell(
                     int(a), r_raw, r_legal, schema, rage_card_ids=st.rage_card_ids
                 ):
                     p_val -= 4.0

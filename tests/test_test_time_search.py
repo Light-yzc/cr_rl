@@ -1228,13 +1228,67 @@ def test_critic_aligned_potential_eliminates_army_bias_and_critic_privileged_dro
         v_eval_priv, _ = critic.forward_state(h, e, m, enemy_priv=priv)
     assert not torch.allclose(v_no_priv, v_eval_priv)
 
+    assert critic.privileged_dropout == 0.0
     critic.train()
+    with torch.no_grad():
+        v_train_default, _ = critic.forward_state(h, e, m, enemy_priv=priv)
+    assert torch.allclose(v_train_default, v_eval_priv, atol=1e-6)
+
+    critic.privileged_dropout = 0.5
     with torch.no_grad():
         v_train_priv, _ = critic.forward_state(h, e, m, enemy_priv=priv)
     dropped_seq = (v_train_priv - v_no_priv).abs().amax(dim=-1) < 1e-6
-    kept_seq = (v_train_priv - v_eval_priv).abs().amax(dim=-1) < 1e-6
-    assert torch.equal(dropped_seq | kept_seq, torch.ones(b_sz, dtype=torch.bool))
+    kept_diff = (v_train_priv - v_no_priv).abs().amax(dim=-1) > 1e-4
+    assert torch.equal(dropped_seq ^ kept_diff, torch.ones(b_sz, dtype=torch.bool))
     assert 12 <= int(dropped_seq.sum().item()) <= 52
+
+
+def test_generalist_search_keeps_global_tower_cards_without_specialist_filter():
+    @dataclass
+    class _EntSchema(_DummySchema):
+        tile_units: int = 1000
+        width_units: int = 18000
+        height_units: int = 32000
+        entity: dict = None
+        kinds: dict = None
+        flags: dict = None
+
+        def __post_init__(self):
+            super().__post_init__()
+            self.entity = {"side": 0, "kind": 1, "x": 2, "y": 3, "hp": 4, "max_hp": 5, "flags": 6}
+            self.kinds = {"character": 1, "tower": 2, "projectile": 3, "area": 4}
+            self.flags = {"alive": 1, "building": 2}
+            # Full-HP enemy princess tower at (3.5, 25.5) with zero nearby troops (GoblinBarrel / Miner / Graveyard target!)
+            self._ents = np.array([[1, 2, 3500, 25500, 3052, 3052, 1]], dtype=np.int32)
+
+        def entities(self, _raw):
+            return self._ents
+
+    schema = _EntSchema()
+    obs = np.zeros(224, dtype=np.int32)
+    obs[2] = 60000  # 6.0 elixir
+
+    tiles = 18 * 32
+    legal = np.zeros(2307, dtype=bool)
+    legal[0] = True
+    legal[1 : 1 + tiles] = True  # Global-cast card in slot 0 (576 legal tiles)
+    legal[1 + tiles : 1 + tiles + 14 * 18] = True  # Normal own-side troop in slot 1
+
+    lp = np.full(2307, -12.0, dtype=np.float32)
+    lp[0] = -0.35
+    barrel_act = 1 + 25 * 18 + 3
+    lp[barrel_act] = -0.80
+    troop_act = 1 + tiles + 5 * 18 + 3
+    lp[troop_act] = -1.80
+    logp_t = torch.tensor(lp, dtype=torch.float32)
+
+    cands_spec = select_macro_candidates(logp_t, legal, obs, schema, max_candidates=4, generalist=False)
+    cands_gen = select_macro_candidates(logp_t, legal, obs, schema, max_candidates=4, generalist=True)
+    assert barrel_act not in cands_spec
+    assert barrel_act in cands_gen
+    assert cands_gen[0] == 0
+
+
 
 
 

@@ -46,9 +46,14 @@ def unfreeze_distill_heads(
     include_placement: bool = True,
     include_last_temporal: bool = True,
     temporal_blocks: int | None = None,
+    freeze_wait_head: bool = False,
 ) -> list[str]:
     """Unfreeze Actor readouts, spatial placement heads, and top temporal blocks (never `.anchor`)."""
-    readout_prefixes = ("wait_actor.", "slot_actor.", "ability_actor.", "wait_hand_gate.")
+    readout_prefixes = (
+        ("slot_actor.", "ability_actor.")
+        if freeze_wait_head
+        else ("wait_actor.", "slot_actor.", "ability_actor.", "wait_hand_gate.")
+    )
     has_lp = hasattr(actor, "learned_placement")
     tile_prefixes = ("learned_placement.",) if has_lp else ("tile_actor.", "tile_film.", "tile_spatial_gate")
     temporal_prefixes: tuple[str, ...] = ()
@@ -622,8 +627,8 @@ class LookaheadDistiller:
                 "GoblinGang",
             )
         )
-        # Boost Collector & Giant macro overrides (never over-amplify 2-cost Rage logits)
-        tactical_key_ids = set(collector_ids) | set(giant_ids)
+        # Boost Collector & Giant macro overrides only in specialist mode (never in 1,264-deck generalist mode)
+        tactical_key_ids = set() if cfg.generalist else (set(collector_ids) | set(giant_ids))
 
         streams: list[LookaheadPolicyStream] = []
         for g_idx, sp in enumerate(specs):
@@ -974,10 +979,10 @@ class LookaheadDistiller:
                 keep_arr,
                 np.asarray(traj_searched[g_idx], dtype=bool),
                 np.asarray(traj_overridden[g_idx], dtype=bool),
-                override_boost=1.8,
+                override_boost=1.25 if cfg.generalist else 1.8,
                 bank_wait_mask=np.asarray(traj_bank_wait[g_idx], dtype=bool),
                 adverse_mask=np.asarray(traj_adverse[g_idx], dtype=bool),
-                tactical_boost_mask=np.asarray(traj_tactical_boost[g_idx], dtype=bool),
+                tactical_boost_mask=None if cfg.generalist else np.asarray(traj_tactical_boost[g_idx], dtype=bool),
                 override_only=contested_adverse,
                 pure_override=not contested_adverse,
                 score_gains=np.asarray(traj_gains[g_idx], dtype=np.float32),
@@ -1036,6 +1041,7 @@ class LookaheadDistiller:
         min_admitted_episodes: int | None = None,
         ppo_optimizer=None,
         reward_config=None,
+        generalist: bool = False,
     ) -> dict:
         if not probes or not any(np.any(ep["actor_keep"]) for ep in probes):
             return dict(ran=False, reason="no_ppo_choice_probes")
@@ -1075,6 +1081,7 @@ class LookaheadDistiller:
             prior_weight=0.005,
             override_margin=float(override_margin),
             threads=max(2, int(threads)),
+            generalist=bool(generalist),
         )
         total_games = max(1, int(games))
         n_play = min(total_games, max(1, int(parallel_games)))
@@ -1264,8 +1271,9 @@ class LookaheadDistiller:
             chosen_entries = [eligible[int(i)] for i in chosen_idx]
         distill_eps, distill_w = self._load_episodes(chosen_entries)
 
-        anchor_probes = list(probes[: min(len(probes), max(2, k_distill // 2))])
-        anchor_w = [0.05 * probe_anchor_weights(ep) for ep in anchor_probes]
+        anchor_probes = list(probes[: min(len(probes), max(4 if generalist else 2, k_distill // 2))])
+        anchor_scale = 0.15 if generalist else 0.05
+        anchor_w = [anchor_scale * probe_anchor_weights(ep) for ep in anchor_probes]
         train_eps = distill_eps + anchor_probes
         train_w = distill_w + anchor_w
 
@@ -1284,6 +1292,7 @@ class LookaheadDistiller:
                 include_placement=include_placement,
                 include_last_temporal=include_last_temporal,
                 temporal_blocks=temporal_blocks,
+                freeze_wait_head=bool(generalist),
             )
             originals = {name: parameters[name].detach().clone() for name in names}
             readout_params = [
@@ -1342,9 +1351,10 @@ class LookaheadDistiller:
                     if getattr(getattr(actor, "cfg", None), "reserve_to_wait", False)
                     else MAX_DISTILL_MEAN_P_WAIT
                 )
+                eff_wait_drift = 0.011 if generalist else MAX_DISTILL_WAIT_DRIFT
                 if (
                     wait_delta > MAX_DISTILL_WAIT_UPWARD
-                    or wait_delta < -MAX_DISTILL_WAIT_DRIFT
+                    or wait_delta < -eff_wait_drift
                     or (wait_delta > 0.0 and cand_probe["mean_p_wait"] > max_mean_p_wait)
                     or (wait_delta < 0.0 and cand_probe["mean_p_wait"] < MIN_DISTILL_MEAN_P_WAIT)
                 ):

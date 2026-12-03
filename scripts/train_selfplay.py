@@ -1537,6 +1537,12 @@ def main() -> None:
         default=0.0,
         help="KL penalty coefficient toward the frozen BC anchor model",
     )
+    parser.add_argument(
+        "--anchor-kl-deadzone",
+        type=float,
+        default=0.0,
+        help="Hinge deadzone margin for BC anchor KL (0 penalty when chunk anchor_kl <= deadzone)",
+    )
     parser.add_argument("--target-kl", type=float, default=0.02)
     parser.add_argument("--actor-choice-only", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--target-card-kl", type=float)
@@ -1616,6 +1622,12 @@ def main() -> None:
     parser.add_argument("--init-from-bc", type=Path)
     parser.add_argument("--bc-anchor", type=Path,
                         help="v3 fixed BC opponent anchor (defaults to the v3 best.pt)")
+    parser.add_argument("--kl-anchor", type=Path, default=None,
+                        help="Optional separate v3 KL trust-region anchor (e.g. Pareto magnet checkpoint)")
+    parser.add_argument("--ema-decay", type=float, default=0.0,
+                        help="Optional per-update FP32 Polyak-Ruppert EMA decay in (0, 1) for actor weights")
+    parser.add_argument("--opponent-tile-argmax", action=argparse.BooleanOptionalAction, default=False,
+                        help="Step frozen rollout opponents with factorized_sample (tile_mode='argmax') for exact eval parity")
     parser.add_argument("--decks", type=Path)
     parser.add_argument(
         "--expand-decks", type=Path, help="Explicit append-only v2 resume curriculum"
@@ -1713,6 +1725,12 @@ def main() -> None:
         action=argparse.BooleanOptionalAction,
         default=True,
         help='Unfreeze spatial placement head during lookahead distillation (disable to lock tile precision)',
+    )
+    parser.add_argument(
+        '--lookahead-distill-generalist',
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help='Pure model-prior AlphaZero search across all 1,264 decks (no specialist heuristics, frozen wait_actor)',
     )
     parser.add_argument(
         '--tower-troop-mixture',
@@ -2022,6 +2040,8 @@ def main() -> None:
         parser.error("Actor KL and initial log-prob limits must be finite and positive")
     if not np.isfinite(args.anchor_kl_coef) or args.anchor_kl_coef < 0:
         parser.error("--anchor-kl-coef must be finite and nonnegative")
+    if not np.isfinite(args.anchor_kl_deadzone) or args.anchor_kl_deadzone < 0:
+        parser.error("--anchor-kl-deadzone must be finite and nonnegative")
     if not v2_or_v3 and (
         args.actor_choice_only
         or args.target_card_kl is not None

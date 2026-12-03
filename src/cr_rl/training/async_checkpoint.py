@@ -58,6 +58,15 @@ def write_checkpoint_files(out, payload, pool, update):
         'model', 'config', 'temporal_config', 'learned_placement_definition',
         'model_architecture_version', 'decision_ticks', 'updates', 'backend_commit',
         'data_version', 'content_sha', 'level_profile')}, export, fsync=False)
+    if payload.get('ema_model') is not None:
+        ema_export = out / 'ema_actor_export.tmp.pt'
+        ema_dict = {key: payload[key] for key in (
+            'config', 'temporal_config', 'learned_placement_definition',
+            'model_architecture_version', 'decision_ticks', 'updates', 'backend_commit',
+            'data_version', 'content_sha', 'level_profile')}
+        ema_dict['model'] = payload['ema_model']
+        streaming_torch_save(ema_dict, ema_export, fsync=False)
+        ema_export.replace(out / 'ema_actor_export.pt')
     # Only announce a complete local pair. Publication waits for this job's result.
     export.replace(out / 'actor_export.pt')
     temporary.replace(out / 'ppo_latest.pt')

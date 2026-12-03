@@ -28,7 +28,7 @@ def freeze_publication_files(local, update):
     snapshot = local / '.publication_snapshots' / f'update_{update:06d}'
     snapshot.mkdir(parents=True)
     try:
-        for name in ('ppo_latest.pt', 'actor_export.pt'):
+        for name in ('ppo_latest.pt', 'actor_export.pt', 'ema_actor_export.pt'):
             if (local / name).exists():
                 _link_or_copy(local / name, snapshot / name)
         for source in (local / 'macro_search_buffer').glob('combo_*.npz'):

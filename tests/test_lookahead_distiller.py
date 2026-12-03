@@ -497,3 +497,12 @@ def test_min_admitted_episodes_and_ppo_variance_preconditioning(tmp_path: Path, 
         for k, v_orig in st_orig.items():
             assert torch.equal(ppo_opt.state[p][k], v_orig)
 
+    # Verify generalist freeze_wait_head keeps wait_actor and wait_hand_gate strictly frozen!
+    names_gen = ld.unfreeze_distill_heads(actor, include_placement=True, include_last_temporal=True, freeze_wait_head=True)
+    assert not any(n.startswith(("wait_actor.", "wait_hand_gate.")) for n in names_gen)
+    assert any(n.startswith("slot_actor.") for n in names_gen)
+    for n, p in actor.named_parameters():
+        if n.startswith(("wait_actor.", "wait_hand_gate.")):
+            assert not p.requires_grad
+
+

@@ -78,3 +78,35 @@ def test_search_shard_survives_publication_and_ssd_restore(tmp_path, dirname, fi
     publish_snapshot(snapshot, destination, 12)
     restore_latest(destination, restored)
     assert (restored / dirname / shard.name).read_bytes() == b'admitted search trajectory'
+
+
+def test_ema_actor_export_survives_async_snapshot_and_restore(tmp_path):
+    from cr_rl.training.async_publication import freeze_publication_files
+
+    local = tmp_path / 'local'
+    (local / 'rollouts').mkdir(parents=True)
+    (local / 'opponent_pool.json').write_text('{"entries":[]}')
+    (local / 'ppo_latest.pt').write_bytes(b'checkpoint')
+    (local / 'actor_export.pt').write_bytes(b'raw-actor')
+    (local / 'ema_actor_export.pt').write_bytes(b'ema-actor')
+    snapshot = freeze_publication_files(local, 20)
+    destination = tmp_path / 'drive'
+    restored = tmp_path / 'restored'
+    publish_snapshot(snapshot, destination, 20)
+    assert (destination / 'generations/update_000020/ema_actor_export.pt').read_bytes() == b'ema-actor'
+    restore_latest(destination, restored)
+    assert (restored / 'ema_actor_export.pt').read_bytes() == b'ema-actor'
+
+
+def test_publish_snapshot_resolves_relative_opponent_paths_regardless_of_cwd(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    snapshot = tmp_path / 'nested' / 'run_dir'
+    (snapshot / 'opponents').mkdir(parents=True)
+    (snapshot / 'opponents' / 'opponent_000000.pt').write_bytes(b'anchor-weights')
+    (snapshot / 'ppo_latest.pt').write_bytes(b'ppo-ckpt')
+    (snapshot / 'opponent_pool.json').write_text(
+        json.dumps({'entries': [{'checkpoint': 'opponents/opponent_000000.pt'}]})
+    )
+    destination = tmp_path / 'published'
+    publish_snapshot(snapshot, destination, 100)
+    assert (destination / 'opponents' / 'opponent_000000.pt').read_bytes() == b'anchor-weights'
