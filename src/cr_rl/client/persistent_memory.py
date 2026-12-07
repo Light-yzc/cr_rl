@@ -54,7 +54,7 @@ class PersistentAdbMemReader(BoundedAdbMemReader):
             self.close()
             raise TimeoutError('Read-only transport deadline exceeded') from None
 
-    def _fetch(self,pages):
+    def _fetch(self,pages,*,ignore_errors=False):
         if not pages:return
         self.poll_exchanges=getattr(self,'poll_exchanges',0)+1
         self._charge(len(pages)*4096)
@@ -74,10 +74,15 @@ class PersistentAdbMemReader(BoundedAdbMemReader):
             return values,errors
         values,errors=self._bounded(exchange)
         self._page_cache.update(values)
-        if errors:
+        if errors and not ignore_errors:
             address,status=errors[0]
             error_type=UnmappedGamePageError if status in (errno.EIO,errno.EFAULT) else OSError
             raise error_type(status,f'Unmapped or changed game page at {address:#x}')
+
+    def prefetch_pages_speculative(self,addrs):
+        pages=sorted({(a&_PTR_MASK)&~4095 for a in addrs if is_ptr(a)}-self._page_cache.keys())
+        if pages:
+            self._fetch(pages[:256],ignore_errors=True)
 
     def prefetch_pages(self,addrs):
         pages=sorted({(a&_PTR_MASK)&~4095 for a in addrs if is_ptr(a)}-self._page_cache.keys())

@@ -53,6 +53,11 @@ _IGNORED_VISUAL_ENTITIES: frozenset[str] = frozenset({
     "DummyKingTower2",
     "DummyKingTower3",
     "DummyKingTowerAnarchy",
+    "TowerPrincess",
+    "TowerCannoneer",
+    "TowerKnifeThrower",
+    "Chef",
+    "MinionHorde_EV1_Hide_Glow_Filter",
 })
 _IGNORED_VISUAL_SUFFIXES: tuple[str, ...] = ("Deco", "_visual_dummy", "_DummyBuilding")
 
@@ -401,11 +406,11 @@ class NullsToSchemaV4Adapter:
     def normalize_name(self, raw_name: str | None) -> str | None:
         if not raw_name:
             return None
-        if raw_name in self.vocab.name_to_id or raw_name in self.catalog.cards:
-            return raw_name
         mapped = self.aliases.get(raw_name, raw_name)
         if mapped in self.vocab.name_to_id or mapped in self.catalog.cards:
             return mapped
+        if raw_name in self.vocab.name_to_id or raw_name in self.catalog.cards:
+            return raw_name
         self.unmatched_names.add(raw_name)
         return mapped
 
@@ -588,11 +593,9 @@ class NullsToSchemaV4Adapter:
             need = self._evo_need.get(dname or "", 0)
             if dc.evolution_count is None:
                 o[SchemaV4.H_DECK_EVOLUTION + k] = SchemaV4.UNKNOWN
-            elif (sf & SchemaV4.SLOT_EVOLUTION) and need > 0 and (dc.slot_flags & SchemaV4.SLOT_EVOLUTION):
-                o[SchemaV4.H_DECK_EVOLUTION + k] = max(dc.evolution_count, need)
             else:
                 o[SchemaV4.H_DECK_EVOLUTION + k] = (
-                    min(need, dc.evolution_count) if need > 0 else dc.evolution_count
+                    min(need, max(0, int(dc.evolution_count))) if need > 0 else max(0, int(dc.evolution_count))
                 )
 
         for k in range(SchemaV4.HAND_SLOTS):

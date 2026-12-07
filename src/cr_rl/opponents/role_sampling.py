@@ -8,10 +8,31 @@ import numpy as np
 FROZEN_VERSION_BASE = 1 << 30
 
 
-def pfsp_probabilities(pool, candidates, own_deck, enemy_deck, learner_version, *, exponent=2.5):
-    scores = np.asarray([pool.score_for(e, own_deck, enemy_deck, learner_version) for e in candidates])
-    weights = np.maximum(1.0 - scores, 1e-3) ** exponent
-    return (1 - pool.uniform_mix) * weights / weights.sum() + pool.uniform_mix / len(weights)
+def pfsp_probabilities(
+    pool,
+    candidates,
+    own_deck,
+    enemy_deck,
+    learner_version,
+    *,
+    exponent=2.5,
+    variance_mix: float = 0.0,
+):
+    scores = np.asarray(
+        [pool.score_for(e, own_deck, enemy_deck, learner_version) for e in candidates],
+        dtype=np.float64,
+    )
+    hard_w = np.maximum(1.0 - scores, 1e-3) ** exponent
+    hard_w = hard_w / max(float(hard_w.sum()), 1e-12)
+    vmix = float(np.clip(variance_mix, 0.0, 1.0))
+    if vmix > 0.0:
+        clipped_p = np.clip(scores, 0.02, 0.98)
+        var_w = clipped_p * (1.0 - clipped_p)
+        var_w = var_w / max(float(var_w.sum()), 1e-12)
+        weights = (1.0 - vmix) * hard_w + vmix * var_w
+    else:
+        weights = hard_w
+    return (1 - pool.uniform_mix) * weights / max(float(weights.sum()), 1e-12) + pool.uniform_mix / len(weights)
 
 
 def historical_policy_id(generation):
@@ -45,11 +66,14 @@ class RoleMixture:
     current: float = 0.30
     historical: float = 0.50
     anchor: float = 0.20
+    pfsp_variance_mix: float = 0.0
 
     def __post_init__(self):
         values = (self.current, self.historical, self.anchor)
         if not all(np.isfinite(v) and v >= 0 for v in values) or not np.isclose(sum(values), 1):
             raise ValueError("Role fractions must be finite, nonnegative and sum to one")
+        if not (np.isfinite(self.pfsp_variance_mix) and 0.0 <= self.pfsp_variance_mix <= 1.0):
+            raise ValueError("pfsp_variance_mix must be finite and in [0, 1]")
 
     def state_dict(self):
         return asdict(self)
@@ -79,6 +103,13 @@ class RoleMixture:
             candidates = [e for e in pool.entries if e.role == actual]
         if not candidates:
             raise ValueError("Role league requires a frozen BC anchor")
-        probabilities = pfsp_probabilities(pool, candidates, own_deck, enemy_deck, learner_version,
-                                           exponent=2.5 if actual == "historical" else 1.0)
+        probabilities = pfsp_probabilities(
+            pool,
+            candidates,
+            own_deck,
+            enemy_deck,
+            learner_version,
+            exponent=2.5 if actual == "historical" else 1.0,
+            variance_mix=self.pfsp_variance_mix if actual == "historical" else 0.0,
+        )
         return candidates[int(rng.choice(len(candidates), p=probabilities))], requested, actual

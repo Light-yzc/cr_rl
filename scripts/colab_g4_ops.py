@@ -33,8 +33,11 @@ import zlib
 DEFAULT_RUN_NAME = "longrun_plan_b_sym32_v1"
 HIST_SEARCH_RUN = "longrun_plan_b_bc1264_v3d_hist_search"
 SEED_SOURCE_RUN_NAME = "longrun_sparky_u1740_deepmcts"
+COLAB_RPC_LOCK_PATH = Path(__file__).resolve().parents[1] / "artifacts" / "v8_largebatch" / ".colab_rpc.lock"
+RPC_NOTEBOOK_NAME = "g4_work.ipynb"
 
 OVERLAY_SYNC_RELPATHS: tuple[str, ...] = (
+    "src/cr_rl/checkpoint_io.py",
     "src/cr_rl/client/action_selection.py",
     "src/cr_rl/client/adb_actions.py",
     "src/cr_rl/client/live_control.py",
@@ -42,14 +45,30 @@ OVERLAY_SYNC_RELPATHS: tuple[str, ...] = (
     "src/cr_rl/envs/crforge.py",
     "src/cr_rl/models/kda_triton.py",
     "src/cr_rl/models/gqa_triton.py",
+    "src/cr_rl/models/entity_triton.py",
+    "src/cr_rl/models/rollout_turbo.py",
     "src/cr_rl/models/policy.py",
     "src/cr_rl/models/rollout_frame_graph.py",
+    "src/cr_rl/models/unit_physics_v4.py",
+    "src/cr_rl/models/closed_loop_head.py",
+    "src/cr_rl/models/critic_value_head.py",
     "src/cr_rl/models/state_policy.py",
+    "docs/TRAINING_LESSONS_AND_REDLINES_20261207.md",
+    "docs/MAC_MIGRATION_HANDOFF_20261208.md",
+    "scripts/mac_cloud_monitor.py",
     "src/cr_rl/models/state_temporal.py",
+    "src/cr_rl/models/learned_placement.py",
     "src/cr_rl/opponents/bootstrap.py",
     "src/cr_rl/opponents/league.py",
     "src/cr_rl/training/ppo.py",
+    "src/cr_rl/training/advantages.py",
+    "src/cr_rl/training/adaptive_kl.py",
+    "scripts/run_g4_v8_longrun.py",
+    "src/cr_rl/training/async_checkpoint.py",
     "src/cr_rl/training/async_publication.py",
+    "src/cr_rl/training/fast_publication.py",
+    "src/cr_rl/training/host_memory.py",
+    "src/cr_rl/training/persistence.py",
     "src/cr_rl/training/deck_augmentation.py",
     "src/cr_rl/training/expert_bc.py",
     "src/cr_rl/training/expert_bc_plan_b.py",
@@ -65,6 +84,7 @@ OVERLAY_SYNC_RELPATHS: tuple[str, ...] = (
     "scripts/build_live_replay_starts.py",
     "scripts/evaluate_state_policy.py",
     "scripts/evaluate_plan_b_checkpoint.py",
+    "configs/decks_curated_100.yaml",
     "scripts/run_g4_v4_warp_generalist.py",
     "scripts/run_g4_v4b_warp_high_ev.py",
     "scripts/run_g4_v5_iterated_warp.py",
@@ -131,56 +151,78 @@ def _connect_existing_colab():
     headers = {"X-Colab-Runtime-Proxy-Token": rpi.token, "X-Colab-Client-Agent": "vscode"}
     params = {"authuser": "0", "colab-runtime-proxy-token": rpi.token}
 
-    prev = state.store.get(sname)
-    sessions = _ssl_retry(
-        lambda: http.get(base_url + "/api/sessions", headers=headers, params=params, timeout=20).json()
-    )
-    live_ids = [(x.get("kernel") or {}).get("id") for x in sessions if (x.get("kernel") or {}).get("id")]
-    if prev and prev.endpoint == chosen.endpoint and prev.kernel_id in live_ids:
-        kid = prev.kernel_id
-    elif live_ids:
-        kid = live_ids[-1]
-    else:
+    import filelock
+
+    COLAB_RPC_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    rpc_lock = filelock.FileLock(str(COLAB_RPC_LOCK_PATH), timeout=120)
+
+    def _ensure_dedicated_rpc_kernel(force_new: bool = False) -> str:
+        sessions = _ssl_retry(
+            lambda: http.get(base_url + "/api/sessions", headers=headers, params=params, timeout=20).json()
+        )
+        if not force_new:
+            rpc_kids = [
+                (x.get("kernel") or {}).get("id")
+                for x in sessions
+                if (x.get("name") == RPC_NOTEBOOK_NAME or x.get("path") == RPC_NOTEBOOK_NAME)
+                and (x.get("kernel") or {}).get("id")
+                and (x.get("kernel") or {}).get("execution_state") not in ("dead", "restarting")
+            ]
+            if rpc_kids:
+                return rpc_kids[-1]
+        else:
+            for x in sessions:
+                if x.get("name") == RPC_NOTEBOOK_NAME and x.get("id"):
+                    try:
+                        http.delete(base_url + f"/api/sessions/{x['id']}", headers=headers, params=params, timeout=10)
+                    except Exception:
+                        pass
         created = _ssl_retry(
             lambda: http.post(
                 base_url + "/api/sessions",
                 headers=headers,
                 params=params,
                 json={
-                    "path": "g4_work.ipynb",
+                    "path": RPC_NOTEBOOK_NAME,
                     "type": "notebook",
-                    "name": "g4_work.ipynb",
+                    "name": RPC_NOTEBOOK_NAME,
                     "kernel": {"name": "python3"},
                 },
                 timeout=25,
             ).json()
         )
-        kid = created["kernel"]["id"]
+        return created["kernel"]["id"]
 
-    sess = SessionState(
-        name=sname,
-        token=rpi.token,
-        url=rpi.url,
-        endpoint=chosen.endpoint,
-        token_expires_at=rpi.expires_at(),
-        variant="GPU",
-        accelerator=acc_val,
-        machine_shape=chosen.machine_shape.name,
-        kernel_id=kid,
-    )
-    state.store.add(sess)
+    with rpc_lock:
+        kid = _ensure_dedicated_rpc_kernel(force_new=False)
+        sess = SessionState(
+            name=sname,
+            token=rpi.token,
+            url=rpi.url,
+            endpoint=chosen.endpoint,
+            token_expires_at=rpi.expires_at(),
+            variant="GPU",
+            accelerator=acc_val,
+            machine_shape=chosen.machine_shape.name,
+            kernel_id=kid,
+        )
+        state.store.add(sess)
 
     def _exec(code: str, timeout_sec: int = 60) -> str:
         for attempt in range(1, 5):
             try:
-                rt = ColabRuntime(
-                    sess.url,
-                    sess.token,
-                    session_name=sess.name,
-                    history=state.history,
-                    kernel_id=sess.kernel_id,
-                )
-                res = rt.execute_code(code, allow_stdin=False, timeout=timeout_sec)
+                with rpc_lock:
+                    rt = ColabRuntime(
+                        sess.url,
+                        sess.token,
+                        session_name=sess.name,
+                        history=state.history,
+                        kernel_id=sess.kernel_id,
+                    )
+                    try:
+                        res = rt.execute_code(code, allow_stdin=False, timeout=timeout_sec)
+                    finally:
+                        rt.stop(shutdown_kernel=False)
                 if hasattr(res, "stdout"):
                     out = res.stdout or ""
                     err = getattr(res, "stderr", "") or ""
@@ -206,7 +248,13 @@ def _connect_existing_colab():
             except Exception:
                 if attempt == 4:
                     raise
-                time.sleep(2 * attempt)
+                try:
+                    with rpc_lock:
+                        sess.kernel_id = _ensure_dedicated_rpc_kernel(force_new=(attempt >= 2))
+                        state.store.add(sess)
+                except Exception:
+                    pass
+                time.sleep(1.5 * attempt)
         return ""
 
     return {
@@ -257,7 +305,16 @@ pids = []
 for p in Path("/proc").glob("[0-9]*/cmdline"):
     try:
         cmd = p.read_bytes().decode("utf-8", "replace").replace("\\x00", " ")
-        if "train_selfplay.py" in cmd or "cr_train_pipeline.py" in cmd:
+        if any(
+            kw in cmd
+            for kw in (
+                "train_selfplay",
+                "cr_train_pipeline.py",
+                "run_g4_",
+                "evaluate_plan_b_checkpoint.py",
+                "evaluate_state_policy.py",
+            )
+        ):
             pids.append((int(p.parent.name), cmd[:160]))
     except Exception:
         pass
@@ -1160,17 +1217,23 @@ import torch
 
 RUN = Path("/content/crrl_training/runs") / {args.run!r}
 DRV_RUN = Path("/content/drive/MyDrive/cr_rl_ppo/training") / {args.run!r}
-latest_src = RUN / "actor_export.pt"
+import sys as _sys
+_sys.path.insert(0, "/content/crrl_training/src")
+from cr_rl.checkpoint_io import load_checkpoint_header, resolve_checkpoint_path
+
+latest_src = resolve_checkpoint_path(RUN / "actor_export.safetensors")
 if not latest_src.is_file() and (DRV_RUN / "latest.json").is_file():
     rel_act = json.loads((DRV_RUN / "latest.json").read_text()).get("actor")
-    if rel_act and (DRV_RUN / rel_act).is_file():
-        latest_src = DRV_RUN / rel_act
-best_src = RUN / "actor_best_val.pt"
-if not best_src.is_file() and (DRV_RUN / "best_validation/actor_best_val.pt").is_file():
-    best_src = DRV_RUN / "best_validation/actor_best_val.pt"
-ema_src = RUN / "ema_actor_export.pt"
-if not ema_src.is_file() and (DRV_RUN / "ema_actor_export.pt").is_file():
-    ema_src = DRV_RUN / "ema_actor_export.pt"
+    if rel_act and resolve_checkpoint_path(DRV_RUN / rel_act).is_file():
+        latest_src = resolve_checkpoint_path(DRV_RUN / rel_act)
+best_src = resolve_checkpoint_path(RUN / "piton/actor_piton.safetensors")
+if not best_src.is_file():
+    best_src = resolve_checkpoint_path(RUN / "actor_best_val.safetensors")
+if not best_src.is_file() and resolve_checkpoint_path(DRV_RUN / "best_validation/actor_best_val.safetensors").is_file():
+    best_src = resolve_checkpoint_path(DRV_RUN / "best_validation/actor_best_val.safetensors")
+ema_src = resolve_checkpoint_path(RUN / "ema_actor_export.safetensors")
+if not ema_src.is_file() and resolve_checkpoint_path(DRV_RUN / "ema_actor_export.safetensors").is_file():
+    ema_src = resolve_checkpoint_path(DRV_RUN / "ema_actor_export.safetensors")
 STAGE = Path("/content/crrl_dl_stage")
 if STAGE.exists():
     shutil.rmtree(STAGE)
@@ -1191,11 +1254,16 @@ manifest = {{}}
 for tag, src in [("latest", latest_src), ("best_val", best_src), ("ema", ema_src)]:
     if not src.is_file():
         continue
-    snap = STAGE / f"{{tag}}_full.tmp"
+    snap = STAGE / f"{{tag}}_full{{src.suffix}}"
     shutil.copyfile(src, snap)
-    hdr = torch.load(snap, map_location="cpu", weights_only=False, mmap=True)
+    sc_src = src.with_suffix(".meta.json")
+    if src.suffix == ".safetensors" and sc_src.is_file():
+        shutil.copyfile(sc_src, snap.with_suffix(".meta.json"))
+    hdr = load_checkpoint_header(snap)
     upd = int(hdr.get("updates", hdr.get("update", -1)))
     del hdr
+    if snap.with_suffix(".meta.json").is_file():
+        snap.with_suffix(".meta.json").unlink()
     raw_bytes = snap.read_bytes()
     snap.unlink()
     full_sha = hashlib.sha256(raw_bytes).hexdigest()
@@ -1209,6 +1277,7 @@ for tag, src in [("latest", latest_src), ("best_val", best_src), ("ema", ema_src
         chunks.append((cname, len(part), hashlib.sha256(part).hexdigest()))
     manifest[tag] = {{
         "update": upd,
+        "ext": src.suffix or ".safetensors",
         "raw_size": int(src.stat().st_size),
         "comp_size": len(comp),
         "sha256": full_sha,
@@ -1264,9 +1333,10 @@ print("MANIFEST_JSON:" + json.dumps(manifest))
 
     saved_paths = {}
     for tag, meta in manifest.items():
-        dst = out_dir / f"actor_{tag}_u{meta['update']:04d}.pt"
-        alias_name = "actor_best_val.pt" if tag == "best_val" else ("actor_ema.pt" if tag == "ema" else "actor_latest.pt")
-        alias = out_dir / alias_name
+        ext = meta.get("ext", ".safetensors")
+        dst = out_dir / f"actor_{tag}_u{meta['update']:04d}{ext}"
+        alias_stem = "actor_best_val" if tag == "best_val" else ("actor_ema" if tag == "ema" else "actor_latest")
+        alias = out_dir / f"{alias_stem}{ext}"
         if dst.is_file() and dst.stat().st_size == meta["raw_size"]:
             if hashlib.sha256(dst.read_bytes()).hexdigest() == meta["sha256"]:
                 if not alias.is_file() or alias.stat().st_size != meta["raw_size"]:
@@ -1288,10 +1358,10 @@ print("MANIFEST_JSON:" + json.dumps(manifest))
         del comp_bytes
         if hashlib.sha256(raw_bytes).hexdigest() != meta["sha256"]:
             raise RuntimeError(f"Full SHA256 mismatch for {tag}")
-        dst = out_dir / f"actor_{tag}_u{meta['update']:04d}.pt"
-        alias_name = "actor_best_val.pt" if tag == "best_val" else ("actor_ema.pt" if tag == "ema" else "actor_latest.pt")
-        alias = out_dir / alias_name
-        tmp = dst.with_suffix(".pt.tmp")
+        dst = out_dir / f"actor_{tag}_u{meta['update']:04d}{ext}"
+        alias_stem = "actor_best_val" if tag == "best_val" else ("actor_ema" if tag == "ema" else "actor_latest")
+        alias = out_dir / f"{alias_stem}{ext}"
+        tmp = dst.with_name(dst.name + ".tmp")
         tmp.write_bytes(raw_bytes)
         del raw_bytes
         tmp.replace(dst)

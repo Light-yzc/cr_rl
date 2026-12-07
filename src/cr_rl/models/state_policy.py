@@ -1,6 +1,7 @@
 """Versioned, episode-state actor and critic using KDA and full-history grouped attention."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
 import os
 
@@ -10,6 +11,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint as activation_checkpoint
 
+from .closed_loop_head import CriticOmniscientMatchupHead
+from .critic_value_head import CriticDualDistributionalHead
 from .policy import ActorCritic, HistoryEncoder, ModelConfig, spatial_features
 from .rollout_frame_graph import RolloutFrameGraphs
 from .state_temporal import GQAState, KDAState, StateTemporalConfig, StateTemporalCore, TemporalState
@@ -124,9 +127,14 @@ class _RecurrentStateMixin:
             if (self.rollout_graphs is not None and steps == 1 and flat_h.is_cuda
                     and not self.training and not torch.is_grad_enabled()):
                 summary, token = self.rollout_graphs.encode(self, flat_h[rows], flat_e[rows], encoder_mask[rows])
-            else:
+            elif need_tokens:
                 summary, token = self._activation_forward(self.encode_frames,
                     flat_h[rows], flat_e[rows], encoder_mask[rows])
+            else:
+                def _enc_notok(h_, e_, m_):
+                    return self.encode_frames(h_, e_, m_, need_tokens=False)[0]
+                summary = self._activation_forward(_enc_notok, flat_h[rows], flat_e[rows], encoder_mask[rows])
+                token = None
             if real_frames is not None and frame_rows is None:
                 padding = ~real_frames[start : start + self.frame_microbatch]
                 summary = summary.masked_fill(padding[:, None], 0)
@@ -144,9 +152,16 @@ class _RecurrentStateMixin:
         summary = summary.reshape(batch, steps, -1)
         self.temporal.gradient_checkpointing = bool(getattr(self, "gradient_checkpointing", False))
         self.temporal.checkpoint_kda_chunks = getattr(self, "temporal_checkpoint_mode", "nested") == "nested"
-        temporal, next_temporal = self.temporal.prefill(
-            self.to_temporal(summary), state=state.temporal, time_mask=time_mask
-        )
+        if getattr(self, "ppo_actor_temporal_fp16", False) and summary.is_cuda:
+            with torch.autocast(device_type="cuda", dtype=torch.float16):
+                temporal, next_temporal = self.temporal.prefill(
+                    self.to_temporal(summary), state=state.temporal, time_mask=time_mask
+                )
+            temporal = temporal.float()
+        else:
+            temporal, next_temporal = self.temporal.prefill(
+                self.to_temporal(summary), state=state.temporal, time_mask=time_mask
+            )
         context = temporal.reshape(batch * steps, -1)
         memory = PolicyMemory(next_temporal, id(self), self.memory_generation)
         return context, token, flat_e, flat_m, memory, batch, steps, single, real_frames
@@ -206,14 +221,26 @@ class StateActorCritic(_RecurrentStateMixin, ActorCritic):
             hand_card_ids = torch.full((batch, steps, 4), -1, dtype=torch.long,
                                        device=header.device)
         hands = hand_card_ids.reshape(batch * steps, 4)
+        legal = (torch.ones(batch*steps,self.cfg.action_count,dtype=torch.bool,device=header.device)
+                 if legal_action_mask is None else legal_action_mask.reshape(batch*steps,-1).bool())
+        tile_leg_all = legal[:, 1:2305].reshape(batch * steps, 4, 576)
         card_features = self.card_embedding((hands.long()+1).clamp(0,self.cfg.vocab_size))
         card_features = card_features + self.card_slot_embedding
         context_slots = context[:, None].expand(-1,4,-1)
-        slots = self.slot_actor(torch.cat((context_slots,card_features),-1)).squeeze(-1)
-        wait = self.wait_actor(context) + self.wait_hand_residual(header.reshape(batch*steps, -1), slots, hands)
-        cards = torch.cat((wait,slots,self.ability_actor(context)),-1)
-        legal = (torch.ones(batch*steps,self.cfg.action_count,dtype=torch.bool,device=header.device)
-                 if legal_action_mask is None else legal_action_mask.reshape(batch*steps,-1).bool())
+        base_slots = self.slot_actor(torch.cat((context_slots,card_features),-1)).squeeze(-1)
+        slot_tac, board_sp = self.closed_loop_eager(flat_e, flat_m, token, hands, real_frames=real_frames)
+        d_slots, d_wait, z_coarse = self._activation_forward(
+            self.closed_loop_head.macro_and_coarse_tiles,
+            context, card_features, slot_tac, board_sp, hands, tile_leg_all,
+        )
+        if real_frames is not None:
+            rf = real_frames.bool()
+            d_slots = d_slots.masked_fill(~rf[:, None], 0.0)
+            d_wait = d_wait.masked_fill(~rf[:, None], 0.0)
+            z_coarse = z_coarse.masked_fill(~rf[:, None, None], 0.0)
+        slots = base_slots.float() + d_slots
+        wait = self.wait_actor(context).float() + self.wait_hand_residual(header.reshape(batch*steps, -1), slots, hands).float() + d_wait
+        cards = torch.cat((wait,slots,self.ability_actor(context).float()),-1)
         # A WAIT/ability BC target has no placement loss. Computing its 2304
         # conditional locations wastes most of continuous-trajectory training.
         # The card mass is exactly independent of these normalized tile logits.
@@ -221,49 +248,209 @@ class StateActorCritic(_RecurrentStateMixin, ActorCritic):
             raise ValueError("Selective placement is a supervised-training optimization only")
         if placement_slots is not None and ((not self.training and not allow_selective_placement) or placement_mask is None or not hasattr(self, 'learned_placement')):
             raise ValueError('GT placement slots require learned-placement supervised training')
-        legal_slots = None
-        if placement_mask is not None:
-            selected = placement_mask.reshape(-1).bool().nonzero().flatten()
-            if hasattr(self, "learned_placement") and real_frames is not None:
-                selected = selected[real_frames[selected]]
-        elif legal_action_mask is not None:
-            # Forced-WAIT / ability-only rows mask out all 2304 tile logits in
-            # _joint_log_probs(), so skipping placement preserves exact logits and grads.
-            tile_legal = legal[:, 1:2305]
-            if self.sparse_placement and hasattr(self, "learned_placement"):
-                legal_slots = tile_legal.reshape(len(legal), 4, 576).any(-1)
-                has_tile = legal_slots.any(-1)
+        if (
+            placement_mask is None
+            and placement_slots is None
+            and len(context) <= self.frame_microbatch
+            and context.is_cuda
+            and torch.cuda.is_current_stream_capturing()
+        ):
+            if hasattr(self, "learned_placement"):
+                tiles = self._activation_forward(
+                    self.learned_placement,
+                    context,
+                    token,
+                    flat_m,
+                    card_features,
+                    entity_xy=flat_e[:, :, 4:6],
+                    card_ids=hands,
+                ).float()
             else:
-                has_tile = tile_legal.any(-1)
-            if real_frames is not None:
-                has_tile = has_tile & real_frames
-            selected = has_tile.nonzero().flatten()
+                tiles = self._activation_forward(
+                    self.placement_logits, context, token, flat_m, card_features
+                ).float()
         else:
-            selected = torch.arange(len(context), device=context.device)
-            if hasattr(self, "learned_placement") and real_frames is not None:
-                selected = selected[real_frames[selected]]
-        tiles = context.new_zeros(len(context),4,576,dtype=torch.float32)
-        for start in range(0, len(selected), self.frame_microbatch):
-            rows = selected[start:start+self.frame_microbatch]
-            if placement_slots is not None:
-                chosen_slots = placement_slots.reshape(-1)[rows].long()
-                logits = self.learned_placement.forward_gt(context[rows], token[rows], flat_m[rows],
-                    card_features[rows], chosen_slots, entity_xy=flat_e[rows, :, 4:6], card_ids=hands[rows])
-                partial = logits.new_zeros(len(rows), 4, 576).scatter(1,
-                    chosen_slots[:, None, None].expand(-1, 1, 576), logits[:, None])
-                tiles = tiles.index_copy(0, rows, partial)
-                continue
-            elif hasattr(self, "learned_placement"):
-                placement_kwargs = {} if legal_slots is None else {"legal_slots": legal_slots[rows]}
-                logits = self._activation_forward(self.learned_placement, context[rows], token[rows], flat_m[rows], card_features[rows],
-                    entity_xy=flat_e[rows, :, 4:6], card_ids=hands[rows], **placement_kwargs)
+            legal_slots = None
+            if placement_mask is not None:
+                selected = placement_mask.reshape(-1).bool().nonzero().flatten()
+                if hasattr(self, "learned_placement") and real_frames is not None:
+                    selected = selected[real_frames[selected]]
+            elif legal_action_mask is not None:
+                # Forced-WAIT / ability-only rows mask out all 2304 tile logits in
+                # _joint_log_probs(), so skipping placement preserves exact logits and grads.
+                tile_legal = legal[:, 1:2305]
+                if self.sparse_placement and hasattr(self, "learned_placement"):
+                    legal_slots = tile_legal.reshape(len(legal), 4, 576).any(-1)
+                    has_tile = legal_slots.any(-1)
+                else:
+                    has_tile = tile_legal.any(-1)
+                if real_frames is not None:
+                    has_tile = has_tile & real_frames
+                selected = has_tile.nonzero().flatten()
             else:
-                logits = self._activation_forward(self.placement_logits,context[rows],token[rows],flat_m[rows],card_features[rows])
-            tiles = tiles.index_copy(0,rows,logits.float())
+                selected = torch.arange(len(context), device=context.device)
+                if hasattr(self, "learned_placement") and real_frames is not None:
+                    selected = selected[real_frames[selected]]
+            tiles = context.new_zeros(len(context),4,576,dtype=torch.float32)
+            for start in range(0, len(selected), self.frame_microbatch):
+                rows = selected[start:start+self.frame_microbatch]
+                if placement_slots is not None:
+                    chosen_slots = placement_slots.reshape(-1)[rows].long()
+                    logits = self.learned_placement.forward_gt(context[rows], token[rows], flat_m[rows],
+                        card_features[rows], chosen_slots, entity_xy=flat_e[rows, :, 4:6], card_ids=hands[rows])
+                    partial = logits.new_zeros(len(rows), 4, 576).scatter(1,
+                        chosen_slots[:, None, None].expand(-1, 1, 576), logits[:, None])
+                    tiles = tiles.index_copy(0, rows, partial)
+                    continue
+                elif hasattr(self, "learned_placement"):
+                    placement_kwargs = {} if legal_slots is None else {"legal_slots": legal_slots[rows]}
+                    logits = self._activation_forward(self.learned_placement, context[rows], token[rows], flat_m[rows], card_features[rows],
+                        entity_xy=flat_e[rows, :, 4:6], card_ids=hands[rows], **placement_kwargs)
+                else:
+                    logits = self._activation_forward(self.placement_logits,context[rows],token[rows],flat_m[rows],card_features[rows])
+                tiles = tiles.index_copy(0,rows,logits.float())
+        tiles = tiles + z_coarse
         logp = self._joint_log_probs(cards,tiles,legal, hand_present_mask=(hands >= 0) if self.cfg.reserve_to_wait else None).reshape(batch,steps,-1)
         value = (self.critic(context).squeeze(-1).reshape(batch,steps) if compute_value
                  else context.new_zeros(batch,steps))
         return (logp[0],value[0],memory) if single else (logp,value,memory)
+
+    def forward_state_compact(
+        self,
+        header,
+        entities,
+        entity_mask,
+        legal_action_mask,
+        *,
+        state=None,
+        hand_card_ids=None,
+        time_mask=None,
+        compute_value=False,
+        play_mask: torch.Tensor,
+        play_slots: torch.Tensor,
+    ):
+        """Compact exact factorized forward for `play_only_placement` PPO & Ref/Anchor caching.
+
+        Eliminates `[B*T, 4, 576]` and `[B*T, 2307]` allocations and `log_softmax` over ~98.5%
+        unplayed slots while returning bit-exact `(card_logp [B, T, 7], card_legal [B, T, 7],
+        play_tile_logp [n_play, 576], play_tile_legal [n_play, 576], value [B, T], memory)`.
+        """
+        if getattr(self, "ppo_actor_fp32", False):
+            with torch.autocast(header.device.type, enabled=False):
+                return self._forward_state_compact(
+                    header, entities, entity_mask, legal_action_mask,
+                    state=state, hand_card_ids=hand_card_ids, time_mask=time_mask,
+                    compute_value=compute_value, play_mask=play_mask, play_slots=play_slots,
+                )
+        return self._forward_state_compact(
+            header, entities, entity_mask, legal_action_mask,
+            state=state, hand_card_ids=hand_card_ids, time_mask=time_mask,
+            compute_value=compute_value, play_mask=play_mask, play_slots=play_slots,
+        )
+
+    def _forward_state_compact(
+        self,
+        header,
+        entities,
+        entity_mask,
+        legal_action_mask,
+        *,
+        state=None,
+        hand_card_ids=None,
+        time_mask=None,
+        compute_value=False,
+        play_mask: torch.Tensor,
+        play_slots: torch.Tensor,
+    ):
+        context, token, flat_e, flat_m, memory, batch, steps, single, real_frames = (
+            self._encode_state_sequence(
+                header, entities, entity_mask, state=state, time_mask=time_mask
+            )
+        )
+        if single:
+            legal_action_mask = legal_action_mask[None]
+            hand_card_ids = None if hand_card_ids is None else hand_card_ids[None]
+            play_mask = play_mask[None]
+            play_slots = play_slots[None]
+        if hand_card_ids is None:
+            hand_card_ids = torch.full((batch, steps, 4), -1, dtype=torch.long, device=header.device)
+        hands = hand_card_ids.reshape(batch * steps, 4)
+        legal = legal_action_mask.reshape(batch * steps, -1).bool()
+        tile_legal = legal[:, 1:2305].reshape(batch * steps, 4, 576)
+        card_features = self.card_embedding((hands.long() + 1).clamp(0, self.cfg.vocab_size)) + self.card_slot_embedding
+        context_slots = context[:, None].expand(-1, 4, -1)
+        base_slots = self.slot_actor(torch.cat((context_slots, card_features), -1)).squeeze(-1)
+        slot_tac, board_sp = self.closed_loop_eager(flat_e, flat_m, token, hands, real_frames=real_frames)
+        d_slots, d_wait, z_coarse = self._activation_forward(
+            self.closed_loop_head.macro_and_coarse_tiles,
+            context, card_features, slot_tac, board_sp, hands, tile_legal,
+        )
+        if real_frames is not None:
+            rf = real_frames.bool()
+            d_slots = d_slots.masked_fill(~rf[:, None], 0.0)
+            d_wait = d_wait.masked_fill(~rf[:, None], 0.0)
+            z_coarse = z_coarse.masked_fill(~rf[:, None, None], 0.0)
+        slots = base_slots.float() + d_slots
+        if torch.is_grad_enabled():
+            present_4 = hands >= 0
+            self._last_raw_slot_lp = torch.log_softmax(slots.masked_fill(~present_4, -1e9), dim=-1).reshape(batch, steps, 4)
+            self._last_hand_present = present_4.reshape(batch, steps, 4)
+            self._last_hands = hands.reshape(batch, steps, 4)
+        wait = self.wait_actor(context).float() + self.wait_hand_residual(header.reshape(batch * steps, -1), slots, hands).float() + d_wait
+        cards = torch.cat((wait, slots, self.ability_actor(context).float()), -1).float()
+        slot_any = tile_legal.any(dim=-1)
+        card_legal = torch.cat((legal[:, :1], slot_any, legal[:, 2305:2307]), dim=-1)
+        if self.cfg.reserve_to_wait:
+            present = hands >= 0
+            compete = torch.cat((legal[:, :1], (present & legal[:, :1]) | slot_any, legal[:, 2305:2307]), dim=-1)
+            card_logp = torch.log_softmax(cards.masked_fill(~compete, -1e9), dim=-1)
+            reserved = present & (~slot_any) & legal[:, :1]
+            wait_lp = torch.cat(
+                (card_logp[:, :1], card_logp[:, 1:5].masked_fill(~reserved, float("-inf"))), dim=-1
+            ).logsumexp(-1, keepdim=True)
+            card_logp = torch.cat((wait_lp, card_logp[:, 1:5].masked_fill(reserved, -1e9), card_logp[:, 5:7]), dim=-1)
+        else:
+            card_logp = torch.log_softmax(cards.masked_fill(~card_legal, -1e9), dim=-1)
+
+        pm_flat = play_mask.reshape(-1).bool()
+        if real_frames is not None:
+            pm_flat = pm_flat & real_frames
+        play_rows = pm_flat.nonzero().flatten()
+        if play_rows.numel() > 0:
+            chosen_slots = play_slots.reshape(-1)[play_rows].long()
+            out_logits = []
+            with torch.autocast(context.device.type, enabled=False):
+                for start in range(0, len(play_rows), self.frame_microbatch):
+                    pr = play_rows[start : start + self.frame_microbatch]
+                    cs = chosen_slots[start : start + self.frame_microbatch]
+                    out_logits.append(
+                        self.learned_placement.forward_gt(
+                            context[pr].float(), token[pr].float(), flat_m[pr], card_features[pr].float(), cs,
+                            entity_xy=flat_e[pr, :, 4:6].float(), card_ids=hands[pr],
+                        ).float()
+                    )
+            play_logits = (out_logits[0] if len(out_logits) == 1 else torch.cat(out_logits, dim=0)) + z_coarse[play_rows, chosen_slots]
+            play_tile_legal = tile_legal[play_rows, chosen_slots]
+            play_tile_logp = torch.log_softmax(
+                play_logits.masked_fill(~play_tile_legal, -1e9), dim=-1
+            ).masked_fill(~play_tile_legal, -1e9)
+        else:
+            play_tile_legal = legal.new_zeros((0, 576), dtype=torch.bool)
+            play_tile_logp = cards.new_zeros((0, 576), dtype=torch.float32)
+
+        value = (
+            self.critic(context).squeeze(-1).reshape(batch, steps)
+            if compute_value
+            else context.new_zeros(batch, steps)
+        )
+        return (
+            card_logp.reshape(batch, steps, 7),
+            card_legal.reshape(batch, steps, 7),
+            play_tile_logp,
+            play_tile_legal,
+            value,
+            memory,
+        )
 
     def step(self, header, entities, entity_mask, legal_action_mask=None, *, state=None,
              hand_card_ids=None, compute_value=False):
@@ -340,12 +527,6 @@ class StateActorCritic(_RecurrentStateMixin, ActorCritic):
             hands = torch.full((batch, 4), -1, dtype=torch.long, device=dev)
         else:
             hands = hand_card_ids.reshape(batch, 4)
-        card_features = self.card_embedding((hands.long() + 1).clamp(0, self.cfg.vocab_size)) + self.card_slot_embedding
-        context_slots = context[:, None].expand(-1, 4, -1)
-        slots_logits = self.slot_actor(torch.cat((context_slots, card_features), -1)).squeeze(-1)
-        wait_logit = self.wait_actor(context) + self.wait_hand_residual(header, slots_logits, hands)
-        card_logits = torch.cat((wait_logit, slots_logits, self.ability_actor(context)), -1).float()
-
         if isinstance(legal_action_mask, torch.Tensor):
             legal_t = legal_action_mask.to(device=dev, dtype=torch.bool).reshape(batch, -1)
             legal_b = legal_t.cpu().numpy()
@@ -354,6 +535,16 @@ class StateActorCritic(_RecurrentStateMixin, ActorCritic):
             legal_t = torch.as_tensor(legal_b, dtype=torch.bool, device=dev)
 
         tile_legal = legal_t[:, 1:2305].reshape(batch, 4, 576)
+        card_features = self.card_embedding((hands.long() + 1).clamp(0, self.cfg.vocab_size)) + self.card_slot_embedding
+        context_slots = context[:, None].expand(-1, 4, -1)
+        base_slots = self.slot_actor(torch.cat((context_slots, card_features), -1)).squeeze(-1)
+        slot_tac, board_sp = self.closed_loop_eager(flat_e, flat_m, token, hands)
+        d_slots, d_wait, z_coarse = self.closed_loop_head.macro_and_coarse_tiles(
+            context, card_features, slot_tac, board_sp, hands, tile_legal
+        )
+        slots_logits = base_slots.float() + d_slots
+        wait_logit = self.wait_actor(context).float() + self.wait_hand_residual(header, slots_logits, hands).float() + d_wait
+        card_logits = torch.cat((wait_logit, slots_logits, self.ability_actor(context).float()), -1).float()
         slot_any = tile_legal.any(dim=-1)
         card_legal = torch.cat((legal_t[:, :1], slot_any, legal_t[:, 2305:2307]), dim=-1)
         hand_present = (hands >= 0) if self.cfg.reserve_to_wait else None
@@ -437,6 +628,7 @@ class StateActorCritic(_RecurrentStateMixin, ActorCritic):
                 slot_tile_logits = torch.cat(all_t_list, dim=0)
 
             slot_tile_leg = tile_legal[play_rows, chosen_slots]
+            slot_tile_logits = slot_tile_logits + z_coarse[play_rows, chosen_slots]
             masked_tile_logits = slot_tile_logits.masked_fill(~slot_tile_leg, -1e9)
             slot_tile_lp = torch.log_softmax(masked_tile_logits, dim=-1)
             slot_tile_probs = torch.where(slot_tile_leg, slot_tile_lp.exp(), torch.zeros_like(slot_tile_lp))
@@ -467,13 +659,18 @@ class StateActorCritic(_RecurrentStateMixin, ActorCritic):
             if hand_card_ids is None
             else hand_card_ids.reshape(batch, 4)
         )
-        card_features = self.card_embedding((hands.long() + 1).clamp(0, self.cfg.vocab_size)) + self.card_slot_embedding
-        context_slots = context[:, None].expand(-1, 4, -1)
-        slots_logits = self.slot_actor(torch.cat((context_slots, card_features), -1)).squeeze(-1)
-        wait_logit = self.wait_actor(context) + self.wait_hand_residual(header, slots_logits, hands)
-        card_logits = torch.cat((wait_logit, slots_logits, self.ability_actor(context)), -1).float()
         legal_t = legal_action_mask.to(device=dev, dtype=torch.bool).reshape(batch, -1)
         tile_legal = legal_t[:, 1:2305].reshape(batch, 4, 576)
+        card_features = self.card_embedding((hands.long() + 1).clamp(0, self.cfg.vocab_size)) + self.card_slot_embedding
+        context_slots = context[:, None].expand(-1, 4, -1)
+        base_slots = self.slot_actor(torch.cat((context_slots, card_features), -1)).squeeze(-1)
+        slot_tac, board_sp = self.closed_loop_eager(flat_e, flat_m, token, hands)
+        d_slots, d_wait, z_coarse = self.closed_loop_head.macro_and_coarse_tiles(
+            context, card_features, slot_tac, board_sp, hands, tile_legal
+        )
+        slots_logits = base_slots.float() + d_slots
+        wait_logit = self.wait_actor(context).float() + self.wait_hand_residual(header, slots_logits, hands).float() + d_wait
+        card_logits = torch.cat((wait_logit, slots_logits, self.ability_actor(context).float()), -1).float()
         slot_any = tile_legal.any(dim=-1)
         card_legal = torch.cat((legal_t[:, :1], slot_any, legal_t[:, 2305:2307]), dim=-1)
         hand_present = (hands >= 0) if self.cfg.reserve_to_wait else None
@@ -490,9 +687,9 @@ class StateActorCritic(_RecurrentStateMixin, ActorCritic):
                 (card_logp[:, :1], card_logp[:, 1:5].masked_fill(~reserved, float("-inf"))), dim=-1
             ).logsumexp(-1, keepdim=True)
             card_logp = torch.cat((wait_lse, card_logp[:, 1:5].masked_fill(reserved, -1e9), card_logp[:, 5:7]), dim=-1)
-        return card_logp, card_legal, tile_legal, legal_t, context, token, flat_e, flat_m, card_features, hands, memory
+        return card_logp, card_legal, tile_legal, legal_t, context, token, flat_e, flat_m, card_features, hands, z_coarse, memory
 
-    def _eval_selected_slot_tiles(self, play_rows, chosen_slots, context, token, flat_e, flat_m, card_features, hands):
+    def _eval_selected_slot_tiles(self, play_rows, chosen_slots, context, token, flat_e, flat_m, card_features, hands, z_coarse=None):
         if hasattr(self, "learned_placement"):
             out = []
             for s_off in range(0, len(play_rows), self.frame_microbatch):
@@ -504,7 +701,8 @@ class StateActorCritic(_RecurrentStateMixin, ActorCritic):
                         entity_xy=flat_e[pr, :, 4:6], card_ids=hands[pr],
                     ).float()
                 )
-            return torch.cat(out, dim=0)
+            base_out = torch.cat(out, dim=0)
+            return base_out + z_coarse[play_rows, chosen_slots] if z_coarse is not None else base_out
         out = []
         dev = context.device
         for s_off in range(0, len(play_rows), self.frame_microbatch):
@@ -512,7 +710,8 @@ class StateActorCritic(_RecurrentStateMixin, ActorCritic):
             cs = chosen_slots[s_off : s_off + self.frame_microbatch]
             full_tl = self.placement_logits(context[pr], token[pr], flat_m[pr], card_features[pr]).float()
             out.append(full_tl[torch.arange(len(pr), device=dev), cs])
-        return torch.cat(out, dim=0)
+        base_out = torch.cat(out, dim=0)
+        return base_out + z_coarse[play_rows, chosen_slots] if z_coarse is not None else base_out
 
     def step_sample_exact(self, header, entities, entity_mask, legal_action_mask, *, state=None, hand_card_ids=None):
         """Exact two-stage GPU rollout sampler: skips placement on WAIT/ability and runs 1-slot placement on PLAY."""
@@ -526,7 +725,7 @@ class StateActorCritic(_RecurrentStateMixin, ActorCritic):
         )
 
     def _step_sample_exact_impl(self, header, entities, entity_mask, legal_action_mask, *, state=None, hand_card_ids=None):
-        card_logp, card_legal, tile_legal, legal_t, context, token, flat_e, flat_m, card_features, hands, memory = (
+        card_logp, card_legal, tile_legal, legal_t, context, token, flat_e, flat_m, card_features, hands, z_coarse, memory = (
             self._step_card_logp(header, entities, entity_mask, legal_action_mask, state=state, hand_card_ids=hand_card_ids)
         )
         batch = card_logp.shape[0]
@@ -546,7 +745,7 @@ class StateActorCritic(_RecurrentStateMixin, ActorCritic):
             play_rows = play_mask.nonzero().flatten()
             chosen_slots = macro[play_rows] - 1
             slot_logits = self._eval_selected_slot_tiles(
-                play_rows, chosen_slots, context, token, flat_e, flat_m, card_features, hands
+                play_rows, chosen_slots, context, token, flat_e, flat_m, card_features, hands, z_coarse=z_coarse
             )
             slot_leg = tile_legal[play_rows, chosen_slots]
             tile_lp = torch.log_softmax(slot_logits.masked_fill(~slot_leg, -1e9), dim=-1)
@@ -579,7 +778,7 @@ class StateActorCritic(_RecurrentStateMixin, ActorCritic):
     def _step_argmax_fast_impl(
         self, header, entities, entity_mask, legal_action_mask, *, state=None, hand_card_ids=None, near_full_elixir=None
     ):
-        card_logp, card_legal, tile_legal, legal_t, context, token, flat_e, flat_m, card_features, hands, memory = (
+        card_logp, card_legal, tile_legal, legal_t, context, token, flat_e, flat_m, card_features, hands, z_coarse, memory = (
             self._step_card_logp(header, entities, entity_mask, legal_action_mask, state=state, hand_card_ids=hand_card_ids)
         )
         if not torch.isfinite(card_logp).all():
@@ -601,7 +800,7 @@ class StateActorCritic(_RecurrentStateMixin, ActorCritic):
             play_rows = is_slot.nonzero().flatten()
             chosen_slots = play_choice[play_rows]
             slot_logits = self._eval_selected_slot_tiles(
-                play_rows, chosen_slots, context, token, flat_e, flat_m, card_features, hands
+                play_rows, chosen_slots, context, token, flat_e, flat_m, card_features, hands, z_coarse=z_coarse
             )
             if not torch.isfinite(slot_logits).all():
                 raise FloatingPointError("Nonfinite frozen-policy tile logits")
@@ -677,7 +876,7 @@ class StateActorCritic(_RecurrentStateMixin, ActorCritic):
         tile_uniforms=None,
         tile_temperature: float = 1.0,
     ):
-        card_logp, card_legal, tile_legal, _legal_t, context, token, flat_e, flat_m, card_features, hands, memory = (
+        card_logp, card_legal, tile_legal, _legal_t, context, token, flat_e, flat_m, card_features, hands, z_coarse, memory = (
             self._step_card_logp(
                 header, entities, entity_mask, legal_action_mask, state=state, hand_card_ids=hand_card_ids
             )
@@ -723,7 +922,7 @@ class StateActorCritic(_RecurrentStateMixin, ActorCritic):
             play_rows = play_mask.nonzero().flatten()
             chosen_slots = macro[play_rows] - 1
             slot_logits = self._eval_selected_slot_tiles(
-                play_rows, chosen_slots, context, token, flat_e, flat_m, card_features, hands
+                play_rows, chosen_slots, context, token, flat_e, flat_m, card_features, hands, z_coarse=z_coarse
             )
             if not torch.isfinite(slot_logits).all():
                 raise FloatingPointError("Nonfinite frozen-policy tile logits")
@@ -835,18 +1034,96 @@ class StateValueNetwork(_RecurrentStateMixin, HistoryEncoder):
         )
         nn.init.zeros_(self.privileged_encoder[-1].weight)
         nn.init.zeros_(self.privileged_encoder[-1].bias)
+        self.opp_context_encoder = nn.Sequential(
+            nn.Linear(4, 64),
+            nn.GELU(),
+            nn.Linear(64, cfg.temporal_dim),
+        )
+        nn.init.zeros_(self.opp_context_encoder[-1].weight)
+        nn.init.zeros_(self.opp_context_encoder[-1].bias)
         self.critic = nn.Sequential(
             nn.Linear(cfg.temporal_dim, cfg.temporal_dim // 2),
             nn.GELU(),
             nn.Linear(cfg.temporal_dim // 2, 1),
         )
+        self.critic_matchup_head = CriticOmniscientMatchupHead(cfg)
+        self.critic_dual_head = CriticDualDistributionalHead(cfg)
+        self.tower_phi_weights: tuple[float, float, float] = (0.0, 0.0, 0.0)
+        self.use_dual_distributional_head: bool = True
         self.privileged_dropout: float = 0.0
+        self.freeze_encoder_for_dual_head: bool = False
+
+    def set_freeze_encoder_for_dual_head(self, freeze: bool) -> None:
+        """Freeze the 183M deck-ID-bearing spatial/temporal encoder & matchup head while keeping dual head trainable."""
+        self.freeze_encoder_for_dual_head = bool(freeze)
+        for name, param in self.named_parameters():
+            if name.startswith("critic_dual_head."):
+                param.requires_grad_(True)
+            else:
+                param.requires_grad_(not self.freeze_encoder_for_dual_head)
+        self.train(self.training)
+
+    def train(self, mode: bool = True):
+        super().train(mode)
+        if getattr(self, "freeze_encoder_for_dual_head", False) and hasattr(self, "critic_dual_head"):
+            for name, child in self.named_children():
+                if name != "critic_dual_head":
+                    child.eval()
+            self.critic_dual_head.train(mode)
+        return self
 
     def _reset_privileged_encoder(self) -> None:
         self.privileged_encoder[0].reset_parameters()
         self.privileged_encoder[1].reset_parameters()
         nn.init.zeros_(self.privileged_encoder[-1].weight)
         nn.init.zeros_(self.privileged_encoder[-1].bias)
+
+    def _reset_opp_context_encoder(self) -> None:
+        self.opp_context_encoder[0].reset_parameters()
+        nn.init.zeros_(self.opp_context_encoder[-1].weight)
+        nn.init.zeros_(self.opp_context_encoder[-1].bias)
+
+    def load_state_dict(self, state_dict, strict=True, assign=False):
+        own_sd = self.state_dict()
+        miss_priv = not any(k.startswith("privileged_encoder.") for k in state_dict)
+        miss_opp = not any(k.startswith("opp_context_encoder.") for k in state_dict)
+        miss_cmh = not any(k.startswith("critic_matchup_head.") for k in state_dict)
+        dual_own_keys = [k for k in own_sd if k.startswith("critic_dual_head.")]
+        dual_shape_mismatch = any(
+            k.startswith("critic_dual_head.") and (k not in own_sd or state_dict[k].shape != own_sd[k].shape)
+            for k in list(state_dict.keys())
+        )
+        miss_dual = dual_shape_mismatch or any(k not in state_dict for k in dual_own_keys)
+        if miss_priv or miss_opp or miss_cmh or miss_dual:
+            state_dict = dict(state_dict)
+            if miss_priv:
+                self._reset_privileged_encoder()
+                state_dict.update(
+                    {k: v for k, v in self.state_dict().items() if k.startswith("privileged_encoder.")}
+                )
+            if miss_opp:
+                self._reset_opp_context_encoder()
+                state_dict.update(
+                    {k: v for k, v in self.state_dict().items() if k.startswith("opp_context_encoder.")}
+                )
+            if miss_cmh:
+                self.critic_matchup_head.reset_zero_residual_parameters()
+                state_dict.update(
+                    {k: v for k, v in self.state_dict().items() if k.startswith("critic_matchup_head.")}
+                )
+            if miss_dual:
+                if dual_shape_mismatch or not any(k.startswith("critic_dual_head.") for k in state_dict):
+                    for k in [k for k in state_dict if k.startswith("critic_dual_head.")]:
+                        state_dict.pop(k, None)
+                    self.critic_dual_head.reset_zero_residual_parameters()
+                    state_dict.update(
+                        {k: v for k, v in self.state_dict().items() if k.startswith("critic_dual_head.")}
+                    )
+                else:
+                    for k in dual_own_keys:
+                        if k not in state_dict:
+                            state_dict[k] = torch.zeros_like(own_sd[k])
+        return super().load_state_dict(state_dict, strict=strict, assign=assign)
 
     def _encode_enemy_priv(self, enemy_priv: torch.Tensor, target_dtype: torch.dtype) -> torch.Tensor:
         """Encode [B, T, 24] enemy privileged int32 tensor into a temporal_dim residual."""
@@ -898,10 +1175,15 @@ class StateValueNetwork(_RecurrentStateMixin, HistoryEncoder):
         copied = {
             k: source[k]
             for k in own
-            if not k.startswith(("critic.", "privileged_encoder.")) and k in source and source[k].shape == own[k].shape
+            if not k.startswith(("critic.", "privileged_encoder.", "opp_context_encoder.", "critic_matchup_head.", "critic_dual_head."))
+            and k in source
+            and source[k].shape == own[k].shape
         }
         self.load_state_dict(copied, strict=False)
         self._reset_privileged_encoder()
+        self._reset_opp_context_encoder()
+        self.critic_matchup_head.reset_zero_residual_parameters()
+        self.critic_dual_head.reset_zero_residual_parameters()
         self.mark_weights_updated()
         return {
             "encoder_tensors_copied": len(copied),
@@ -909,28 +1191,112 @@ class StateValueNetwork(_RecurrentStateMixin, HistoryEncoder):
             "value_head_initialized_from_bc": False,
         }
 
-    def forward_state(self, header, entities, entity_mask, *, state=None, time_mask=None, enemy_priv=None):
-        context, _, _, _, memory, batch, steps, single, real_frames = self._encode_state_sequence(
-            header, entities, entity_mask, state=state, time_mask=time_mask, need_tokens=False
-        )
-        if enemy_priv is not None:
-            priv_delta = self._encode_enemy_priv(enemy_priv, context.dtype).reshape(batch * steps, -1)
+    def forward_state(
+        self,
+        header,
+        entities,
+        entity_mask,
+        *,
+        state=None,
+        time_mask=None,
+        enemy_priv=None,
+        opp_context=None,
+        return_aux: bool = False,
+    ):
+        use_dual = bool(getattr(self, "use_dual_distributional_head", True) and hasattr(self, "critic_dual_head"))
+        freeze_enc = bool(use_dual and getattr(self, "freeze_encoder_for_dual_head", False))
+        with torch.no_grad() if freeze_enc else nullcontext():
+            context, token, flat_e, flat_m, memory, batch, steps, single, real_frames = self._encode_state_sequence(
+                header, entities, entity_mask, state=state, time_mask=time_mask, need_tokens=True
+            )
+            priv_scale_flat = None
+            ep_flat = None
+            if enemy_priv is not None:
+                ep_3d = enemy_priv.unsqueeze(0) if enemy_priv.ndim == 2 else enemy_priv
+                ep_flat = ep_3d.reshape(batch * steps, -1)
+                priv_delta = self._encode_enemy_priv(ep_3d, context.dtype).reshape(batch * steps, -1)
+                if real_frames is not None:
+                    priv_delta = priv_delta.masked_fill(~real_frames[:, None], 0)
+                if self.training and not freeze_enc and 0.0 < self.privileged_dropout < 1.0:
+                    keep = (
+                        torch.rand((batch,), device=context.device) >= self.privileged_dropout
+                    ).repeat_interleave(steps, dim=0)
+                    scale = 1.0 / (1.0 - float(self.privileged_dropout))
+                    priv_scale_flat = keep.float() * scale
+                    priv_delta = priv_delta * priv_scale_flat[:, None].to(priv_delta.dtype)
+                else:
+                    priv_scale_flat = context.new_ones((batch * steps,), dtype=torch.float32)
+                context = context + priv_delta
+            flat_h = (header[None] if single else header).reshape(batch * steps, -1)
+            cat_embs = getattr(self.frame, "category_embeddings", None)
+            row_emb = cat_embs["row"] if cat_embs is not None and "row" in cat_embs else None
+            cmh_ctx_delta, cmh_val_delta = self._activation_forward(
+                self.critic_matchup_head.forward_microbatched,
+                flat_h,
+                flat_e,
+                flat_m,
+                token,
+                row_emb,
+                enemy_priv_flat=ep_flat,
+                priv_scale_flat=priv_scale_flat,
+                real_frames=real_frames,
+                chunk_size=self.frame_microbatch,
+            )
             if real_frames is not None:
-                priv_delta = priv_delta.masked_fill(~real_frames[:, None], 0)
-            if self.training and 0.0 < self.privileged_dropout < 1.0:
-                keep = (
-                    torch.rand((batch, 1), device=context.device) >= self.privileged_dropout
-                ).repeat_interleave(steps, dim=0)
-                scale = 1.0 / (1.0 - float(self.privileged_dropout))
-                priv_delta = priv_delta * (keep.to(priv_delta.dtype) * scale)
-            context = context + priv_delta
-        value = self.critic(context).squeeze(-1).float().reshape(batch, steps)
+                rf_b = real_frames.bool()
+                cmh_ctx_delta = cmh_ctx_delta.masked_fill(~rf_b[:, None], 0)
+                cmh_val_delta = cmh_val_delta.masked_fill(~rf_b, 0)
+            context = context + cmh_ctx_delta.to(context.dtype)
+            opp_ctx_flat = None
+            if opp_context is not None:
+                opp_ctx = opp_context.to(device=context.device, dtype=self.opp_context_encoder[0].weight.dtype)
+                if opp_ctx.ndim == 1:
+                    opp_ctx = opp_ctx.unsqueeze(0)
+                if opp_ctx.ndim == 2:
+                    opp_ctx = opp_ctx.unsqueeze(1).expand(batch, steps, -1)
+                elif opp_ctx.ndim == 3 and opp_ctx.shape[1] == 1:
+                    opp_ctx = opp_ctx.expand(batch, steps, -1)
+                opp_ctx_flat = opp_ctx.reshape(batch * steps, -1).float()
+                opp_delta = self.opp_context_encoder(opp_ctx).to(context.dtype).reshape(batch * steps, -1)
+                if real_frames is not None:
+                    opp_delta = opp_delta.masked_fill(~real_frames[:, None], 0)
+                context = context + opp_delta
+
+        if use_dual:
+            v_long_f, logits_f, phi_f, v_short_f = self.critic_dual_head(
+                context.detach() if freeze_enc else context,
+                flat_h,
+                flat_entities=flat_e,
+                flat_entity_mask=flat_m,
+                enemy_priv_flat=ep_flat,
+                priv_scale_flat=priv_scale_flat,
+                opp_ctx_flat=opp_ctx_flat,
+                cmh_val_delta=cmh_val_delta.detach() if freeze_enc else cmh_val_delta,
+                real_frames=real_frames,
+                tower_phi_weights=getattr(self, "tower_phi_weights", (0.0, 0.0, 0.0)),
+            )
+            value = v_long_f.reshape(batch, steps)
+            if return_aux:
+                aux = (
+                    value[0] if single else value,
+                    logits_f.reshape(batch, steps, -1)[0] if single else logits_f.reshape(batch, steps, -1),
+                    phi_f.reshape(batch, steps)[0] if single else phi_f.reshape(batch, steps),
+                    v_short_f.reshape(batch, steps)[0] if single else v_short_f.reshape(batch, steps),
+                )
+                return aux, memory
+            return (value[0], memory) if single else (value, memory)
+
+        value = (self.critic(context).squeeze(-1).float() + cmh_val_delta.float()).reshape(batch, steps)
+        if return_aux:
+            v_out = value[0] if single else value
+            return (v_out, None, None, None), memory
         return (value[0], memory) if single else (value, memory)
 
-    def step(self, header, entities, entity_mask, *, state=None, enemy_priv=None):
+    def step(self, header, entities, entity_mask, *, state=None, enemy_priv=None, opp_context=None):
         ep = enemy_priv[:, None] if enemy_priv is not None else None
+        oc = opp_context[:, None] if opp_context is not None and opp_context.ndim == 2 else opp_context
         value, state = self.forward_state(
-            header[:, None], entities[:, None], entity_mask[:, None], state=state, enemy_priv=ep
+            header[:, None], entities[:, None], entity_mask[:, None], state=state, enemy_priv=ep, opp_context=oc
         )
         return value[:, 0], state
 
@@ -949,6 +1315,8 @@ def state_model_from_checkpoint(checkpoint, device="cpu"):
     model.tile_grid_features = spatial_features(xy,cfg.entity_dim)
     if hasattr(model.frame,"flag_bits"):
         model.frame.flag_bits = torch.arange(16,device=device)
+    if hasattr(model, "closed_loop_head"):
+        model.closed_loop_head.init_nonpersistent_buffers(device)
     placement_definition = checkpoint.get("learned_placement_definition")
     if placement_definition is not None:
         from .learned_placement import PlacementAdapter
@@ -964,6 +1332,9 @@ def state_model_from_checkpoint(checkpoint, device="cpu"):
         nn.init.zeros_(model.wait_hand_gate[-1].weight)
         nn.init.zeros_(model.wait_hand_gate[-1].bias)
         state_dict.update({k: v for k, v in model.state_dict().items() if k.startswith("wait_hand_gate.")})
+    if not any(k.startswith("closed_loop_head.") for k in state_dict):
+        model.closed_loop_head.reset_zero_residual_parameters()
+        state_dict.update({k: v for k, v in model.state_dict().items() if k.startswith("closed_loop_head.")})
     model.load_state_dict(state_dict, strict=True)
     return model
 
@@ -982,10 +1353,35 @@ def state_value_model_from_checkpoint(checkpoint, device="cpu"):
     critic.to_empty(device=device)
     if hasattr(critic.frame, "flag_bits"):
         critic.frame.flag_bits = torch.arange(16, device=device)
+    if hasattr(critic, "critic_matchup_head"):
+        critic.critic_matchup_head.init_nonpersistent_buffers(device)
+    if hasattr(critic, "critic_dual_head"):
+        critic.critic_dual_head.init_nonpersistent_buffers(device)
     state_dict = dict(checkpoint["critic"])
     if not any(k.startswith("privileged_encoder.") for k in state_dict):
         critic._reset_privileged_encoder()
         state_dict.update({k: v for k, v in critic.state_dict().items() if k.startswith("privileged_encoder.")})
+    if not any(k.startswith("opp_context_encoder.") for k in state_dict):
+        critic._reset_opp_context_encoder()
+        state_dict.update({k: v for k, v in critic.state_dict().items() if k.startswith("opp_context_encoder.")})
+    if not any(k.startswith("critic_matchup_head.") for k in state_dict):
+        critic.critic_matchup_head.reset_zero_residual_parameters()
+        state_dict.update({k: v for k, v in critic.state_dict().items() if k.startswith("critic_matchup_head.")})
+    own_c_sd = critic.state_dict()
+    dual_own_c = [k for k in own_c_sd if k.startswith("critic_dual_head.")]
+    dual_c_mismatch = any(
+        k.startswith("critic_dual_head.") and (k not in own_c_sd or state_dict[k].shape != own_c_sd[k].shape)
+        for k in list(state_dict.keys())
+    )
+    if dual_c_mismatch or not any(k.startswith("critic_dual_head.") for k in state_dict):
+        for k in [k for k in state_dict if k.startswith("critic_dual_head.")]:
+            state_dict.pop(k, None)
+        critic.critic_dual_head.reset_zero_residual_parameters()
+        state_dict.update({k: v for k, v in critic.state_dict().items() if k.startswith("critic_dual_head.")})
+    elif any(k not in state_dict for k in dual_own_c):
+        for k in dual_own_c:
+            if k not in state_dict:
+                state_dict[k] = torch.zeros_like(own_c_sd[k])
     critic.load_state_dict(state_dict, strict=True)
     return critic
 

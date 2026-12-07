@@ -94,8 +94,9 @@ class OriginalPlacementHead(nn.Module):
             slots, rows = legal_slots.transpose(0, 1).nonzero(as_tuple=True)
             logits = context.new_zeros(frames * 4, TILES, dtype=torch.float32)
             if len(rows):
+                chunk_size = min(frames, 256) if torch.is_grad_enabled() else frames
                 residuals = []
-                for chunk_rows, chunk_slots in zip(rows.split(frames), slots.split(frames), strict=True):
+                for chunk_rows, chunk_slots in zip(rows.split(chunk_size), slots.split(chunk_size), strict=True):
                     residuals.append(
                         self.forward(
                             context[chunk_rows],
@@ -297,11 +298,12 @@ class PlacementAdapter(nn.Module):
 
     def _validate(self, context, entities, entity_mask, card_features, entity_xy, card_ids):
         b, d = len(context), self.definition['entity_dim']
+        capturing = context.is_cuda and torch.cuda.is_current_stream_capturing()
         if context.ndim != 2 or context.shape[1] != self.definition['temporal_dim']:
             raise ValueError('Expected context [B,temporal_dim]')
         if entities.ndim != 3 or entities.shape[0] != b or entities.shape[2] != d or entity_mask.shape != entities.shape[:2]:
             raise ValueError('Encoded entities and entity mask differ')
-        if card_features.shape != (b, 4, d) or not entity_mask.bool().any(-1).all():
+        if card_features.shape != (b, 4, d) or (not capturing and not entity_mask.bool().any(-1).all()):
             raise ValueError('Four card features and at least one valid entity token are required')
         variant = self.definition['variant']
         if variant in ('spatial_cnn', 'card_prior_cnn_001') and (entity_xy is None or entity_xy.shape != (*entities.shape[:2], 2)):
@@ -309,7 +311,7 @@ class PlacementAdapter(nn.Module):
         if variant.startswith('card_prior'):
             if card_ids is None or card_ids.shape != (b, 4) or card_ids.dtype not in (torch.int32, torch.int64):
                 raise ValueError('Card decoder requires raw current hand card IDs [B,4]')
-            if ((card_ids < -1) | (card_ids >= self.vocab_size)).any():
+            if not capturing and ((card_ids < -1) | (card_ids >= self.vocab_size)).any():
                 raise ValueError('Raw hand card ID is outside [-1,vocab_size)')
         values = [context, entities, entity_mask, card_features]
         values += [value for value in (entity_xy, card_ids) if value is not None]

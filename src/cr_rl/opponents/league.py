@@ -117,16 +117,27 @@ class OpponentPool:
                 return
         raise KeyError(policy_id)
 
-    def score_for(self, entry, own_deck=None, enemy_deck=None, learner_version=None):
-        score, version = entry.score, entry.last_learner_version
+    def score_for(self, entry, own_deck=None, enemy_deck=None, learner_version=None, *, shrink_k: float = 10.0):
+        global_score = entry.score
+        if learner_version is not None and self.ema_decay is not None:
+            global_score = 0.5 + (global_score - 0.5) * self.version_decay ** max(
+                0, learner_version - entry.last_learner_version
+            )
         if own_deck is not None and enemy_deck is not None:
             key = json.dumps([own_deck, enemy_deck], separators=(",", ":"))
             if key in entry.matchup_scores:
                 row = entry.matchup_scores[key]
-                score, version = row["score"], row["version"]
-        if learner_version is not None and self.ema_decay is not None:
-            score = 0.5 + (score - 0.5) * self.version_decay ** max(0, learner_version - version)
-        return score
+                pair_score = row["score"]
+                if learner_version is not None and self.ema_decay is not None:
+                    pair_score = 0.5 + (pair_score - 0.5) * self.version_decay ** max(
+                        0, learner_version - row["version"]
+                    )
+                if shrink_k <= 0.0:
+                    return pair_score
+                n_games = max(0.0, float(row.get("games", 1)))
+                weight = n_games / (n_games + float(shrink_k))
+                return weight * pair_score + (1.0 - weight) * global_score
+        return global_score
 
     def prune(self, protected_ids=(), *, learner_version=None):
         """Return evicted records; checkpoint deletion requires the caller's live-match check."""
@@ -179,8 +190,20 @@ class OpponentPool:
         archives = [entry for entry in ordered if entry.policy_id not in protected]
         slots = self.max_entries - len(protected)
         if slots and archives:
-            for index in np.linspace(0, len(archives) - 1, min(slots, len(archives)), dtype=int):
-                protected.add(archives[index].policy_id)
+            # Protect the toughest nemesis snapshots (lowest learner winrate) before temporal spacing.
+            scored_archives = sorted(
+                (e for e in archives if e.games > 0 or e.ema_score is not None),
+                key=lambda e: (e.score, e.order_key),
+            )
+            nemesis_cap = min(3, max(0, slots // 2), len(scored_archives))
+            for nem in scored_archives[:nemesis_cap]:
+                if len(protected) < self.max_entries:
+                    protected.add(nem.policy_id)
+            archives = [entry for entry in ordered if entry.policy_id not in protected]
+            slots = self.max_entries - len(protected)
+            if slots and archives:
+                for index in np.linspace(0, len(archives) - 1, min(slots, len(archives)), dtype=int):
+                    protected.add(archives[index].policy_id)
         evicted = [entry for entry in all_ordered if entry.policy_id not in protected]
         self.entries = [entry for entry in all_ordered if entry.policy_id in protected]
         return evicted

@@ -27,21 +27,23 @@ class RolloutFrameGraphs:
             self.visits[key] = self.visits.get(key, 0) + 1
             if self.visits[key] < 5 or len(self.graphs) >= 12:
                 return model.encode_frames(*inputs)
-            static = tuple(x.contiguous().clone() for x in inputs)
-            stream = torch.cuda.Stream(device=header.device)
-            stream.wait_stream(torch.cuda.current_stream(header.device))
-            # Record any dtype conversions so replay reads the current weights.
-            with torch.cuda.stream(stream), torch.autocast("cuda", dtype=amp, enabled=amp is not None, cache_enabled=False):
-                for _ in range(3):
-                    model.encode_frames(*static)
-            torch.cuda.current_stream(header.device).wait_stream(stream)
-            graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(graph, stream=stream), torch.autocast("cuda", dtype=amp, enabled=amp is not None, cache_enabled=False):
-                outputs = model.encode_frames(*static)
+            # Fix M11: capture & allocate static buffers outside InferenceMode so replay
+            # under torch.no_grad() or torch.inference_mode() never throws inplace errors.
+            with torch.inference_mode(False), torch.no_grad():
+                static = tuple(x.contiguous().clone() for x in inputs)
+                stream = torch.cuda.Stream(device=header.device)
+                stream.wait_stream(torch.cuda.current_stream(header.device))
+                with torch.cuda.stream(stream), torch.autocast("cuda", dtype=amp, enabled=amp is not None, cache_enabled=False):
+                    for _ in range(3):
+                        model.encode_frames(*static)
+                torch.cuda.current_stream(header.device).wait_stream(stream)
+                graph = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(graph, stream=stream), torch.autocast("cuda", dtype=amp, enabled=amp is not None, cache_enabled=False):
+                    outputs = model.encode_frames(*static)
             entry = self.graphs[key] = graph, static, outputs
         graph, static, outputs = entry
-        for dst, src in zip(static, inputs):
-            dst.copy_(src)
-        graph.replay()
-        # A subsequent replay overwrites graph outputs; callers own their rows.
-        return tuple(out.clone() for out in outputs)
+        with torch.inference_mode(False), torch.no_grad():
+            for dst, src in zip(static, inputs):
+                dst.copy_(src)
+            graph.replay()
+            return tuple(out.clone() for out in outputs)

@@ -142,7 +142,8 @@ def _load_upgrade_source(args, dataset, split):
     if parent_manifest is None:
         return load_state_checkpoint(args.upgrade_placement_from,
                                      dataset_fingerprint=dataset.fingerprint, split=split), None
-    source = torch.load(args.upgrade_placement_from, map_location="cpu", weights_only=False, mmap=True)
+    from cr_rl.checkpoint_io import load_checkpoint
+    source = load_checkpoint(args.upgrade_placement_from, map_location="cpu", mmap=True)
     if source.get("format") != CHECKPOINT_FORMAT or source.get("architecture") != "state_actor_critic":
         raise ValueError("Checkpoint is not an independent state BC architecture")
     progress = source.get("progress", {})

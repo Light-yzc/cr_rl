@@ -1,0 +1,2807 @@
+version: 2
+pool_purpose: plan_b_v85_curated_133_live_gap_filled
+description: '133 curated CrForge-verified official ladder decks derived from decks_bc_ladder_verified_1264.yaml
+  (original 117 + 16 live-human low-WR gap decks: MegaKnight/EvoMK+Arrows, IceWiz
+  Splashyard/Knight+Poison, RoyalHogs/QueenPigs/EvoRecruits, LogBait/EvoWB/EvoDart,
+  Mortar-IceWiz-Gang, Ronin, Mirror): 100% unique card coverage (122/122), balanced
+  4-tower representation, strictly 0 holdout overlap with decks_eval_plan_b.yaml.'
+deck_sampling:
+  mode: explicit_weights
+  weights:
+    user_giant_sparky_pump_horde_evo_hero_giant: 0.0009006335
+    bc_0001_f419_princess_3e05ba9c: 0.0184355089
+    bc_0002_f347_princess_fc180dfe: 0.0167769438
+    bc_0003_f207_princess_004e9c78: 0.01295786
+    bc_0004_f200_princess_43ffdce7: 0.0127368815
+    bc_0005_f198_princess_f640be6f: 0.0126730371
+    bc_0006_f184_princess_a59a7d7a: 0.0122167876
+    bc_0007_f181_princess_5d02cf13: 0.0121167849
+    bc_0008_f177_princess_9e993a50: 0.0119821498
+    bc_0009_f175_princess_351a85f8: 0.0119142617
+    bc_0010_f174_princess_e0ad62d6: 0.0118801722
+    bc_0011_f172_princess_3b4baea0: 0.011811698
+    bc_0012_f168_princess_f6d91fb6: 0.0116735447
+    bc_0013_f166_princess_ecd73ed6: 0.0116038513
+    bc_0014_f164_princess_a4a88ac1: 0.0115337368
+    bc_0015_f159_cannon_a2e31abf: 0.0113565567
+    bc_0016_f156_princess_55f76b0d: 0.0112489092
+    bc_0017_f156_princess_0cab1c80: 0.0112489092
+    bc_0018_f154_princess_2f044a29: 0.0111765682
+    bc_0019_f148_princess_87f86b41: 0.0109566798
+    bc_0020_f136_princess_681d172b: 0.0105031016
+    bc_0021_f136_princess_23e6c2fb: 0.0105031016
+    bc_0022_f134_princess_2a8af13e: 0.0104255869
+    bc_0023_f132_princess_f0dec20b: 0.0103474915
+    bc_0024_f131_princess_9c0209a0: 0.0103082219
+    bc_0025_f129_princess_e26e6816: 0.0102292305
+    bc_0026_f127_princess_3bd6e826: 0.0101496244
+    bc_0027_f125_knife_9184e44c: 0.010069389
+    bc_0028_f125_princess_18e94976: 0.010069389
+    bc_0029_f121_princess_95758f8d: 0.0099069688
+    bc_0030_f118_chef_1d524003: 0.0097833843
+    bc_0031_f118_princess_6ea5fb1c: 0.0097833843
+    bc_0032_f117_princess_fd8a9c2d: 0.0097418411
+    bc_0033_f116_princess_14f1133e: 0.00970012
+    bc_0034_f114_princess_d9fd5aa3: 0.0096161347
+    bc_0035_f113_princess_24d1f33c: 0.0095738658
+    bc_0036_f108_princess_112a3589: 0.0093596582
+    bc_0037_f105_princess_ff5f3cc1: 0.0092287474
+    bc_0038_f105_princess_dfe77eb2: 0.0092287474
+    bc_0039_f101_princess_32bcdcb6: 0.009051255
+    bc_0040_f100_princess_586caaf5: 0.0090063353
+    bc_0041_f99_princess_28a25b14: 0.0089611905
+    bc_0042_f98_princess_be3f7c5d: 0.0089158171
+    bc_0043_f97_princess_febec1cc: 0.0088702116
+    bc_0044_f96_princess_01b97cd7: 0.0088243704
+    bc_0045_f95_princess_3d029b45: 0.0087782898
+    bc_0046_f95_princess_b0d52732: 0.0087782898
+    bc_0047_f94_princess_84941836: 0.008731966
+    bc_0048_f90_princess_847bf57e: 0.0085441599
+    bc_0049_f89_princess_06ba993c: 0.0084965597
+    bc_0050_f89_princess_c53311cf: 0.0084965597
+    bc_0051_f85_princess_d9bd2256: 0.0083034309
+    bc_0052_f82_princess_f49772dc: 0.0081555835
+    bc_0053_f82_princess_1b33eecc: 0.0081555835
+    bc_0054_f81_chef_6faa6836: 0.0081057018
+    bc_0055_f81_princess_3bf723ad: 0.0081057018
+    bc_0056_f80_princess_c6596b62: 0.0080555112
+    bc_0057_f80_chef_f0dfa9af: 0.0080555112
+    bc_0058_f78_princess_146cc5ae: 0.00795418
+    bc_0059_f75_princess_d79a83ac: 0.0077997152
+    bc_0060_f73_princess_f1fbf2ba: 0.0076950163
+    bc_0061_f72_princess_68acf2f4: 0.0076421289
+    bc_0062_f70_princess_de7c21dc: 0.0075352407
+    bc_0063_f70_princess_b2e11afa: 0.0075352407
+    bc_0064_f70_princess_04cf84f7: 0.0075352407
+    bc_0065_f69_princess_93412abd: 0.007481224
+    bc_0066_f69_princess_cd58c4cf: 0.007481224
+    bc_0067_f66_princess_64cf8e8c: 0.0073167814
+    bc_0068_f66_princess_e9d21e25: 0.0073167814
+    bc_0069_f66_princess_99e6681b: 0.0073167814
+    bc_0070_f66_princess_73e7c2d2: 0.0073167814
+    bc_0071_f65_princess_68c01b7e: 0.0072611397
+    bc_0072_f64_princess_387206df: 0.0072050682
+    bc_0073_f64_princess_ced5ba73: 0.0072050682
+    bc_0074_f64_princess_34cafcb2: 0.0072050682
+    bc_0075_f62_princess_962bcc0e: 0.0070915955
+    bc_0137_f27_knife_0d02794b: 0.0046798291
+    bc_0152_f23_knife_fa2d0679: 0.0043192867
+    bc_0189_f16_knife_e594bfa1: 0.0036025341
+    bc_0195_f15_knife_5b1c7062: 0.0034881387
+    bc_0215_f14_knife_23ce231c: 0.0033698621
+    bc_0234_f12_knife_0905cfee: 0.0031198861
+    bc_0237_f12_knife_0a1a31c3: 0.0031198861
+    bc_0135_f27_chef_f1462b33: 0.0046798291
+    bc_0141_f26_chef_077078f5: 0.0045923479
+    bc_0260_f11_chef_699e1474: 0.0029870635
+    bc_0156_f21_cannon_f8136a4c: 0.0041272213
+    bc_0218_f13_cannon_10f6d9d3: 0.0032472804
+    bc_0465_f5_cannon_52386030: 0.0020138778
+    bc_0581_f4_cannon_d76d1e0b: 0.0018012671
+    bc_0652_f3_cannon_36b465f3: 0.001559943
+    bc_0078_f59_princess_ccf5ac44: 0.0069178974
+    bc_0090_f47_princess_816c8dbf: 0.0061744324
+    bc_0114_f35_princess_45615720: 0.0053282198
+    bc_0139_f26_princess_660015bb: 0.0045923479
+    bc_0140_f26_princess_9e0147bd: 0.0045923479
+    bc_0163_f20_princess_f0f0ea47: 0.0040277556
+    bc_0177_f18_princess_894bb784: 0.0038210645
+    bc_0178_f18_princess_40b0f795: 0.0038210645
+    bc_0077_f60_princess_e22858b6: 0.0069762773
+    bc_0084_f51_princess_a3910f1d: 0.0064318099
+    bc_0083_f51_princess_94a3b53e: 0.0064318099
+    bc_0122_f32_princess_369a2411: 0.0050947526
+    bc_0162_f20_princess_8965813d: 0.0040277556
+    bc_0117_f35_princess_09ac38b2: 0.0053282198
+    bc_0165_f20_princess_cd098631: 0.0040277556
+    bc_0104_f41_princess_bb170c65: 0.0057668684
+    bc_0134_f27_princess_71687027: 0.0046798291
+    bc_0148_f24_princess_09af68a3: 0.0044121852
+    bc_0240_f12_princess_3b2a56ce: 0.0031198861
+    bc_0547_f4_princess_51ee542c: 0.0018012671
+    bc_0647_f3_princess_3945f67f: 0.001559943
+    bc_0251_f11_princess_8c21aea6: 0.0029870635
+    bc_0281_f10_princess_39aa522a: 0.0028480533
+    bc_0367_f7_princess_163bf4f2: 0.0023828523
+    bc_0374_f7_princess_bb1e237b: 0.0023828523
+    bc_0702_f3_princess_7fd57ba2: 0.001559943
+    bc_0255_f11_knife_3e2b7621: 0.0081057018
+    bc_0356_f8_chef_4e46bd6b: 0.0072050682
+    bc_0472_f5_princess_1ac155e1: 0.0072050682
+    bc_0481_f5_princess_e88fb53f: 0.0072050682
+    bc_0119_f34_princess_6cf2243c: 0.0081057018
+    bc_0113_f36_princess_0baa0547: 0.0072050682
+    bc_0314_f9_princess_5d831f65: 0.0063044347
+    bc_0103_f41_princess_693dcc86: 0.0081057018
+    bc_0241_f12_princess_6001c179: 0.0072050682
+    bc_0239_f12_princess_12a5e38c: 0.0081057018
+    bc_0081_f55_princess_c161e35f: 0.0072050682
+    bc_0212_f14_princess_1d58ec66: 0.0072050682
+    bc_0747_f3_cannon_2b3e925d: 0.0072050682
+    bc_0168_f19_princess_374b3ae4: 0.0072050682
+    bc_0985_f2_princess_9c2466b1: 0.0063044347
+    bc_1106_f2_knife_26e19a02: 0.0063044347
+frequencies:
+  user_giant_sparky_pump_horde_evo_hero_giant: 1
+  bc_0001_f419_princess_3e05ba9c: 419
+  bc_0002_f347_princess_fc180dfe: 347
+  bc_0003_f207_princess_004e9c78: 207
+  bc_0004_f200_princess_43ffdce7: 200
+  bc_0005_f198_princess_f640be6f: 198
+  bc_0006_f184_princess_a59a7d7a: 184
+  bc_0007_f181_princess_5d02cf13: 181
+  bc_0008_f177_princess_9e993a50: 177
+  bc_0009_f175_princess_351a85f8: 175
+  bc_0010_f174_princess_e0ad62d6: 174
+  bc_0011_f172_princess_3b4baea0: 172
+  bc_0012_f168_princess_f6d91fb6: 168
+  bc_0013_f166_princess_ecd73ed6: 166
+  bc_0014_f164_princess_a4a88ac1: 164
+  bc_0015_f159_cannon_a2e31abf: 159
+  bc_0016_f156_princess_55f76b0d: 156
+  bc_0017_f156_princess_0cab1c80: 156
+  bc_0018_f154_princess_2f044a29: 154
+  bc_0019_f148_princess_87f86b41: 148
+  bc_0020_f136_princess_681d172b: 136
+  bc_0021_f136_princess_23e6c2fb: 136
+  bc_0022_f134_princess_2a8af13e: 134
+  bc_0023_f132_princess_f0dec20b: 132
+  bc_0024_f131_princess_9c0209a0: 131
+  bc_0025_f129_princess_e26e6816: 129
+  bc_0026_f127_princess_3bd6e826: 127
+  bc_0027_f125_knife_9184e44c: 125
+  bc_0028_f125_princess_18e94976: 125
+  bc_0029_f121_princess_95758f8d: 121
+  bc_0030_f118_chef_1d524003: 118
+  bc_0031_f118_princess_6ea5fb1c: 118
+  bc_0032_f117_princess_fd8a9c2d: 117
+  bc_0033_f116_princess_14f1133e: 116
+  bc_0034_f114_princess_d9fd5aa3: 114
+  bc_0035_f113_princess_24d1f33c: 113
+  bc_0036_f108_princess_112a3589: 108
+  bc_0037_f105_princess_ff5f3cc1: 105
+  bc_0038_f105_princess_dfe77eb2: 105
+  bc_0039_f101_princess_32bcdcb6: 101
+  bc_0040_f100_princess_586caaf5: 100
+  bc_0041_f99_princess_28a25b14: 99
+  bc_0042_f98_princess_be3f7c5d: 98
+  bc_0043_f97_princess_febec1cc: 97
+  bc_0044_f96_princess_01b97cd7: 96
+  bc_0045_f95_princess_3d029b45: 95
+  bc_0046_f95_princess_b0d52732: 95
+  bc_0047_f94_princess_84941836: 94
+  bc_0048_f90_princess_847bf57e: 90
+  bc_0049_f89_princess_06ba993c: 89
+  bc_0050_f89_princess_c53311cf: 89
+  bc_0051_f85_princess_d9bd2256: 85
+  bc_0052_f82_princess_f49772dc: 82
+  bc_0053_f82_princess_1b33eecc: 82
+  bc_0054_f81_chef_6faa6836: 81
+  bc_0055_f81_princess_3bf723ad: 81
+  bc_0056_f80_princess_c6596b62: 80
+  bc_0057_f80_chef_f0dfa9af: 80
+  bc_0058_f78_princess_146cc5ae: 78
+  bc_0059_f75_princess_d79a83ac: 75
+  bc_0060_f73_princess_f1fbf2ba: 73
+  bc_0061_f72_princess_68acf2f4: 72
+  bc_0062_f70_princess_de7c21dc: 70
+  bc_0063_f70_princess_b2e11afa: 70
+  bc_0064_f70_princess_04cf84f7: 70
+  bc_0065_f69_princess_93412abd: 69
+  bc_0066_f69_princess_cd58c4cf: 69
+  bc_0067_f66_princess_64cf8e8c: 66
+  bc_0068_f66_princess_e9d21e25: 66
+  bc_0069_f66_princess_99e6681b: 66
+  bc_0070_f66_princess_73e7c2d2: 66
+  bc_0071_f65_princess_68c01b7e: 65
+  bc_0072_f64_princess_387206df: 64
+  bc_0073_f64_princess_ced5ba73: 64
+  bc_0074_f64_princess_34cafcb2: 64
+  bc_0075_f62_princess_962bcc0e: 62
+  bc_0137_f27_knife_0d02794b: 27
+  bc_0152_f23_knife_fa2d0679: 23
+  bc_0189_f16_knife_e594bfa1: 16
+  bc_0195_f15_knife_5b1c7062: 15
+  bc_0215_f14_knife_23ce231c: 14
+  bc_0234_f12_knife_0905cfee: 12
+  bc_0237_f12_knife_0a1a31c3: 12
+  bc_0135_f27_chef_f1462b33: 27
+  bc_0141_f26_chef_077078f5: 26
+  bc_0260_f11_chef_699e1474: 11
+  bc_0156_f21_cannon_f8136a4c: 21
+  bc_0218_f13_cannon_10f6d9d3: 13
+  bc_0465_f5_cannon_52386030: 5
+  bc_0581_f4_cannon_d76d1e0b: 4
+  bc_0652_f3_cannon_36b465f3: 3
+  bc_0078_f59_princess_ccf5ac44: 59
+  bc_0090_f47_princess_816c8dbf: 47
+  bc_0114_f35_princess_45615720: 35
+  bc_0139_f26_princess_660015bb: 26
+  bc_0140_f26_princess_9e0147bd: 26
+  bc_0163_f20_princess_f0f0ea47: 20
+  bc_0177_f18_princess_894bb784: 18
+  bc_0178_f18_princess_40b0f795: 18
+  bc_0077_f60_princess_e22858b6: 60
+  bc_0084_f51_princess_a3910f1d: 51
+  bc_0083_f51_princess_94a3b53e: 51
+  bc_0122_f32_princess_369a2411: 32
+  bc_0162_f20_princess_8965813d: 20
+  bc_0117_f35_princess_09ac38b2: 35
+  bc_0165_f20_princess_cd098631: 20
+  bc_0104_f41_princess_bb170c65: 41
+  bc_0134_f27_princess_71687027: 27
+  bc_0148_f24_princess_09af68a3: 24
+  bc_0240_f12_princess_3b2a56ce: 12
+  bc_0547_f4_princess_51ee542c: 4
+  bc_0647_f3_princess_3945f67f: 3
+  bc_0251_f11_princess_8c21aea6: 11
+  bc_0281_f10_princess_39aa522a: 10
+  bc_0367_f7_princess_163bf4f2: 7
+  bc_0374_f7_princess_bb1e237b: 7
+  bc_0702_f3_princess_7fd57ba2: 3
+  bc_0255_f11_knife_3e2b7621: 11
+  bc_0356_f8_chef_4e46bd6b: 8
+  bc_0472_f5_princess_1ac155e1: 5
+  bc_0481_f5_princess_e88fb53f: 5
+  bc_0119_f34_princess_6cf2243c: 34
+  bc_0113_f36_princess_0baa0547: 36
+  bc_0314_f9_princess_5d831f65: 9
+  bc_0103_f41_princess_693dcc86: 41
+  bc_0241_f12_princess_6001c179: 12
+  bc_0239_f12_princess_12a5e38c: 12
+  bc_0081_f55_princess_c161e35f: 55
+  bc_0212_f14_princess_1d58ec66: 14
+  bc_0747_f3_cannon_2b3e925d: 3
+  bc_0168_f19_princess_374b3ae4: 19
+  bc_0985_f2_princess_9c2466b1: 2
+  bc_1106_f2_knife_26e19a02: 2
+decks:
+  user_giant_sparky_pump_horde_evo_hero_giant:
+  - ZapMachine
+  - Elixir Collector
+  - Wizard
+  - Rage
+  - Giant
+  - DarkPrince
+  - MiniPekka
+  - MinionHorde
+  bc_0001_f419_princess_3e05ba9c:
+  - SkeletonBalloon
+  - Berserker
+  - Mortar
+  - MovingCannon
+  - Fireball
+  - Minions
+  - Rascals
+  - BarbLog
+  bc_0002_f347_princess_fc180dfe:
+  - Firecracker
+  - MightyMiner
+  - Cannon
+  - Log
+  - Earthquake
+  - Skeletons
+  - ElectroSpirit
+  - HogRider
+  bc_0003_f207_princess_004e9c78:
+  - InfernoDragon
+  - Knight
+  - BabyDragon
+  - Balloon
+  - Bowler
+  - BarbLog
+  - Freeze
+  - Tornado
+  bc_0004_f200_princess_43ffdce7:
+  - InfernoDragon
+  - Tombstone
+  - MegaMinion
+  - Zap
+  - IceGolemite
+  - Balloon
+  - Fireball
+  - Miner
+  bc_0005_f198_princess_f640be6f:
+  - Firecracker
+  - MightyMiner
+  - Cannon
+  - ElectroSpirit
+  - BarbLog
+  - Earthquake
+  - HogRider
+  - Skeletons
+  bc_0006_f184_princess_a59a7d7a:
+  - Snowball
+  - Berserker
+  - Cannon
+  - Rocket
+  - GoblinDrill
+  - FireSpirits
+  - Bomber
+  - Skeletons
+  bc_0007_f181_princess_5d02cf13:
+  - GoblinBarrel
+  - Valkyrie
+  - SkeletonArmy
+  - Wallbreakers
+  - IceSpirits
+  - Princess
+  - Cannon
+  - BlowdartGoblin
+  bc_0008_f177_princess_9e993a50:
+  - ElectroDragon
+  - Berserker
+  - AngryBarbarians
+  - SkeletonDragons
+  - Tornado
+  - Elixir Collector
+  - BarbLog
+  - Golem
+  bc_0009_f175_princess_351a85f8:
+  - AngryBarbarians
+  - Wizard
+  - BattleRam
+  - Vines
+  - BarbLog
+  - GiantSkeleton
+  - WitchMother
+  - MiniSparkys
+  bc_0010_f174_princess_e0ad62d6:
+  - Zap
+  - Giant
+  - AngryBarbarians
+  - ZapMachine
+  - DarkPrince
+  - Heal
+  - ElectroWizard
+  - Rage
+  bc_0011_f172_princess_3b4baea0:
+  - Tesla
+  - Knight
+  - Archer
+  - ElectroSpirit
+  - Xbow
+  - Skeletons
+  - Log
+  - Fireball
+  bc_0012_f168_princess_f6d91fb6:
+  - AngryBarbarians
+  - GoldenKnight
+  - FirespiritHut
+  - IceGolemite
+  - Heal
+  - Zap
+  - Elixir Collector
+  - ThreeMusketeers
+  bc_0013_f166_princess_ecd73ed6:
+  - BattleRam
+  - SkeletonKing
+  - SkeletonArmy
+  - Arrows
+  - Fireball
+  - Bats
+  - Pekka
+  - GoblinGang
+  bc_0014_f164_princess_a4a88ac1:
+  - SkeletonBalloon
+  - Berserker
+  - Mortar
+  - Fireball
+  - BlowdartGoblin
+  - Minions
+  - Skeletons
+  - BarbLog
+  bc_0015_f159_cannon_a2e31abf:
+  - Mortar
+  - Goblinstein
+  - MinionHorde
+  - MovingCannon
+  - Fireball
+  - GoblinGang
+  - IceWizard
+  - BarbLog
+  bc_0016_f156_princess_55f76b0d:
+  - Princess
+  - MightyMiner
+  - Cannon
+  - GoblinBarrel
+  - Goblins
+  - Log
+  - Rocket
+  - IceSpirits
+  bc_0017_f156_princess_0cab1c80:
+  - Zap
+  - MiniPekka
+  - Wizard
+  - Giant
+  - Vines
+  - Tornado
+  - ZapMachine
+  - Heal
+  bc_0018_f154_princess_2f044a29:
+  - Snowball
+  - Berserker
+  - GoblinDrill
+  - Tesla
+  - Poison
+  - Bomber
+  - IceSpirits
+  - RoyalDelivery
+  bc_0019_f148_princess_87f86b41:
+  - Musketeer
+  - Giant
+  - Archer
+  - DarkPrince
+  - Vines
+  - Arrows
+  - SkeletonWarriors
+  - Bowler
+  bc_0020_f136_princess_681d172b:
+  - BattleRam
+  - GoldenKnight
+  - Ghost
+  - Assassin
+  - ElectroWizard
+  - Heal
+  - GiantSkeleton
+  - WitchMother
+  bc_0021_f136_princess_23e6c2fb:
+  - BattleRam
+  - Wizard
+  - Ghost
+  - GiantSkeleton
+  - WitchMother
+  - Vines
+  - MiniSparkys
+  - BarbLog
+  bc_0022_f134_princess_2a8af13e:
+  - Cannon
+  - IceGolemite
+  - Skeletons
+  - IceSpirits
+  - Fireball
+  - Log
+  - Musketeer
+  - HogRider
+  bc_0023_f132_princess_f0dec20b:
+  - Tesla
+  - Knight
+  - Princess
+  - Rocket
+  - Skeletons
+  - GoblinBarrel
+  - Log
+  - ElectroSpirit
+  bc_0024_f131_princess_9c0209a0:
+  - Witch
+  - SkeletonKing
+  - RoyalGiant
+  - Lightning
+  - BarbLog
+  - Fisherman
+  - MiniSparkys
+  - Tombstone
+  bc_0025_f129_princess_e26e6816:
+  - AngryBarbarians
+  - Valkyrie
+  - BattleRam
+  - MiniSparkys
+  - WitchMother
+  - Heal
+  - Assassin
+  - Arrows
+  bc_0026_f127_princess_3bd6e826:
+  - FirespiritHut
+  - Berserker
+  - Valkyrie
+  - IceSpirits
+  - GoblinHut
+  - BarbLog
+  - Poison
+  - Graveyard
+  bc_0027_f125_knife_9184e44c:
+  - Zap
+  - Giant
+  - MegaMinion
+  - Prince
+  - DarkPrince
+  - Bomber
+  - Lightning
+  - Rage
+  bc_0028_f125_princess_18e94976:
+  - Zap
+  - Giant
+  - Bowler
+  - Miner
+  - DarkWitch
+  - Fireball
+  - InfernoTower
+  - GoblinGang
+  bc_0029_f121_princess_95758f8d:
+  - AngryBarbarians
+  - Monk
+  - Knight
+  - Rage
+  - Archer
+  - Elixir Collector
+  - ThreeMusketeers
+  - Heal
+  bc_0030_f118_chef_1d524003:
+  - AngryBarbarians
+  - MegaMinion
+  - Zap
+  - RageBarbarian
+  - Arrows
+  - Golem
+  - Bomber
+  - DarkWitch
+  bc_0031_f118_princess_6ea5fb1c:
+  - Archer
+  - Goblinstein
+  - RoyalHogs
+  - Skeletons
+  - ElectroSpirit
+  - Lightning
+  - BarbLog
+  - BombTower
+  bc_0032_f117_princess_fd8a9c2d:
+  - InfernoDragon
+  - GoldenKnight
+  - AxeMan
+  - Tornado
+  - Freeze
+  - Bowler
+  - MiniSparkys
+  - Graveyard
+  bc_0033_f116_princess_14f1133e:
+  - Skeletons
+  - Berserker
+  - Wizard
+  - FireSpirits
+  - Xbow
+  - ElectroSpirit
+  - Elixir Collector
+  - IceSpirits
+  bc_0034_f114_princess_d9fd5aa3:
+  - RageBarbarian
+  - MegaMinion
+  - RoyalGiant
+  - BabyDragon
+  - BarbLog
+  - DarkMagic
+  - ElectroSpirit
+  - GoblinCage
+  bc_0035_f113_princess_24d1f33c:
+  - Knight
+  - Bowler
+  - BabyDragon
+  - BarbLog
+  - ElectroGiant
+  - Tornado
+  - GoblinHut
+  - Lightning
+  bc_0036_f108_princess_112a3589:
+  - Musketeer
+  - Balloon
+  - Snowball
+  - IceGolemite
+  - BombTower
+  - Skeletons
+  - Miner
+  - BarbLog
+  bc_0037_f105_princess_ff5f3cc1:
+  - AngryBarbarians
+  - Monk
+  - Knight
+  - Bomber
+  - ThreeMusketeers
+  - Elixir Collector
+  - Rage
+  - Heal
+  bc_0038_f105_princess_dfe77eb2:
+  - InfernoDragon
+  - Balloon
+  - ElectroDragon
+  - Bowler
+  - Freeze
+  - Tornado
+  - BarbLog
+  - RageBarbarian
+  bc_0039_f101_princess_32bcdcb6:
+  - FirespiritHut
+  - Berserker
+  - Snowball
+  - Poison
+  - GoblinDrill
+  - Cannon
+  - RoyalDelivery
+  - Skeletons
+  bc_0040_f100_princess_586caaf5:
+  - Tesla
+  - MightyMiner
+  - Firecracker
+  - ElectroSpirit
+  - Skeletons
+  - Earthquake
+  - HogRider
+  - Log
+  bc_0041_f99_princess_28a25b14:
+  - SkeletonArmy
+  - Balloon
+  - InfernoDragon
+  - Fireball
+  - LavaHound
+  - Bomber
+  - Minions
+  - Snowball
+  bc_0042_f98_princess_be3f7c5d:
+  - Firecracker
+  - MightyMiner
+  - Tesla
+  - ElectroSpirit
+  - BarbLog
+  - Skeletons
+  - HogRider
+  - Earthquake
+  bc_0043_f97_princess_febec1cc:
+  - RoyalGiant
+  - BarbLog
+  - Ghost
+  - Hunter
+  - Fireball
+  - Fisherman
+  - ElectroSpirit
+  - Skeletons
+  bc_0044_f96_princess_01b97cd7:
+  - InfernoDragon
+  - Berserker
+  - LittlePrince
+  - GiantBuffer
+  - Miner
+  - GoblinCurse
+  - Zap
+  - GoblinDemolisher
+  bc_0045_f95_princess_3d029b45:
+  - BabyDragon
+  - Valkyrie
+  - FirespiritHut
+  - Golem
+  - BarbLog
+  - Tombstone
+  - Tornado
+  - Lightning
+  bc_0046_f95_princess_b0d52732:
+  - Musketeer
+  - Balloon
+  - Skeletons
+  - IceGolemite
+  - BombTower
+  - Snowball
+  - BarbLog
+  - Miner
+  bc_0047_f94_princess_84941836:
+  - Cannon
+  - Musketeer
+  - Skeletons
+  - IceGolemite
+  - HogRider
+  - Fireball
+  - ElectroSpirit
+  - Log
+  bc_0048_f90_princess_847bf57e:
+  - Bats
+  - Giant
+  - Zap
+  - Arrows
+  - SkeletonArmy
+  - DarkPrince
+  - ElectroWizard
+  - ZapMachine
+  bc_0049_f89_princess_06ba993c:
+  - Firecracker
+  - SkeletonWarriors
+  - MinionHorde
+  - GiantSkeleton
+  - Barbarians
+  - Lightning
+  - HogRider
+  - Log
+  bc_0050_f89_princess_c53311cf:
+  - Cannon
+  - IceGolemite
+  - Musketeer
+  - Skeletons
+  - HogRider
+  - Fireball
+  - IceSpirits
+  - Log
+  bc_0051_f85_princess_d9bd2256:
+  - Mortar
+  - Berserker
+  - SkeletonBalloon
+  - MovingCannon
+  - Minions
+  - Fireball
+  - ElectroSpirit
+  - Rascals
+  bc_0052_f82_princess_f49772dc:
+  - Mortar
+  - Bowler
+  - MinionHorde
+  - Barbarians
+  - GoblinBarrel
+  - Princess
+  - Fireball
+  - GoblinGang
+  bc_0053_f82_princess_1b33eecc:
+  - Princess
+  - Berserker
+  - Tesla
+  - GoblinBarrel
+  - Log
+  - Rocket
+  - Skeletons
+  - ElectroSpirit
+  bc_0054_f81_chef_6faa6836:
+  - GoblinGiant
+  - Goblinstein
+  - Pekka
+  - DarkMagic
+  - Rage
+  - Bomber
+  - Fisherman
+  - Arrows
+  bc_0055_f81_princess_3bf723ad:
+  - RoyalGiant
+  - SkeletonKing
+  - Witch
+  - MiniSparkys
+  - BarbLog
+  - Fisherman
+  - Tombstone
+  - Fireball
+  bc_0056_f80_princess_c6596b62:
+  - Archer
+  - Berserker
+  - Tesla
+  - Log
+  - Fireball
+  - Xbow
+  - Skeletons
+  - ElectroSpirit
+  bc_0057_f80_chef_f0dfa9af:
+  - Pekka
+  - Balloon
+  - ElectroDragon
+  - RageBarbarian
+  - IceWizard
+  - Tornado
+  - BarbLog
+  - Freeze
+  bc_0058_f78_princess_146cc5ae:
+  - Tesla
+  - IceGolemite
+  - AngryBarbarians
+  - Bomber
+  - Freeze
+  - Minions
+  - HogRider
+  - Zap
+  bc_0059_f75_princess_d79a83ac:
+  - Knight
+  - MegaMinion
+  - LittlePrince
+  - BarbLog
+  - Arrows
+  - RamRider
+  - Zap
+  - Pekka
+  bc_0060_f73_princess_f1fbf2ba:
+  - Bats
+  - EliteArcher
+  - Wallbreakers
+  - Log
+  - FireSpirits
+  - Skeletons
+  - Miner
+  - BombTower
+  bc_0061_f72_princess_68acf2f4:
+  - Valkyrie
+  - Goblins
+  - IceSpirits
+  - HogRider
+  - Log
+  - Rocket
+  - AxeMan
+  - Tornado
+  bc_0062_f70_princess_de7c21dc:
+  - Zap
+  - DarkPrince
+  - BattleRam
+  - Minions
+  - Assassin
+  - Pekka
+  - ElectroWizard
+  - Fireball
+  bc_0063_f70_princess_b2e11afa:
+  - RoyalHogs
+  - Berserker
+  - Ghost
+  - Fireball
+  - GoblinHut
+  - FirespiritHut
+  - ElectroSpirit
+  - BarbLog
+  bc_0064_f70_princess_04cf84f7:
+  - RoyalGiant
+  - Berserker
+  - Ghost
+  - Fireball
+  - ElectroSpirit
+  - Hunter
+  - BarbLog
+  - Fisherman
+  bc_0065_f69_princess_93412abd:
+  - GoblinCage
+  - Bowler
+  - BabyDragon
+  - ElectroGiant
+  - BarbLog
+  - Lightning
+  - Skeletons
+  - Tornado
+  bc_0066_f69_princess_cd58c4cf:
+  - Tesla
+  - Valkyrie
+  - Skeletons
+  - Rocket
+  - Xbow
+  - IceWizard
+  - Log
+  - Tornado
+  bc_0067_f66_princess_64cf8e8c:
+  - RoyalRecruits
+  - BarbLog
+  - GoblinCage
+  - Arrows
+  - MiniSparkys
+  - RoyalHogs
+  - DartBarrell
+  - ElectroSpirit
+  bc_0068_f66_princess_e9d21e25:
+  - GoblinCage
+  - GoldenKnight
+  - InfernoDragon
+  - BarbLog
+  - ElectroGiant
+  - Lightning
+  - FireSpirits
+  - Tornado
+  bc_0069_f66_princess_99e6681b:
+  - Mortar
+  - Goblinstein
+  - Ghost
+  - MovingCannon
+  - Lightning
+  - Minions
+  - BarbLog
+  - Skeletons
+  bc_0070_f66_princess_73e7c2d2:
+  - Skeletons
+  - Musketeer
+  - Cannon
+  - HogRider
+  - Fireball
+  - Log
+  - IceGolemite
+  - IceSpirits
+  bc_0071_f65_princess_68c01b7e:
+  - RoyalHogs
+  - Wizard
+  - Valkyrie
+  - GoblinHut
+  - ElectroSpirit
+  - Skeletons
+  - Lightning
+  - BarbLog
+  bc_0072_f64_princess_387206df:
+  - AngryBarbarians
+  - BossBandit
+  - Snowball
+  - BarbLog
+  - AxeMan
+  - Lightning
+  - HogRider
+  - SkeletonWarriors
+  bc_0073_f64_princess_ced5ba73:
+  - MegaKnight
+  - Knight
+  - Cannon
+  - Lightning
+  - RamRider
+  - MiniSparkys
+  - IceWizard
+  - Arrows
+  bc_0074_f64_princess_34cafcb2:
+  - GoblinBarrel
+  - Berserker
+  - Princess
+  - Rocket
+  - IceSpirits
+  - Cannon
+  - Wallbreakers
+  - GoblinGang
+  bc_0075_f62_princess_962bcc0e:
+  - Hunter
+  - Balloon
+  - Zap
+  - Miner
+  - GiantSkeleton
+  - IceGolemite
+  - Minions
+  - ElectroSpirit
+  bc_0137_f27_knife_0d02794b:
+  - BattleRam
+  - MiniPekka
+  - InfernoDragon
+  - MegaKnight
+  - Bomber
+  - Freeze
+  - Zap
+  - WitchMother
+  bc_0152_f23_knife_fa2d0679:
+  - Zap
+  - DarkPrince
+  - MinionHorde
+  - ZapMachine
+  - Rage
+  - GoblinGiant
+  - MiniPekka
+  - ElectroWizard
+  bc_0189_f16_knife_e594bfa1:
+  - Zap
+  - Giant
+  - MegaMinion
+  - Bomber
+  - Prince
+  - Rage
+  - DarkPrince
+  - Fireball
+  bc_0195_f15_knife_5b1c7062:
+  - Zap
+  - EliteArcher
+  - BattleRam
+  - Assassin
+  - Pekka
+  - Ghost
+  - ElectroWizard
+  - Fireball
+  bc_0215_f14_knife_23ce231c:
+  - GoblinGiant
+  - MiniPekka
+  - Zap
+  - ElectroWizard
+  - Heal
+  - ZapMachine
+  - DarkPrince
+  - Rage
+  bc_0234_f12_knife_0905cfee:
+  - Bats
+  - MightyMiner
+  - AngryBarbarians
+  - Bomber
+  - SkeletonWarriors
+  - Arrows
+  - Rage
+  - Heal
+  bc_0237_f12_knife_0a1a31c3:
+  - InfernoDragon
+  - WitchMother
+  - AngryBarbarians
+  - HogRider
+  - Freeze
+  - Zap
+  - MegaKnight
+  - Bomber
+  bc_0135_f27_chef_f1462b33:
+  - AngryBarbarians
+  - RageBarbarian
+  - Zap
+  - Golem
+  - Phoenix
+  - DarkWitch
+  - Bomber
+  - Arrows
+  bc_0141_f26_chef_077078f5:
+  - AngryBarbarians
+  - Berserker
+  - BabyDragon
+  - Golem
+  - BarbLog
+  - Minions
+  - FirespiritHut
+  - Vines
+  bc_0260_f11_chef_699e1474:
+  - FirespiritHut
+  - Valkyrie
+  - BabyDragon
+  - Golem
+  - MiniSparkys
+  - SkeletonWarriors
+  - BarbLog
+  - Vines
+  bc_0156_f21_cannon_f8136a4c:
+  - Knight
+  - Berserker
+  - Bomber
+  - Tornado
+  - Freeze
+  - Balloon
+  - BabyDragon
+  - ElectroSpirit
+  bc_0218_f13_cannon_10f6d9d3:
+  - AngryBarbarians
+  - MegaMinion
+  - RoyalHogs
+  - Zap
+  - Ghost
+  - Assassin
+  - ElectroSpirit
+  - WitchMother
+  bc_0465_f5_cannon_52386030:
+  - AngryBarbarians
+  - GoldenKnight
+  - LittlePrince
+  - BattleRam
+  - Ghost
+  - Heal
+  - Zap
+  - WitchMother
+  bc_0581_f4_cannon_d76d1e0b:
+  - Barbarians
+  - Goblins
+  - SkeletonBalloon
+  - Wallbreakers
+  - BlowdartGoblin
+  - GoblinDemolisher
+  - SkeletonArmy
+  - WitchMother
+  bc_0652_f3_cannon_36b465f3:
+  - Mortar
+  - Goblinstein
+  - AngryBarbarians
+  - MovingCannon
+  - Fireball
+  - GoblinGang
+  - Log
+  - WitchMother
+  bc_0078_f59_princess_ccf5ac44:
+  - Snowball
+  - BossBandit
+  - AxeMan
+  - HogRider
+  - Ghost
+  - SkeletonWarriors
+  - Hunter
+  - Freeze
+  bc_0090_f47_princess_816c8dbf:
+  - AngryBarbarians
+  - MiniPekka
+  - AxeMan
+  - HogRider
+  - Minions
+  - IceGolemite
+  - Freeze
+  - Zap
+  bc_0114_f35_princess_45615720:
+  - AngryBarbarians
+  - Tombstone
+  - Snowball
+  - AxeMan
+  - Arrows
+  - DarkMagic
+  - Bomber
+  - Skeletons
+  bc_0139_f26_princess_660015bb:
+  - AngryBarbarians
+  - BossBandit
+  - MinionHorde
+  - Assassin
+  - HogRider
+  - AxeMan
+  - Zap
+  - Freeze
+  bc_0140_f26_princess_9e0147bd:
+  - AngryBarbarians
+  - BossBandit
+  - MinionHorde
+  - SkeletonWarriors
+  - HogRider
+  - AxeMan
+  - Zap
+  - Freeze
+  bc_0163_f20_princess_f0f0ea47:
+  - Firecracker
+  - Berserker
+  - Skeletons
+  - HogRider
+  - ElectroSpirit
+  - BarbLog
+  - Earthquake
+  - Cannon
+  bc_0177_f18_princess_894bb784:
+  - Cannon
+  - Berserker
+  - Firecracker
+  - ElectroSpirit
+  - Skeletons
+  - HogRider
+  - Earthquake
+  - Log
+  bc_0178_f18_princess_40b0f795:
+  - Tesla
+  - Berserker
+  - Firecracker
+  - ElectroSpirit
+  - HogRider
+  - Earthquake
+  - Log
+  - Skeletons
+  bc_0077_f60_princess_e22858b6:
+  - Skeletons
+  - SkeletonKing
+  - Wizard
+  - DarkMagic
+  - Rage
+  - DarkWitch
+  - Arrows
+  - ElixirGolem
+  bc_0084_f51_princess_a3910f1d:
+  - Wizard
+  - Giant
+  - MiniPekka
+  - Heal
+  - ZapMachine
+  - Vines
+  - Zap
+  - Tornado
+  bc_0083_f51_princess_94a3b53e:
+  - Cannon
+  - BarbLog
+  - Bowler
+  - ElectroGiant
+  - Tornado
+  - Lightning
+  - Phoenix
+  - RoyalDelivery
+  bc_0122_f32_princess_369a2411:
+  - Bomber
+  - Bowler
+  - RoyalRecruits
+  - Arrows
+  - Cannon
+  - ElectroGiant
+  - MergeMaiden
+  - Tornado
+  bc_0162_f20_princess_8965813d:
+  - BabyDragon
+  - Bowler
+  - Valkyrie
+  - ElectroGiant
+  - GoblinHut
+  - BarbLog
+  - Lightning
+  - Tornado
+  bc_0117_f35_princess_09ac38b2:
+  - MegaKnight
+  - Berserker
+  - Ghost
+  - Zap
+  - RamRider
+  - MergeMaiden
+  - FirespiritHut
+  - Fireball
+  bc_0165_f20_princess_cd098631:
+  - BattleRam
+  - MiniPekka
+  - InfernoDragon
+  - MegaKnight
+  - WitchMother
+  - Bomber
+  - Freeze
+  - Zap
+  bc_0104_f41_princess_bb170c65:
+  - Barbarians
+  - Tombstone
+  - Zap
+  - GoblinCurse
+  - LavaHound
+  - Phoenix
+  - DartBarrell
+  - Miner
+  bc_0134_f27_princess_71687027:
+  - Zap
+  - Berserker
+  - AngryBarbarians
+  - GiantBuffer
+  - InfernoDragon
+  - Arrows
+  - SkeletonDragons
+  - LavaHound
+  bc_0148_f24_princess_09af68a3:
+  - Zap
+  - Valkyrie
+  - BabyDragon
+  - LavaHound
+  - MergeMaiden
+  - Fireball
+  - Skeletons
+  - Tombstone
+  bc_0240_f12_princess_3b2a56ce:
+  - Barbarians
+  - Balloon
+  - InfernoDragon
+  - LavaHound
+  - Bomber
+  - DarkMagic
+  - Arrows
+  - Snowball
+  bc_0547_f4_princess_51ee542c:
+  - GoblinDrill
+  - ArcherQueen
+  - Snowball
+  - Ronin
+  - Poison
+  - FireSpirits
+  - Skeletons
+  - BombTower
+  bc_0647_f3_princess_3945f67f:
+  - AngryBarbarians
+  - MightyMiner
+  - BlowdartGoblin
+  - SpearGoblins
+  - SuspiciousBush
+  - GoblinGang
+  - Log
+  - Wallbreakers
+  bc_0251_f11_princess_8c21aea6:
+  - RageBarbarian
+  - MegaMinion
+  - AngryBarbarians
+  - LavaHound
+  - BabyDragon
+  - Minions
+  - Snowball
+  - Clone
+  bc_0281_f10_princess_39aa522a:
+  - AxeMan
+  - MiniPekka
+  - SkeletonArmy
+  - Vines
+  - ElixirGolem
+  - Freeze
+  - GoblinMachine
+  - DarkWitch
+  bc_0367_f7_princess_163bf4f2:
+  - MinionHorde
+  - MiniPekka
+  - Zap
+  - Giant
+  - ZapMachine
+  - Bats
+  - Mirror
+  - Arrows
+  bc_0374_f7_princess_bb1e237b:
+  - Valkyrie
+  - MiniPekka
+  - BabyDragon
+  - Golem
+  - BattleHealer
+  - Vines
+  - MiniSparkys
+  - Elixir Collector
+  bc_0702_f3_princess_7fd57ba2:
+  - BabyDragon
+  - Berserker
+  - ElectroDragon
+  - Tornado
+  - BarbarianHut
+  - Skeletons
+  - BarbLog
+  - ElixirGolem
+  bc_0255_f11_knife_3e2b7621:
+  - Wallbreakers
+  - ArcherQueen
+  - MegaKnight
+  - GoblinGang
+  - Arrows
+  - Zap
+  - Prince
+  - Assassin
+  bc_0356_f8_chef_4e46bd6b:
+  - Pekka
+  - MiniPekka
+  - MegaKnight
+  - Wizard
+  - ElectroWizard
+  - Zap
+  - RageBarbarian
+  - Tornado
+  bc_0472_f5_princess_1ac155e1:
+  - BattleRam
+  - GoldenKnight
+  - MegaKnight
+  - WitchMother
+  - Ronin
+  - Assassin
+  - MiniSparkys
+  - Arrows
+  bc_0481_f5_princess_e88fb53f:
+  - MegaKnight
+  - Musketeer
+  - Bats
+  - Miner
+  - BarbLog
+  - Assassin
+  - Zap
+  - Wallbreakers
+  bc_0119_f34_princess_6cf2243c:
+  - BabyDragon
+  - Tombstone
+  - Knight
+  - Graveyard
+  - Poison
+  - IceWizard
+  - BarbLog
+  - Tornado
+  bc_0113_f36_princess_0baa0547:
+  - FirespiritHut
+  - BarbLog
+  - Tesla
+  - Graveyard
+  - Knight
+  - Poison
+  - Skeletons
+  - IceSpirits
+  bc_0314_f9_princess_5d831f65:
+  - GoblinDrill
+  - Knight
+  - Snowball
+  - Poison
+  - Bomber
+  - FireSpirits
+  - Cannon
+  - Skeletons
+  bc_0103_f41_princess_693dcc86:
+  - RoyalRecruits
+  - GoldenKnight
+  - GoblinCage
+  - MiniSparkys
+  - DartBarrell
+  - RoyalHogs
+  - BarbLog
+  - Arrows
+  bc_0241_f12_princess_6001c179:
+  - RoyalRecruits
+  - BarbLog
+  - GoblinCage
+  - Fireball
+  - DartBarrell
+  - Arrows
+  - RoyalHogs
+  - MiniSparkys
+  bc_0239_f12_princess_12a5e38c:
+  - Cannon
+  - ArcherQueen
+  - RoyalHogs
+  - Earthquake
+  - Log
+  - RoyalDelivery
+  - Skeletons
+  - IceSpirits
+  bc_0081_f55_princess_c161e35f:
+  - Tesla
+  - Knight
+  - Princess
+  - GoblinBarrel
+  - Log
+  - GoblinGang
+  - ElectroSpirit
+  - Rocket
+  bc_0212_f14_princess_1d58ec66:
+  - Wallbreakers
+  - Knight
+  - BlowdartGoblin
+  - GoblinBarrel
+  - Cannon
+  - Skeletons
+  - Princess
+  - Log
+  bc_0747_f3_cannon_2b3e925d:
+  - SkeletonBalloon
+  - BarbLog
+  - Mortar
+  - GoblinGang
+  - Fireball
+  - IceWizard
+  - Rascals
+  - MovingCannon
+  bc_0168_f19_princess_374b3ae4:
+  - Snowball
+  - BossBandit
+  - AxeMan
+  - HogRider
+  - BarbLog
+  - Ronin
+  - Hunter
+  - Freeze
+  bc_0985_f2_princess_9c2466b1:
+  - MinionHorde
+  - Bowler
+  - GoblinBarrel
+  - FirespiritHut
+  - Mirror
+  - Fireball
+  - Arrows
+  - Rascals
+  bc_1106_f2_knife_26e19a02:
+  - Barbarians
+  - Wizard
+  - Giant
+  - ZapMachine
+  - Minions
+  - Lightning
+  - Zap
+  - Mirror
+slots:
+  user_giant_sparky_pump_horde_evo_hero_giant:
+  - 0
+  - 0
+  - 1
+  - 0
+  - 2
+  - 0
+  - 0
+  - 1
+  bc_0001_f419_princess_3e05ba9c:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0002_f347_princess_fc180dfe:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0003_f207_princess_004e9c78:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0004_f200_princess_43ffdce7:
+  - 1
+  - 2
+  - 2
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0005_f198_princess_f640be6f:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0006_f184_princess_a59a7d7a:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0007_f181_princess_5d02cf13:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0008_f177_princess_9e993a50:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0009_f175_princess_351a85f8:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0010_f174_princess_e0ad62d6:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0011_f172_princess_3b4baea0:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0012_f168_princess_f6d91fb6:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0013_f166_princess_ecd73ed6:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0014_f164_princess_a4a88ac1:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0015_f159_cannon_a2e31abf:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0016_f156_princess_55f76b0d:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0017_f156_princess_0cab1c80:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0018_f154_princess_2f044a29:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0019_f148_princess_87f86b41:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0020_f136_princess_681d172b:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0021_f136_princess_23e6c2fb:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0022_f134_princess_2a8af13e:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0023_f132_princess_f0dec20b:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0024_f131_princess_9c0209a0:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0025_f129_princess_e26e6816:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0026_f127_princess_3bd6e826:
+  - 1
+  - 2
+  - 2
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0027_f125_knife_9184e44c:
+  - 1
+  - 2
+  - 2
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0028_f125_princess_18e94976:
+  - 1
+  - 2
+  - 2
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0029_f121_princess_95758f8d:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0030_f118_chef_1d524003:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0031_f118_princess_6ea5fb1c:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0032_f117_princess_fd8a9c2d:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0033_f116_princess_14f1133e:
+  - 1
+  - 2
+  - 2
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0034_f114_princess_d9fd5aa3:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0035_f113_princess_24d1f33c:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0036_f108_princess_112a3589:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0037_f105_princess_ff5f3cc1:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0038_f105_princess_dfe77eb2:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0039_f101_princess_32bcdcb6:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0040_f100_princess_586caaf5:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0041_f99_princess_28a25b14:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0042_f98_princess_be3f7c5d:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0043_f97_princess_febec1cc:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0044_f96_princess_01b97cd7:
+  - 1
+  - 2
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0045_f95_princess_3d029b45:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0046_f95_princess_b0d52732:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0047_f94_princess_84941836:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0048_f90_princess_847bf57e:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0049_f89_princess_06ba993c:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0050_f89_princess_c53311cf:
+  - 1
+  - 2
+  - 2
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0051_f85_princess_d9bd2256:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0052_f82_princess_f49772dc:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0053_f82_princess_1b33eecc:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0054_f81_chef_6faa6836:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0055_f81_princess_3bf723ad:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0056_f80_princess_c6596b62:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0057_f80_chef_f0dfa9af:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0058_f78_princess_146cc5ae:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0059_f75_princess_d79a83ac:
+  - 1
+  - 2
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0060_f73_princess_f1fbf2ba:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0061_f72_princess_68acf2f4:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0062_f70_princess_de7c21dc:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0063_f70_princess_b2e11afa:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0064_f70_princess_04cf84f7:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0065_f69_princess_93412abd:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0066_f69_princess_cd58c4cf:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0067_f66_princess_64cf8e8c:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0068_f66_princess_e9d21e25:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0069_f66_princess_99e6681b:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0070_f66_princess_73e7c2d2:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0071_f65_princess_68c01b7e:
+  - 1
+  - 2
+  - 2
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0072_f64_princess_387206df:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0073_f64_princess_ced5ba73:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0074_f64_princess_34cafcb2:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0075_f62_princess_962bcc0e:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0137_f27_knife_0d02794b:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0152_f23_knife_fa2d0679:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0189_f16_knife_e594bfa1:
+  - 1
+  - 2
+  - 2
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0195_f15_knife_5b1c7062:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0215_f14_knife_23ce231c:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0234_f12_knife_0905cfee:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0237_f12_knife_0a1a31c3:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0135_f27_chef_f1462b33:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0141_f26_chef_077078f5:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0260_f11_chef_699e1474:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0156_f21_cannon_f8136a4c:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0218_f13_cannon_10f6d9d3:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0465_f5_cannon_52386030:
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0581_f4_cannon_d76d1e0b:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0652_f3_cannon_36b465f3:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0078_f59_princess_ccf5ac44:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0090_f47_princess_816c8dbf:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0114_f35_princess_45615720:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0139_f26_princess_660015bb:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0140_f26_princess_9e0147bd:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0163_f20_princess_f0f0ea47:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0177_f18_princess_894bb784:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0178_f18_princess_40b0f795:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0077_f60_princess_e22858b6:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0084_f51_princess_a3910f1d:
+  - 1
+  - 2
+  - 2
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0083_f51_princess_94a3b53e:
+  - 1
+  - 2
+  - 2
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0122_f32_princess_369a2411:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0162_f20_princess_8965813d:
+  - 1
+  - 2
+  - 2
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0117_f35_princess_09ac38b2:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0165_f20_princess_cd098631:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0104_f41_princess_bb170c65:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0134_f27_princess_71687027:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0148_f24_princess_09af68a3:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0240_f12_princess_3b2a56ce:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0547_f4_princess_51ee542c:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0647_f3_princess_3945f67f:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0251_f11_princess_8c21aea6:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0281_f10_princess_39aa522a:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0367_f7_princess_163bf4f2:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0374_f7_princess_bb1e237b:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0702_f3_princess_7fd57ba2:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0255_f11_knife_3e2b7621:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0356_f8_chef_4e46bd6b:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0472_f5_princess_1ac155e1:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0481_f5_princess_e88fb53f:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0119_f34_princess_6cf2243c:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0113_f36_princess_0baa0547:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0314_f9_princess_5d831f65:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0103_f41_princess_693dcc86:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0241_f12_princess_6001c179:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0239_f12_princess_12a5e38c:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0081_f55_princess_c161e35f:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0212_f14_princess_1d58ec66:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0747_f3_cannon_2b3e925d:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0168_f19_princess_374b3ae4:
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_0985_f2_princess_9c2466b1:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bc_1106_f2_knife_26e19a02:
+  - 1
+  - 2
+  - 2
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+towers:
+  user_giant_sparky_pump_horde_evo_hero_giant: King_PrincessTowers
+  bc_0001_f419_princess_3e05ba9c: King_PrincessTowers
+  bc_0002_f347_princess_fc180dfe: King_PrincessTowers
+  bc_0003_f207_princess_004e9c78: King_PrincessTowers
+  bc_0004_f200_princess_43ffdce7: King_PrincessTowers
+  bc_0005_f198_princess_f640be6f: King_PrincessTowers
+  bc_0006_f184_princess_a59a7d7a: King_PrincessTowers
+  bc_0007_f181_princess_5d02cf13: King_PrincessTowers
+  bc_0008_f177_princess_9e993a50: King_PrincessTowers
+  bc_0009_f175_princess_351a85f8: King_PrincessTowers
+  bc_0010_f174_princess_e0ad62d6: King_PrincessTowers
+  bc_0011_f172_princess_3b4baea0: King_PrincessTowers
+  bc_0012_f168_princess_f6d91fb6: King_PrincessTowers
+  bc_0013_f166_princess_ecd73ed6: King_PrincessTowers
+  bc_0014_f164_princess_a4a88ac1: King_PrincessTowers
+  bc_0015_f159_cannon_a2e31abf: King_CannonTowers
+  bc_0016_f156_princess_55f76b0d: King_PrincessTowers
+  bc_0017_f156_princess_0cab1c80: King_PrincessTowers
+  bc_0018_f154_princess_2f044a29: King_PrincessTowers
+  bc_0019_f148_princess_87f86b41: King_PrincessTowers
+  bc_0020_f136_princess_681d172b: King_PrincessTowers
+  bc_0021_f136_princess_23e6c2fb: King_PrincessTowers
+  bc_0022_f134_princess_2a8af13e: King_PrincessTowers
+  bc_0023_f132_princess_f0dec20b: King_PrincessTowers
+  bc_0024_f131_princess_9c0209a0: King_PrincessTowers
+  bc_0025_f129_princess_e26e6816: King_PrincessTowers
+  bc_0026_f127_princess_3bd6e826: King_PrincessTowers
+  bc_0027_f125_knife_9184e44c: King_KnifeTowers
+  bc_0028_f125_princess_18e94976: King_PrincessTowers
+  bc_0029_f121_princess_95758f8d: King_PrincessTowers
+  bc_0030_f118_chef_1d524003: King_ChefTowers
+  bc_0031_f118_princess_6ea5fb1c: King_PrincessTowers
+  bc_0032_f117_princess_fd8a9c2d: King_PrincessTowers
+  bc_0033_f116_princess_14f1133e: King_PrincessTowers
+  bc_0034_f114_princess_d9fd5aa3: King_PrincessTowers
+  bc_0035_f113_princess_24d1f33c: King_PrincessTowers
+  bc_0036_f108_princess_112a3589: King_PrincessTowers
+  bc_0037_f105_princess_ff5f3cc1: King_PrincessTowers
+  bc_0038_f105_princess_dfe77eb2: King_PrincessTowers
+  bc_0039_f101_princess_32bcdcb6: King_PrincessTowers
+  bc_0040_f100_princess_586caaf5: King_PrincessTowers
+  bc_0041_f99_princess_28a25b14: King_PrincessTowers
+  bc_0042_f98_princess_be3f7c5d: King_PrincessTowers
+  bc_0043_f97_princess_febec1cc: King_PrincessTowers
+  bc_0044_f96_princess_01b97cd7: King_PrincessTowers
+  bc_0045_f95_princess_3d029b45: King_PrincessTowers
+  bc_0046_f95_princess_b0d52732: King_PrincessTowers
+  bc_0047_f94_princess_84941836: King_PrincessTowers
+  bc_0048_f90_princess_847bf57e: King_PrincessTowers
+  bc_0049_f89_princess_06ba993c: King_PrincessTowers
+  bc_0050_f89_princess_c53311cf: King_PrincessTowers
+  bc_0051_f85_princess_d9bd2256: King_PrincessTowers
+  bc_0052_f82_princess_f49772dc: King_PrincessTowers
+  bc_0053_f82_princess_1b33eecc: King_PrincessTowers
+  bc_0054_f81_chef_6faa6836: King_ChefTowers
+  bc_0055_f81_princess_3bf723ad: King_PrincessTowers
+  bc_0056_f80_princess_c6596b62: King_PrincessTowers
+  bc_0057_f80_chef_f0dfa9af: King_ChefTowers
+  bc_0058_f78_princess_146cc5ae: King_PrincessTowers
+  bc_0059_f75_princess_d79a83ac: King_PrincessTowers
+  bc_0060_f73_princess_f1fbf2ba: King_PrincessTowers
+  bc_0061_f72_princess_68acf2f4: King_PrincessTowers
+  bc_0062_f70_princess_de7c21dc: King_PrincessTowers
+  bc_0063_f70_princess_b2e11afa: King_PrincessTowers
+  bc_0064_f70_princess_04cf84f7: King_PrincessTowers
+  bc_0065_f69_princess_93412abd: King_PrincessTowers
+  bc_0066_f69_princess_cd58c4cf: King_PrincessTowers
+  bc_0067_f66_princess_64cf8e8c: King_PrincessTowers
+  bc_0068_f66_princess_e9d21e25: King_PrincessTowers
+  bc_0069_f66_princess_99e6681b: King_PrincessTowers
+  bc_0070_f66_princess_73e7c2d2: King_PrincessTowers
+  bc_0071_f65_princess_68c01b7e: King_PrincessTowers
+  bc_0072_f64_princess_387206df: King_PrincessTowers
+  bc_0073_f64_princess_ced5ba73: King_PrincessTowers
+  bc_0074_f64_princess_34cafcb2: King_PrincessTowers
+  bc_0075_f62_princess_962bcc0e: King_PrincessTowers
+  bc_0137_f27_knife_0d02794b: King_KnifeTowers
+  bc_0152_f23_knife_fa2d0679: King_KnifeTowers
+  bc_0189_f16_knife_e594bfa1: King_KnifeTowers
+  bc_0195_f15_knife_5b1c7062: King_KnifeTowers
+  bc_0215_f14_knife_23ce231c: King_KnifeTowers
+  bc_0234_f12_knife_0905cfee: King_KnifeTowers
+  bc_0237_f12_knife_0a1a31c3: King_KnifeTowers
+  bc_0135_f27_chef_f1462b33: King_ChefTowers
+  bc_0141_f26_chef_077078f5: King_ChefTowers
+  bc_0260_f11_chef_699e1474: King_ChefTowers
+  bc_0156_f21_cannon_f8136a4c: King_CannonTowers
+  bc_0218_f13_cannon_10f6d9d3: King_CannonTowers
+  bc_0465_f5_cannon_52386030: King_CannonTowers
+  bc_0581_f4_cannon_d76d1e0b: King_CannonTowers
+  bc_0652_f3_cannon_36b465f3: King_CannonTowers
+  bc_0078_f59_princess_ccf5ac44: King_PrincessTowers
+  bc_0090_f47_princess_816c8dbf: King_PrincessTowers
+  bc_0114_f35_princess_45615720: King_PrincessTowers
+  bc_0139_f26_princess_660015bb: King_PrincessTowers
+  bc_0140_f26_princess_9e0147bd: King_PrincessTowers
+  bc_0163_f20_princess_f0f0ea47: King_PrincessTowers
+  bc_0177_f18_princess_894bb784: King_PrincessTowers
+  bc_0178_f18_princess_40b0f795: King_PrincessTowers
+  bc_0077_f60_princess_e22858b6: King_PrincessTowers
+  bc_0084_f51_princess_a3910f1d: King_PrincessTowers
+  bc_0083_f51_princess_94a3b53e: King_PrincessTowers
+  bc_0122_f32_princess_369a2411: King_PrincessTowers
+  bc_0162_f20_princess_8965813d: King_PrincessTowers
+  bc_0117_f35_princess_09ac38b2: King_PrincessTowers
+  bc_0165_f20_princess_cd098631: King_PrincessTowers
+  bc_0104_f41_princess_bb170c65: King_PrincessTowers
+  bc_0134_f27_princess_71687027: King_PrincessTowers
+  bc_0148_f24_princess_09af68a3: King_PrincessTowers
+  bc_0240_f12_princess_3b2a56ce: King_PrincessTowers
+  bc_0547_f4_princess_51ee542c: King_PrincessTowers
+  bc_0647_f3_princess_3945f67f: King_PrincessTowers
+  bc_0251_f11_princess_8c21aea6: King_PrincessTowers
+  bc_0281_f10_princess_39aa522a: King_PrincessTowers
+  bc_0367_f7_princess_163bf4f2: King_PrincessTowers
+  bc_0374_f7_princess_bb1e237b: King_PrincessTowers
+  bc_0702_f3_princess_7fd57ba2: King_PrincessTowers
+  bc_0255_f11_knife_3e2b7621: King_KnifeTowers
+  bc_0356_f8_chef_4e46bd6b: King_ChefTowers
+  bc_0472_f5_princess_1ac155e1: King_PrincessTowers
+  bc_0481_f5_princess_e88fb53f: King_PrincessTowers
+  bc_0119_f34_princess_6cf2243c: King_PrincessTowers
+  bc_0113_f36_princess_0baa0547: King_PrincessTowers
+  bc_0314_f9_princess_5d831f65: King_PrincessTowers
+  bc_0103_f41_princess_693dcc86: King_PrincessTowers
+  bc_0241_f12_princess_6001c179: King_PrincessTowers
+  bc_0239_f12_princess_12a5e38c: King_PrincessTowers
+  bc_0081_f55_princess_c161e35f: King_PrincessTowers
+  bc_0212_f14_princess_1d58ec66: King_PrincessTowers
+  bc_0747_f3_cannon_2b3e925d: King_CannonTowers
+  bc_0168_f19_princess_374b3ae4: King_PrincessTowers
+  bc_0985_f2_princess_9c2466b1: King_PrincessTowers
+  bc_1106_f2_knife_26e19a02: King_KnifeTowers

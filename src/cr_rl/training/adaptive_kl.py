@@ -68,12 +68,24 @@ class AdaptiveActorLearningRate:
 
     @staticmethod
     def _optimizer_lr(optimizer):
-        rates = [float(group["lr"]) for group in optimizer.param_groups]
-        if not rates or not all(math.isfinite(lr) and lr > 0 for lr in rates):
+        base_rates = []
+        for group in optimizer.param_groups:
+            lr = float(group["lr"])
+            scale = float(group.get("lr_scale", 1.0))
+            if not (math.isfinite(lr) and lr > 0 and math.isfinite(scale) and scale > 0):
+                raise ValueError("Adaptive Actor LR requires positive finite optimizer rates and lr_scale")
+            base_rates.append(lr / scale)
+        if not base_rates:
             raise ValueError("Adaptive Actor LR requires positive finite optimizer rates")
-        if any(lr != rates[0] for lr in rates):
-            raise ValueError("Adaptive Actor LR requires a common rate for all Actor groups")
-        return rates[0]
+        if any(not math.isclose(r, base_rates[0], rel_tol=1e-11, abs_tol=1e-15) for r in base_rates):
+            raise ValueError("Adaptive Actor LR requires a common base rate (lr / lr_scale) for all Actor groups")
+        return base_rates[0]
+
+    @staticmethod
+    def _set_optimizer_lr(optimizer, base_lr: float) -> None:
+        for group in optimizer.param_groups:
+            scale = float(group.get("lr_scale", 1.0))
+            group["lr"] = float(base_lr) * scale
 
     def begin_update(self, optimizer):
         if self._active:
@@ -114,7 +126,7 @@ class AdaptiveActorLearningRate:
     def finish_update(self, optimizer, *, actor_enabled, committed_steps, overflow_steps=0):
         if not self._active:
             raise RuntimeError("No active Actor LR update")
-        if self._optimizer_lr(optimizer) != self._lr_used:
+        if not math.isclose(self._optimizer_lr(optimizer), self._lr_used, rel_tol=1e-11, abs_tol=1e-15):
             raise ValueError("Actor learning rate changed within an adaptive update")
         settings = self.config
         next_lr = self._lr_used
@@ -122,15 +134,19 @@ class AdaptiveActorLearningRate:
         if not actor_enabled or not self.groups:
             reason = "actor_disabled" if not actor_enabled else "no_groups"
             self.low_kl_updates = 0
+        elif self.rejected_groups:
+            next_lr = max(settings.min_lr, next_lr * settings.decrease_factor)
+            reason = "kl_rejected"
+            self.low_kl_updates = 0
         elif overflow_steps and overflow_steps > committed_steps // 4:
             reason = "amp_overflow"
             self.low_kl_updates = 0
         elif not enough:
             reason = "insufficient_evidence"
             self.low_kl_updates = 0
-        elif self.rejected_groups or self.max_ratio >= settings.high_ratio:
+        elif self.max_ratio >= settings.high_ratio:
             next_lr = max(settings.min_lr, next_lr * settings.decrease_factor)
-            reason = "kl_rejected" if self.rejected_groups else "kl_near_limit"
+            reason = "kl_near_limit"
             self.low_kl_updates = 0
         elif committed_steps >= settings.min_groups and self.max_ratio <= settings.low_ratio:
             self.low_kl_updates += 1
@@ -142,8 +158,7 @@ class AdaptiveActorLearningRate:
         else:
             reason = "within_band"
             self.low_kl_updates = 0
-        for group in optimizer.param_groups:
-            group["lr"] = next_lr
+        self._set_optimizer_lr(optimizer, next_lr)
         self.current_lr = next_lr
         self.completed_updates += 1
         self._active = False
@@ -236,8 +251,7 @@ def restore_actor_lr_controller(
         if allow_bound_override:
             clamped_lr = min(config.max_lr, max(config.min_lr, lr))
             if not math.isclose(clamped_lr, lr, rel_tol=1e-12, abs_tol=1e-15):
-                for group in optimizer.param_groups:
-                    group["lr"] = clamped_lr
+                AdaptiveActorLearningRate._set_optimizer_lr(optimizer, clamped_lr)
                 lr = clamped_lr
                 adjusted = True
             saved_lr = saved_state.get("current_lr")

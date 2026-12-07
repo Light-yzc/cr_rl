@@ -4,9 +4,9 @@ import subprocess
 
 
 class PersistentAdbTouch:
-    def __init__(self, serial, *, adb='adb', gap_ms=45, timeout=3.):
+    def __init__(self, serial, *, adb='adb', gap_ms=45, timeout=3., width=900, height=1600):
         if not 0<=gap_ms<=200:raise ValueError('Tap gap must be within 0..200ms')
-        self.gap_ms,self.timeout=gap_ms,timeout
+        self.gap_ms,self.timeout,self.width,self.height=gap_ms,timeout,int(width),int(height)
         self.executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='nulls-touch')
         self.process=subprocess.Popen([adb,'-s',serial,'shell','-T',
             'CLASSPATH=/data/local/tmp/crrl-touch.dex app_process /system/bin CrrlTouch'],
@@ -30,7 +30,7 @@ class PersistentAdbTouch:
     def __call__(self, taps):
         if len(taps)!=2 or any(type(v) is not int for xy in taps for v in xy):
             raise ValueError('Exactly two integer-coordinate taps required')
-        if any(not (0<=x<900 and 0<=y<1600) for x,y in taps):
+        if any(not (0<=x<self.width and 0<=y<self.height) for x,y in taps):
             raise ValueError('Tap outside calibrated screen')
         def exchange():
             command='PLAY '+' '.join(str(v) for xy in taps for v in xy)+f' {self.gap_ms}\n'

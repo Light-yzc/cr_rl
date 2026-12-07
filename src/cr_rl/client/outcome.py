@@ -24,7 +24,11 @@ def screen_score_bounds(path):
            (160,680,320,840),(370,650,530,810),(580,680,740,840))
     counts=[]
     with Image.open(path) as image:
-        if image.size!=(900,1600):raise ValueError('Uncalibrated result screenshot size')
+        w, h = image.size
+        if (w, h) != (900, 1600):
+            if w < 1 or h < 1 or abs((w / h) - (900.0 / 1600.0)) > 0.01:
+                raise ValueError(f'Uncalibrated result screenshot size: {w}x{h}')
+            image = image.resize((900, 1600), Image.BILINEAR)
         image=image.convert('RGB')
         for box in boxes:
             a=np.asarray(image.crop(box),dtype=np.int32);r,g,b=a[...,0],a[...,1],a[...,2]

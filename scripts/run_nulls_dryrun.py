@@ -81,11 +81,12 @@ def load_policy_inference(
     precision: str | None = None,
 ) -> tuple[torch.nn.Module, StateInference, int]:
     """Load an architecture-v3 actor checkpoint and construct StateInference."""
-    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False, mmap=True)
+    from cr_rl.checkpoint_io import load_checkpoint
+    checkpoint = load_checkpoint(checkpoint_path, map_location="cpu", mmap=True)
     return build_policy_inference(checkpoint, device, compute_value=compute_value, precision=precision)
 
 
-def build_policy_inference(checkpoint, device, *, compute_value=True, precision=None):
+def build_policy_inference(checkpoint, device, *, compute_value=True, precision=None, use_cuda_graph=False):
     """Build inference from an already opened actor checkpoint."""
     model = state_model_from_checkpoint(checkpoint, device=device)
     model.deployment_metadata = {key: checkpoint.get(key) for key in
@@ -108,6 +109,7 @@ def build_policy_inference(checkpoint, device, *, compute_value=True, precision=
         streams=1,
         compute_value=compute_value,
         precision=precision or ('fp16' if str(device).startswith('cuda') else 'fp32'),
+        use_cuda_graph=bool(use_cuda_graph),
     )
     return model, infer, int(getattr(model, "decision_ticks", 8))
 

@@ -22,7 +22,7 @@ class RewardConfig:
         weights = (self.princess, self.king, self.crown, self.overflow, self.army_potential_weight)
         if not all(np.isfinite(w) and w >= 0 for w in weights):
             raise ValueError("Reward weights must be finite and nonnegative")
-        if self.army_reward_mode not in ('uniform','elixir_potential'):
+        if self.army_reward_mode not in ('uniform','elixir_potential','fast_elixir'):
             raise ValueError('Unknown army reward mode')
         if not np.isfinite(self.army_elixir_beta) or self.army_elixir_beta<0:
             raise ValueError('Invalid army elixir beta')
@@ -40,6 +40,9 @@ class RewardConfig:
         if self.army_reward_mode=='uniform':
             for key in ('army_reward_mode','army_elixir_beta','army_elixir_values'): fields.pop(key)
             return {"version": 1, "formula": "gamma_phi_next_minus_phi_current", **fields}
+        if self.army_reward_mode=='fast_elixir':
+            for key in ('army_elixir_beta','army_elixir_values'): fields.pop(key, None)
+            return {"version": 4, "formula": "gamma_phi_next_minus_phi_current", **fields}
         version = 3 if self.army_elixir_bar_factor else 2
         return {"version": version, "formula": "gamma_phi_next_minus_phi_current", **fields,
                 'ledger_lifecycle':'native_world_reset_on_resume',
@@ -70,10 +73,13 @@ def tower_potentials(observations, schema, config):
 
 def army_potentials(observations, schema, config):
     """Uniform unit weight: never charge a full card cost for every swarm member."""
-    rows = observations[..., schema.header_ints:].reshape(*observations.shape[:-1], schema.max_entities, schema.entity_ints)
-    e = schema.entity
     count = observations[..., schema.header["entity_count"][0]]
-    valid = np.arange(schema.max_entities) < count[..., None]
+    lim = min(int(schema.max_entities), max(1, int(np.clip(count, 0, schema.max_entities).max())))
+    rows = observations[..., schema.header_ints : schema.header_ints + lim * schema.entity_ints].reshape(
+        *observations.shape[:-1], lim, schema.entity_ints
+    )
+    e = schema.entity
+    valid = np.arange(lim) < count[..., None]
     hp = rows[..., e["hp"]].astype(np.float64)
     maximum = np.maximum(rows[..., e["max_hp"]], 1)
     # KIND_CHARACTER=1 includes deployed troops and buildings; towers are kind 2.
@@ -98,6 +104,27 @@ def _elixir_bar_difference(observations, schema, *, paired):
         # Single-seat observations only expose the simulator's tracked enemy bar.
         difference = own - available('enemy_elixir', 'enemy_elixir_reserved')
     return difference / schema.scales['elixir_scale']
+
+
+def fast_elixir_potentials(observations, schema, config, *, paired: bool):
+    """Vectorized (<0.1ms on 512 envs) unit-HP + elixir-bar trade potential."""
+    count = observations[..., schema.header["entity_count"][0]]
+    lim = min(int(schema.max_entities), max(1, int(np.clip(count, 0, schema.max_entities).max())))
+    rows = observations[..., schema.header_ints : schema.header_ints + lim * schema.entity_ints].reshape(
+        *observations.shape[:-1], lim, schema.entity_ints
+    )
+    e = schema.entity
+    valid = np.arange(lim) < count[..., None]
+    hp = rows[..., e["hp"]].astype(np.float64)
+    maximum = np.maximum(rows[..., e["max_hp"]], 1).astype(np.float64)
+    alive = valid & (hp > 0) & (rows[..., e["kind"]] == 1)
+    unit_worth = np.clip(np.sqrt(maximum / 1100.0), 0.22, 1.85)
+    health = 0.3 + 0.7 * np.clip(hp / maximum, 0, 1)
+    side = rows[..., e["side"]]
+    balance = np.where(side == 0, 1.0, np.where(side == 1, -1.0, 0.0))
+    board_diff = (alive * unit_worth * health * balance).sum(-1)
+    bar_diff = 0.35 * _elixir_bar_difference(observations, schema, paired=paired)
+    return config.army_potential_weight * (board_diff + bar_diff)
 
 
 def shaped_rewards(
@@ -151,11 +178,17 @@ def shaped_rewards(
             if not np.isfinite(previous).all() or not np.isfinite(subsequent).all():
                 raise ValueError('Nonfinite native army value')
             components['army']=(gamma*np.where(terminal,0,subsequent)-previous).astype(np.float32)
+        elif config.army_reward_mode == "fast_elixir" and config.army_potential_weight:
+            previous = fast_elixir_potentials(current, schema, config, paired=paired)
+            subsequent = fast_elixir_potentials(following, schema, config, paired=paired)
+            components["army"] = (gamma * np.where(terminal, 0, subsequent) - previous).astype(np.float32)
         elif config.army_potential_weight:
             previous = army_potentials(current, schema, config)
             subsequent = army_potentials(following, schema, config)
             components["army"] = (gamma*np.where(terminal, 0, subsequent)-previous).astype(np.float32)
-        elixir = current[..., schema.header["elixir"][0]]
+        elixir = current[..., schema.header["elixir"][0]].astype(np.int64, copy=False)
+        if "elixir_reserved" in schema.header:
+            elixir = elixir - np.maximum(current[..., schema.header["elixir_reserved"][0]], 0)
         components["overflow"] = (-config.overflow * ((elixir >= 99000) & (actions == 0))).astype(
             np.float32
         )

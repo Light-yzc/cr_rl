@@ -89,6 +89,34 @@ def mumu_900x1600_calibration(
     )
 
 
+def mumu_scaled_calibration(
+    serial: str = '127.0.0.1:16416',
+    width: int = 900,
+    height: int = 1600,
+    *,
+    validated: bool = False,
+    ability_points: tuple[tuple[float, float] | None, ...] | None = None,
+) -> TouchCalibration:
+    """Scale the validated 900x1600 9:16 calibration linearly to any 9:16 resolution (e.g. 540x960, 720x1280)."""
+    if width < 1 or height < 1 or abs((width / height) - (900.0 / 1600.0)) > 0.01:
+        raise ValueError(f'Only 9:16 resolutions are supported for proportional scaling, got {width}x{height}')
+    if (width, height) == (900, 1600):
+        return mumu_900x1600_calibration(serial, validated=validated, ability_points=ability_points)
+    sx, sy = width / 900.0, height / 1600.0
+    hand = tuple((x * sx, y * sy) for x, y in MUMU_900X1600.hand_points)
+    quad = tuple((x * sx, y * sy) for x, y in MUMU_900X1600.board_quad)
+    return TouchCalibration(
+        serial=serial,
+        width=width,
+        height=height,
+        hand_points=hand,
+        board_quad=quad,
+        validated=validated,
+        rotate_board=False,
+        ability_points=ability_points,
+    )
+
+
 @dataclass(frozen=True)
 class ActionObservation:
     match_id: str

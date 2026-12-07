@@ -85,8 +85,11 @@ def prune_backup(
     """
     # Checkpoint cadence can be sparse (e.g. every 800 updates). Retain the
     # latest actual restore files, rather than looking for nonexistent u-1.
-    existing = sorted({int(match.group(1)) for path in (destination / "checkpoints").glob("update_*.pt")
-                       if (match := re.fullmatch(r"update_(\d+)\.pt", path.name))
+    existing = sorted({int(match.group(1)) for path in [
+                           *(destination / "checkpoints").glob("update_*.safetensors"),
+                           *(destination / "checkpoints").glob("update_*.pt"),
+                       ]
+                       if (match := re.fullmatch(r"update_(\d+)\.(?:safetensors|pt)", path.name))
                        and int(match.group(1)) <= update})
     keep_updates = {update-i for i in range(recent)}
     if recent:
@@ -98,8 +101,8 @@ def prune_backup(
     removed = 0
     removed_bytes = 0
     patterns = (
-        (destination / "checkpoints", r"update_(\d+)(?:\.pt|\.pool\.json|\.manifest\.json)$"),
-        (destination / "exports", r"update_(\d+)\.actor\.pt$"),
+        (destination / "checkpoints", r"update_(\d+)(?:\.safetensors|\.meta\.json|\.pt|\.pool\.json|\.manifest\.json)$"),
+        (destination / "exports", r"update_(\d+)\.actor(?:\.safetensors|\.meta\.json|\.pt)$"),
     )
     for root, pattern in patterns:
         if not root.exists():
@@ -144,14 +147,21 @@ def publish_update(local: Path, destination: Path, update: int) -> dict:
             record = copy_verified(source, destination / "rollouts" / source.name)
             record["path"] = "rollouts/" + source.name
             files.append(record)
-    checkpoint = f"checkpoints/update_{update:06d}.pt"
-    record = copy_verified(local / "ppo_latest.pt", destination / checkpoint)
+    ppo_src = local / "ppo_latest.safetensors"
+    if not ppo_src.exists():
+        ppo_src = local / "ppo_latest.pt"
+    ext = ppo_src.suffix
+    checkpoint = f"checkpoints/update_{update:06d}{ext}"
+    record = copy_verified(ppo_src, destination / checkpoint)
     record["path"] = checkpoint
     files.append(record)
     pool_path = f"checkpoints/update_{update:06d}.pool.json"
-    if (local / "actor_export.pt").exists():
-        export = f"exports/update_{update:06d}.actor.pt"
-        record = copy_verified(local / "actor_export.pt", destination / export)
+    actor_src = local / "actor_export.safetensors"
+    if not actor_src.exists():
+        actor_src = local / "actor_export.pt"
+    if actor_src.exists():
+        export = f"exports/update_{update:06d}.actor{actor_src.suffix}"
+        record = copy_verified(actor_src, destination / export)
         record["path"] = export
         files.append(record)
     atomic_json(destination / pool_path, pool)
@@ -187,7 +197,7 @@ def restore_run(source: Path, destination: Path) -> dict:
         if path.stat().st_size != record["bytes"] or file_sha256(path) != record["sha256"]:
             raise OSError(f"Backup integrity check failed: {record['path']}")
         if record["path"] == manifest["checkpoint"]:
-            target = destination / "ppo_latest.pt"
+            target = destination / f"ppo_latest{path.suffix}"
         elif record["path"].startswith("opponents/"):
             target = destination / path.name
         else:
@@ -217,7 +227,14 @@ def prune_local_opponents(local: Path, active=()) -> dict:
     """
     local = Path(local)
     references = set()
-    pools = [local / "opponent_pool.json", *(local / "checkpoints").glob("*.pool.json")]
+    pools = [
+        p for p in [
+            local / "opponent_pool.json",
+            local / "opponent_pool_best_val.json",
+            *(local / "checkpoints").glob("*.pool.json"),
+        ]
+        if p.is_file()
+    ]
     for pool_path in pools:
         pool = json.loads(pool_path.read_text())
         for entry in pool["entries"]:
@@ -228,31 +245,48 @@ def prune_local_opponents(local: Path, active=()) -> dict:
     for source in active:
         references.add(Path(source).resolve())
     # Frozen eval/publication jobs must also retain their snapshot dependencies.
-    for root in (local / "evaluation", local / ".publication_snapshots"):
-        for path in root.rglob("*"):
-            if path.is_file() and path.suffix == ".pt":
-                references.add(path.resolve())
-            elif path.is_file() and path.suffix == ".json":
+    for root in (local / "evaluation", local / "validation", local / ".publication_snapshots"):
+        if not root.exists():
+            continue
+        for path in list(root.rglob("*")):
+            try:
+                if path.is_file() and path.suffix in (".safetensors", ".pt"):
+                    references.add(path.resolve())
+                elif path.is_file() and path.suffix == ".json":
 
-                def collect(value, path=path):
-                    if isinstance(value, dict):
-                        for child in value.values():
-                            collect(child)
-                    elif isinstance(value, list):
-                        for child in value:
-                            collect(child)
-                    elif isinstance(value, str) and value.endswith(".pt"):
-                        item = Path(value)
-                        references.add(
-                            (item if item.is_absolute() else path.parent / item).resolve()
-                        )
+                    def collect(value, path=path):
+                        if isinstance(value, dict):
+                            for child in value.values():
+                                collect(child)
+                        elif isinstance(value, list):
+                            for child in value:
+                                collect(child)
+                        elif isinstance(value, str) and value.endswith((".safetensors", ".pt")):
+                            item = Path(value)
+                            references.add(
+                                (item if item.is_absolute() else path.parent / item).resolve()
+                            )
 
-                collect(json.loads(path.read_text()))
+                    collect(json.loads(path.read_text()))
+            except FileNotFoundError:
+                continue
     removed = removed_bytes = 0
     reference_names = {path.name for path in references}
-    for path in [*(local / "opponents").glob("opponent_*.pt"), *local.glob("opponent_*.pt")]:
+    for name in list(reference_names):
+        if name.endswith(".safetensors"):
+            reference_names.add(name[:-12] + ".meta.json")
+    cand_files = [
+        *(local / "opponents").glob("opponent_*.safetensors"),
+        *(local / "opponents").glob("opponent_*.meta.json"),
+        *(local / "opponents").glob("opponent_*.pt"),
+        *local.glob("opponent_*.safetensors"),
+        *local.glob("opponent_*.meta.json"),
+        *local.glob("opponent_*.pt"),
+    ]
+    for path in cand_files:
         if (
-            not path.is_symlink()
+            path.is_file()
+            and not path.is_symlink()
             and path.resolve() not in references
             and path.name not in reference_names
         ):

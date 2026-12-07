@@ -1,5 +1,8 @@
 # Agent 交接 TODO
 
+> [!IMPORTANT]
+> **必读永久工程红线（2026-12-07 新增）**：任何训练配方调整、Critic/Actor 改动与自动续训前，**必须先阅读并严格遵守** [docs/TRAINING_LESSONS_AND_REDLINES_20261207.md](docs/TRAINING_LESSONS_AND_REDLINES_20261207.md)（完整复盘 `v3`、`v8`、`v9` 三次同类退化事故根因、`fast_elixir` 伪稠密奖励毒化取证，以及“零启发式 Trick、零非守恒兵力奖励、Critic 先行 `EV_mc` 门控、禁止 `anchor_kl=0` 无锚裸跑”六条硬红线）。
+
 ## 最新待验证实验（2026-12-03）：`1,264` 卡组纯对称 PPO 长训破局清单（KL 解锁 + 大逻辑 Batch + 迭代岩钉锚点）
 
 > **前提硬约束（保持当前主方案不变）**：

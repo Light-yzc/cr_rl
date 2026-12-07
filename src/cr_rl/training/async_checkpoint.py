@@ -37,14 +37,14 @@ def freeze_cpu_state(value, memo=None):
 
 
 def write_checkpoint_files(out, payload, pool, update):
-    """Called with isolated state and pool metadata; all latest files replace atomically."""
+    """Called with isolated state and pool metadata; writes pickle-free `.safetensors` atomically."""
     out = Path(out)
     started = time.perf_counter()
-    temporary = out / 'ppo_latest.tmp.pt'
+    temporary = out / 'ppo_latest.tmp.safetensors'
     streaming_torch_save(payload, temporary, fsync=True)
-    restore = out / 'checkpoints' / f'update_{update:06d}.pt'
+    restore = out / 'checkpoints' / f'update_{update:06d}.safetensors'
     restore.parent.mkdir(parents=True, exist_ok=True)
-    restore_tmp = restore.with_suffix('.pt.tmp')
+    restore_tmp = restore.with_name(restore.name + '.tmp')
     restore_tmp.unlink(missing_ok=True)
     os.link(temporary, restore_tmp)
     restore_tmp.replace(restore)
@@ -53,23 +53,23 @@ def write_checkpoint_files(out, payload, pool, update):
         if not source.is_absolute():
             entry['checkpoint'] = str((out / source).resolve())
     atomic_json(restore.with_suffix('.pool.json'), pool)
-    export = out / 'actor_export.tmp.pt'
+    export = out / 'actor_export.tmp.safetensors'
     streaming_torch_save({key: payload[key] for key in (
         'model', 'config', 'temporal_config', 'learned_placement_definition',
         'model_architecture_version', 'decision_ticks', 'updates', 'backend_commit',
         'data_version', 'content_sha', 'level_profile')}, export, fsync=False)
     if payload.get('ema_model') is not None:
-        ema_export = out / 'ema_actor_export.tmp.pt'
+        ema_export = out / 'ema_actor_export.tmp.safetensors'
         ema_dict = {key: payload[key] for key in (
             'config', 'temporal_config', 'learned_placement_definition',
             'model_architecture_version', 'decision_ticks', 'updates', 'backend_commit',
             'data_version', 'content_sha', 'level_profile')}
         ema_dict['model'] = payload['ema_model']
         streaming_torch_save(ema_dict, ema_export, fsync=False)
-        ema_export.replace(out / 'ema_actor_export.pt')
+        ema_export.replace(out / 'ema_actor_export.safetensors')
     # Only announce a complete local pair. Publication waits for this job's result.
-    export.replace(out / 'actor_export.pt')
-    temporary.replace(out / 'ppo_latest.pt')
+    export.replace(out / 'actor_export.safetensors')
+    temporary.replace(out / 'ppo_latest.safetensors')
     return dict(update=update, local_write_seconds=time.perf_counter() - started)
 
 

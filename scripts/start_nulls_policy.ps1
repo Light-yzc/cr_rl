@@ -15,6 +15,9 @@ param(
     [double]$PlayThreshold = 0.45,
     [double]$SlotThreshold = 0.28,
     [double]$TileTemperature = 0.0,
+    [double]$HeadTemperature = 1.0,
+    [double]$MinSlotProb = 0.0,
+    [switch]$ReserveToWait,
     [switch]$EnableAbilities,
     [switch]$NoResultPrompt,
     [switch]$AutoBattle,
@@ -71,6 +74,12 @@ if ($existing) {
 }
 $env:PYTHONPATH = "$(Join-Path $projectRoot 'src');$(Join-Path $projectRoot 'scripts')"
 $env:PYTHONIOENCODING = 'utf-8'
+$env:CRRL_ALLOW_TF32 = '0'
+$env:CRRL_VARLEN_ENTITY = '1'
+$env:CRRL_KDA_FUSED_PROJECTIONS = '1'
+$env:CRRL_KDA_FUSED_STEP = '1'
+$env:CRRL_GQA_FUSED_APPEND = '1'
+$env:CRRL_SPARSE_PLACEMENT = '1'
 if ($Matches -eq 1) {
     $runDir = Join-Path $projectRoot ('artifacts/nulls_live/play_' + (Get-Date -Format 'yyyyMMdd_HHmmss_fff'))
     New-Item -ItemType Directory -Path $runDir -ErrorAction Stop | Out-Null
@@ -81,7 +90,9 @@ if ($Matches -eq 1) {
                   '--touch-transport', $TouchTransport,
                   '--selection-mode', $SelectionMode,
                   '--play-threshold', "$PlayThreshold", '--slot-threshold', "$SlotThreshold",
-                  '--tile-temperature', "$TileTemperature")
+                  '--tile-temperature', "$TileTemperature", '--head-temperature', "$HeadTemperature",
+                  '--min-slot-prob', "$MinSlotProb")
+    if ($ReserveToWait) { $argsList += '--reserve-to-wait' }
     if (!$DryRun) { $argsList += '--execute' }
     if ($PSBoundParameters.ContainsKey('EnableAbilities')) {
         $argsList += $(if ($EnableAbilities) { '--enable-abilities' } else { '--no-enable-abilities' })
@@ -111,7 +122,9 @@ if ($Matches -eq 1) {
                   '--touch-transport', $TouchTransport,
                   '--selection-mode', $SelectionMode,
                   '--play-threshold', "$PlayThreshold", '--slot-threshold', "$SlotThreshold",
-                  '--tile-temperature', "$TileTemperature")
+                  '--tile-temperature', "$TileTemperature", '--head-temperature', "$HeadTemperature",
+                  '--min-slot-prob', "$MinSlotProb")
+    if ($ReserveToWait) { $argsList += '--reserve-to-wait' }
     if (!$DryRun) { $argsList += '--execute' }
     if ($PSBoundParameters.ContainsKey('EnableAbilities')) {
         $argsList += $(if ($EnableAbilities) { '--enable-abilities' } else { '--no-enable-abilities' })

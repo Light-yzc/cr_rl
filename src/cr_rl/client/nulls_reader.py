@@ -235,6 +235,7 @@ class BoundedAdbMemReader:
         self.max_poll_bytes = int(max_poll_bytes)
         self._transport = transport or self._default_transport
         self._page_cache: dict[int, bytes] = {}
+        self._used_pages: set[int] = set()
         self._poll_bytes = 0
         self.total_bytes_read = 0
 
@@ -247,6 +248,7 @@ class BoundedAdbMemReader:
 
     def begin_poll(self) -> None:
         self._page_cache.clear()
+        self._used_pages.clear()
         self._poll_bytes = 0
 
     def _charge(self, nbytes: int) -> None:
@@ -300,6 +302,8 @@ class BoundedAdbMemReader:
         page = clean & ~0xFFF
         off = clean - page
         count = (off + size + 0xFFF) // 0x1000
+        for idx in range(count):
+            self._used_pages.add(page + idx * 4096)
         if all((page + idx * 4096) in self._page_cache for idx in range(count)):
             raw = b"".join(self._page_cache[page + idx * 4096] for idx in range(count))
         else:
@@ -893,6 +897,9 @@ class NullsMemoryReader:
     def read_snapshot(self) -> NullsBattleSnapshot:
         """Read one coherent battle snapshot or raise `NotInBattleError`."""
         self.mem.begin_poll()
+        prev_pages = getattr(self, "_last_poll_pages", None)
+        if prev_pages and hasattr(self.mem, "prefetch_pages_speculative"):
+            self.mem.prefetch_pages_speculative([self.base + G_STATE, self.base + G_LOCAL_ACC, *prev_pages])
         self.mem.prefetch_pages([self.base + G_STATE, self.base + G_LOCAL_ACC])
 
         st = _u64(self.mem, self.base + G_STATE)
@@ -910,6 +917,7 @@ class NullsMemoryReader:
                 local_acc = struct.unpack("<ii", acc_raw)
 
         if mode != 4 or not is_ptr(gm):
+            self._last_poll_pages = []
             raise NotInBattleError(f"Client is not in battle (mode={mode})")
 
         self.mem.prefetch_pages([gm])
@@ -982,6 +990,7 @@ class NullsMemoryReader:
                 clock_ended = True
 
         if self.require_running_clock and clock_ended:
+            self._last_poll_pages = []
             raise NotInBattleError("Battle has ended (post-match overlay)")
 
         own_seat: int | None = None
@@ -1564,6 +1573,11 @@ class NullsMemoryReader:
                     ability_ticks=ability_ticks_val,
                 )
             )
+
+        if not clock_ended and hasattr(self.mem, "_used_pages"):
+            self._last_poll_pages = sorted(self.mem._used_pages)[:160]
+        else:
+            self._last_poll_pages = []
 
         return NullsBattleSnapshot(
             mode=mode,

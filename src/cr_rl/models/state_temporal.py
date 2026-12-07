@@ -19,6 +19,7 @@ from .gqa_triton import append_step
 
 from .kda_triton import (
     TRITON_AVAILABLE,
+    triton_inv_unit_lower_tri,
     triton_kda_chunk_state,
     triton_kda_intra_chunk,
     triton_kda_step,
@@ -300,7 +301,10 @@ def _kda_chunk_triton_fp32(q, k, v, log_decay, beta, state, chunk_size):
     cumulative = dc.cumsum(dim=-2)
     kk, qk = triton_kda_intra_chunk(qc, kc, cumulative)
     lower = bc.unsqueeze(-1) * kk
-    A_inv = _inv_unit_lower_tri(lower)
+    if L == 32 and lower.is_cuda and TRITON_AVAILABLE:
+        A_inv = triton_inv_unit_lower_tri(lower)
+    else:
+        A_inv = _inv_unit_lower_tri(lower)
 
     cum_exp = cumulative.exp()
     k_scaled = kc * cum_exp
@@ -571,13 +575,24 @@ class _GQALayer(nn.Module):
             allowed = ((indices[None, :] <= indices[:, None])[None]
                        & time_mask[:, :, None] & time_mask[:, None, :])
             attention_key, attention_value = k, v
-        # This explicit KV-head expansion works on CPU, V100 and 4090 without
-        # assuming availability of a newer fused GQA kernel.
+        # Use native grouped-query SDPA (`enable_gqa=True`) to avoid 4x KV memory expansion on PyTorch 2.5+.
         repeats = self.cfg.heads // self.cfg.kv_heads
-        output = F.scaled_dot_product_attention(
-            q, attention_key.repeat_interleave(repeats, dim=1), attention_value.repeat_interleave(repeats, dim=1),
-            attn_mask=allowed[:, None], dropout_p=0.0,
-        )
+        if repeats > 1:
+            try:
+                output = F.scaled_dot_product_attention(
+                    q, attention_key, attention_value,
+                    attn_mask=allowed[:, None], dropout_p=0.0, enable_gqa=True,
+                )
+            except TypeError:
+                output = F.scaled_dot_product_attention(
+                    q, attention_key.repeat_interleave(repeats, dim=1), attention_value.repeat_interleave(repeats, dim=1),
+                    attn_mask=allowed[:, None], dropout_p=0.0,
+                )
+        else:
+            output = F.scaled_dot_product_attention(
+                q, attention_key, attention_value,
+                attn_mask=allowed[:, None], dropout_p=0.0,
+            )
         output = output.transpose(1, 2).reshape(batch, length, self.cfg.width)
         return self.output(output), GQAState(key, value)
 
@@ -591,13 +606,26 @@ class _TemporalBlock(nn.Module):
         hidden = math.ceil(cfg.width * cfg.ffn_multiplier / 8) * 8
         self.ffn_in = nn.Linear(cfg.width, 2 * hidden, bias=False)
         self.ffn_out = nn.Linear(hidden, cfg.width, bias=False)
+        self._compiled_ffn = None
+
+    def _ffn_residual(self, x: torch.Tensor, time_mask: torch.Tensor) -> torch.Tensor:
+        gate, value = self.ffn_in(self.ffn_norm(x)).chunk(2, dim=-1)
+        return (x + self.ffn_out(F.silu(gate) * value)) * time_mask[:, :, None]
 
     def forward(self, x, state, positions, time_mask, capacity, reference=False, fresh_prefix=False):
         mixed, state = self.mixer(self.norm(x), state, positions, time_mask, capacity, reference, fresh_prefix)
         x = x + mixed
-        gate, value = self.ffn_in(self.ffn_norm(x)).chunk(2, dim=-1)
-        x = x + self.ffn_out(F.silu(gate) * value)
-        return x * time_mask[:, :, None], state
+        if (
+            os.environ.get("CRRL_COMPILE_TEMPORAL_FFN") == "1"
+            and x.is_cuda
+            and x.shape[1] > 1
+            and not torch.cuda.is_current_stream_capturing()
+            and hasattr(torch, "compile")
+        ):
+            if self._compiled_ffn is None:
+                self._compiled_ffn = torch.compile(self._ffn_residual, dynamic=True)
+            return self._compiled_ffn(x, time_mask), state
+        return self._ffn_residual(x, time_mask), state
 
 
 class StateTemporalCore(nn.Module):

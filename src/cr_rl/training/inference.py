@@ -153,7 +153,18 @@ class FrozenInference:
 class StateInference:
     """Frozen architecture-v3 inference with one explicit memory per stream."""
 
-    def __init__(self, model, adapter, device, streams, *, compute_value: bool = True, precision: str | None = None):
+    def __init__(
+        self,
+        model,
+        adapter,
+        device,
+        streams,
+        *,
+        compute_value: bool = True,
+        precision: str | None = None,
+        use_cuda_graph: bool = False,
+        cuda_graph_max_steps: int = 1024,
+    ):
         if getattr(model, "architecture_version", None) != 3:
             raise ValueError("StateInference requires architecture-v3")
         self.model = model.eval()
@@ -163,7 +174,140 @@ class StateInference:
         self.compute_value = bool(compute_value)
         self.precision = precision
         self._hand_indices = np.asarray(adapter.schema.header["hand_card"], dtype=np.int64)
-        self.state = model.initial_state(self.streams, device=self.device)
+        self._use_cuda_graph = bool(
+            use_cuda_graph
+            and self.device.type == "cuda"
+            and self.streams == 1
+            and not self.compute_value
+        )
+        self._graph_max_steps = int(cuda_graph_max_steps)
+        self._graph_steps = 0
+        self._step_graphs: dict[int, tuple[torch.cuda.CUDAGraph, tuple[torch.Tensor, ...], torch.Tensor]] = {}
+        self._graph_pool = torch.cuda.graph_pool_handle() if self._use_cuda_graph else None
+        self._zero_value = torch.zeros((self.streams,), device=self.device, dtype=torch.float32)
+        if self._use_cuda_graph:
+            self.state = self._make_fixed_graph_state(self._graph_max_steps)
+        else:
+            self.state = model.initial_state(self.streams, device=self.device)
+
+    def _kv_dtype(self) -> torch.dtype:
+        if self.precision == "fp16" and self.device.type == "cuda":
+            return torch.float16
+        if self.precision == "bf16" and self.device.type == "cuda":
+            return torch.bfloat16
+        return torch.float32
+
+    def _make_fixed_graph_state(self, capacity: int):
+        from cr_rl.models.state_policy import PolicyMemory
+        from cr_rl.models.state_temporal import GQAState, KDAState, TemporalState
+
+        cfg = self.model.temporal.cfg
+        kv_dt = self._kv_dtype()
+        layers = []
+        with torch.inference_mode(False), torch.no_grad():
+            for kind in cfg.pattern:
+                if kind == "kda":
+                    layers.append(
+                        KDAState(
+                            torch.zeros(
+                                self.streams, cfg.heads, cfg.head_dim, cfg.head_dim,
+                                device=self.device, dtype=torch.float32,
+                            )
+                        )
+                    )
+                else:
+                    layers.append(
+                        GQAState(
+                            torch.zeros(
+                                self.streams, cfg.kv_heads, capacity, cfg.head_dim,
+                                device=self.device, dtype=kv_dt,
+                            ),
+                            torch.zeros(
+                                self.streams, cfg.kv_heads, capacity, cfg.head_dim,
+                                device=self.device, dtype=kv_dt,
+                            ),
+                        )
+                    )
+            tstate = TemporalState(layers, torch.zeros(self.streams, device=self.device, dtype=torch.long), 0)
+        return PolicyMemory(tstate, id(self.model), self.model.memory_generation)
+
+    def _clone_graph_state(self):
+        from cr_rl.models.state_temporal import KDAState
+
+        saved_pos = self.state.temporal.positions.clone()
+        saved_layers = [
+            ly.matrix.clone() if isinstance(ly, KDAState) else (ly.key.clone(), ly.value.clone())
+            for ly in self.state.temporal.layers
+        ]
+        return saved_pos, saved_layers
+
+    def _restore_graph_state(self, saved) -> None:
+        from cr_rl.models.state_temporal import KDAState
+
+        saved_pos, saved_layers = saved
+        self.state.temporal.positions.copy_(saved_pos)
+        for ly, snap in zip(self.state.temporal.layers, saved_layers):
+            if isinstance(ly, KDAState):
+                ly.matrix.copy_(snap)
+            else:
+                ly.key.copy_(snap[0])
+                ly.value.copy_(snap[1])
+
+    def _get_or_capture_graph(self, header, entities, entity_mask, legal_masks, hand):
+        from cr_rl.models.state_temporal import KDAState
+
+        ent_len = int(entities.shape[1])
+        entry = self._step_graphs.get(ent_len)
+        if entry is not None:
+            return entry
+        dev = self.device
+        amp_dtype = self._kv_dtype()
+        amp_enabled = amp_dtype in (torch.float16, torch.bfloat16)
+        with torch.inference_mode(False), torch.no_grad(), torch.cuda.device(dev):
+            s_h = torch.as_tensor(header, device=dev).contiguous().clone()
+            s_e = torch.as_tensor(entities, device=dev).contiguous().clone()
+            s_em = torch.as_tensor(entity_mask, device=dev).contiguous().clone()
+            s_leg = torch.as_tensor(legal_masks, dtype=torch.bool, device=dev).contiguous().clone()
+            s_hnd = torch.as_tensor(hand, device=dev).contiguous().clone()
+
+            def _body():
+                with torch.autocast("cuda", dtype=amp_dtype if amp_enabled else torch.float16, enabled=amp_enabled, cache_enabled=False):
+                    logits, _, next_st = self.model.step(
+                        s_h, s_e, s_em,
+                        legal_action_mask=s_leg,
+                        state=self.state,
+                        hand_card_ids=s_hnd,
+                        compute_value=False,
+                    )
+                self.state.temporal.positions.copy_(next_st.temporal.positions)
+                for dst, src in zip(self.state.temporal.layers, next_st.temporal.layers):
+                    if isinstance(dst, KDAState):
+                        dst.matrix.copy_(src.matrix)
+                    else:
+                        dst.key.copy_(src.key)
+                        dst.value.copy_(src.value)
+                return logits.float()
+
+            saved = self._clone_graph_state()
+            # Ensure placement CNN / cuDNN workspace is initialized during warmup even if caller passed forced-WAIT mask!
+            saved_leg = s_leg.clone()
+            s_leg.fill_(True)
+            stream = torch.cuda.Stream(device=dev)
+            stream.wait_stream(torch.cuda.current_stream(dev))
+            with torch.cuda.stream(stream):
+                for _ in range(3):
+                    _body()
+            torch.cuda.current_stream(dev).wait_stream(stream)
+            s_leg.copy_(saved_leg)
+            self._restore_graph_state(saved)
+
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph, pool=self._graph_pool, stream=stream):
+                s_out = _body()
+            self._restore_graph_state(saved)
+            entry = (graph, (s_h, s_e, s_em, s_leg, s_hnd), s_out)
+            self._step_graphs[ent_len] = entry
+            return entry
 
     def _autocast(self):
         if self.precision == "fp32":
@@ -182,6 +326,21 @@ class StateInference:
         header, entities, entity_mask = self.adapter(raw)
         hand = raw[:, self._hand_indices]
         use_value = self.compute_value if compute_value is None else bool(compute_value)
+        if self._use_cuda_graph and not use_value and self._graph_steps < self._graph_max_steps:
+            # Validate cheap CPU invariants that are skipped during CUDA graph capture
+            if entity_mask.any(axis=-1).all() and np.asarray(legal_masks, dtype=bool).any(axis=-1).all():
+                with torch.inference_mode(False), torch.no_grad():
+                    graph, (s_h, s_e, s_em, s_leg, s_hnd), s_out = self._get_or_capture_graph(
+                        header, entities, entity_mask, legal_masks, hand
+                    )
+                    s_h.copy_(torch.from_numpy(np.ascontiguousarray(header)), non_blocking=True)
+                    s_e.copy_(torch.from_numpy(np.ascontiguousarray(entities)), non_blocking=True)
+                    s_em.copy_(torch.from_numpy(np.ascontiguousarray(entity_mask)), non_blocking=True)
+                    s_leg.copy_(torch.from_numpy(np.ascontiguousarray(legal_masks, dtype=bool)), non_blocking=True)
+                    s_hnd.copy_(torch.from_numpy(np.ascontiguousarray(hand)), non_blocking=True)
+                    graph.replay()
+                    self._graph_steps += 1
+                    return s_out, self._zero_value
         with self._autocast():
             logits, values, self.state = self.model.step(
                 torch.as_tensor(header, device=self.device),
@@ -215,6 +374,19 @@ class StateInference:
         )
 
     def reset(self, mask=None):
+        if self._use_cuda_graph and mask is None:
+            from cr_rl.models.state_temporal import KDAState
+
+            with torch.inference_mode(False), torch.no_grad():
+                self.state.temporal.positions.zero_()
+                for ly in self.state.temporal.layers:
+                    if isinstance(ly, KDAState):
+                        ly.matrix.zero_()
+                    else:
+                        ly.key.zero_()
+                        ly.value.zero_()
+            self._graph_steps = 0
+            return
         if mask is None:
             mask = torch.ones(self.streams, dtype=torch.bool, device=self.device)
         self.state = type(self.state)(
@@ -222,3 +394,4 @@ class StateInference:
             id(self.model),
             self.model.memory_generation,
         )
+        self._graph_steps = 0

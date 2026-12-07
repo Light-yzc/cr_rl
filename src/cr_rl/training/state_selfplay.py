@@ -20,13 +20,14 @@ from __future__ import annotations
 import copy
 import gc
 import json
+import math
 import os
 import shutil
 import signal
 import subprocess
 import sys
 import time
-from collections import Counter, OrderedDict
+from collections import Counter, OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from fractions import Fraction
@@ -69,6 +70,7 @@ from cr_rl.training.deck_augmentation import deck_probabilities
 from cr_rl.training.episode_trace import EpisodeTrace, on_policy_seats
 from cr_rl.training.fp16 import build_grad_scaler
 from cr_rl.training.game_budget import TrainingGameCounter
+from cr_rl.checkpoint_io import resolve_checkpoint_path
 from cr_rl.training.host_memory import (
     cache_frozen_checkpoint,
     detach_optimizer_counters,
@@ -144,23 +146,135 @@ def _amp_context(device: torch.device, precision: str):
     return nullcontext()
 
 
+_ACTOR_BRIDGE_PREFIXES = ("closed_loop_head.",)
+
+_ACTOR_HEAD_PREFIXES = (
+    "slot_actor.",
+    "wait_actor.",
+    "wait_hand_gate.",
+    "closed_loop_head.",
+    "ability_actor.",
+    "placement.",
+    "learned_placement.",
+    "actor_head.",
+)
+
+
+def _build_actor_param_groups(
+    actor, base_lr: float, head_lr_scale: float = 1.0, bridge_lr_scale: float | None = None
+):
+    scale = float(head_lr_scale or 1.0)
+    b_scale = float(bridge_lr_scale) if bridge_lr_scale is not None else scale
+    if math.isclose(scale, 1.0, rel_tol=1e-9, abs_tol=1e-12) and math.isclose(
+        b_scale, 1.0, rel_tol=1e-9, abs_tol=1e-12
+    ):
+        return list(actor.parameters())
+    trunk_params = []
+    head_params = []
+    bridge_params = []
+    use_separate_bridge = not math.isclose(b_scale, scale, rel_tol=1e-9, abs_tol=1e-12)
+    for name, p in actor.named_parameters():
+        if use_separate_bridge and name.startswith(_ACTOR_BRIDGE_PREFIXES):
+            bridge_params.append(p)
+        elif name.startswith(_ACTOR_HEAD_PREFIXES):
+            head_params.append(p)
+        else:
+            trunk_params.append(p)
+    if not trunk_params or (not head_params and not bridge_params):
+        return list(actor.parameters())
+    groups = [{"params": trunk_params, "lr": float(base_lr), "lr_scale": 1.0}]
+    if head_params:
+        groups.append({"params": head_params, "lr": float(base_lr) * scale, "lr_scale": scale})
+    if bridge_params:
+        groups.append({"params": bridge_params, "lr": float(base_lr) * b_scale, "lr_scale": b_scale})
+    return groups
+
+
 def restore_actor_optimizer(optimizer, state, actor):
-    """Insert empty gate moments by parameter name, preserving placement moments."""
+    """Insert empty moments for newly-added additive modules and migrate across 1/2/3 param_groups."""
     groups = state["param_groups"]
-    names = [name for name, _ in actor.named_parameters()]
-    old_ids = groups[0]["params"]
-    gate_count = sum(name.startswith("wait_hand_gate.") for name in names)
-    if len(groups) == 1 and len(old_ids) == len(names) - gate_count:
-        ids = iter(old_ids)
-        next_id = max(old_ids, default=-1) + 1
-        migrated_ids = []
-        for name in names:
-            if name.startswith("wait_hand_gate."):
-                migrated_ids.append(next_id)
+    named_params = list(actor.named_parameters())
+    names = [name for name, _ in named_params]
+    all_params = [p for _, p in named_params]
+    flat_saved_ids = [pid for g in groups for pid in g["params"]]
+
+    # Detect which optional additive prefixes were absent when `state` was saved.
+    missing_prefixes: tuple[str, ...] = ()
+    for cand_prefixes in (
+        ("closed_loop_head.",),
+        ("wait_hand_gate.",),
+        ("wait_hand_gate.", "closed_loop_head."),
+    ):
+        cand_cnt = sum(n.startswith(cand_prefixes) for n in names)
+        if cand_cnt > 0 and len(flat_saved_ids) == len(names) - cand_cnt:
+            missing_prefixes = cand_prefixes
+            break
+
+    legacy_named = [(n, p) for n, p in named_params if not n.startswith(missing_prefixes)]
+    if len(flat_saved_ids) == len(legacy_named):
+        if len(groups) == 1:
+            saved_order = [p for _, p in legacy_named]
+        elif len(groups) == 2:
+            old_head_pfx = tuple(x for x in _ACTOR_HEAD_PREFIXES if x not in missing_prefixes)
+            trunk_ps = [p for n, p in legacy_named if not n.startswith(old_head_pfx)]
+            head_ps = [p for n, p in legacy_named if n.startswith(old_head_pfx)]
+            saved_order = trunk_ps + head_ps
+        else:
+            trunk_ps = [p for n, p in legacy_named if not n.startswith(_ACTOR_HEAD_PREFIXES)]
+            head_ps = [
+                p for n, p in legacy_named
+                if n.startswith(_ACTOR_HEAD_PREFIXES) and not n.startswith(_ACTOR_BRIDGE_PREFIXES)
+            ]
+            bridge_ps = [p for n, p in legacy_named if n.startswith(_ACTOR_BRIDGE_PREFIXES)]
+            saved_order = trunk_ps + head_ps + bridge_ps
+
+        param_to_key = {id(p): k for p, k in zip(saved_order, flat_saved_ids, strict=True)}
+        next_id = max(flat_saved_ids, default=-1) + 1
+        for _, p in named_params:
+            if id(p) not in param_to_key:
+                param_to_key[id(p)] = next_id
                 next_id += 1
-            else:
-                migrated_ids.append(next(ids))
-        state = {**state, "param_groups": [{**groups[0], "params": migrated_ids}]}
+
+        if len(groups) == len(optimizer.param_groups) and not missing_prefixes:
+            synced_groups = []
+            for cur_g, sav_g in zip(optimizer.param_groups, state["param_groups"], strict=True):
+                mg = dict(sav_g)
+                if "lr_scale" in cur_g:
+                    mg["lr_scale"] = cur_g["lr_scale"]
+                if "betas" in cur_g:
+                    mg["betas"] = cur_g["betas"]
+                synced_groups.append(mg)
+            state = {**state, "param_groups": synced_groups}
+        else:
+            # Derive common base_lr from saved trunk group so AdaptiveActorLearningRate stays consistent!
+            sav0_scale = float(groups[0].get("lr_scale", 1.0) or 1.0)
+            saved_base_lr = float(groups[0]["lr"]) / sav0_scale
+            base_template = {k: v for k, v in groups[0].items() if k != "params"}
+            regrouped = []
+            for cur_g in optimizer.param_groups:
+                cur_scale = float(cur_g.get("lr_scale", 1.0) or 1.0)
+                merged_g = {
+                    **base_template,
+                    "lr": saved_base_lr * cur_scale,
+                    "betas": cur_g.get("betas", base_template.get("betas", (0.9, 0.999))),
+                    "weight_decay": cur_g.get("weight_decay", base_template.get("weight_decay", 0.0)),
+                    "params": [param_to_key[id(p)] for p in cur_g["params"]],
+                }
+                if "lr_scale" in cur_g:
+                    merged_g["lr_scale"] = cur_g["lr_scale"]
+                regrouped.append(merged_g)
+            state = {**state, "param_groups": regrouped}
+    else:
+        synced_groups = []
+        for cur_g, sav_g in zip(optimizer.param_groups, state["param_groups"], strict=True):
+            mg = dict(sav_g)
+            if "lr_scale" in cur_g:
+                mg["lr_scale"] = cur_g["lr_scale"]
+            if "betas" in cur_g:
+                mg["betas"] = cur_g["betas"]
+            synced_groups.append(mg)
+        state = {**state, "param_groups": synced_groups}
+
     # Catch bad name/order migrations before calling fused AdamW.
     for group, saved in zip(optimizer.param_groups, state["param_groups"], strict=True):
         for parameter, key in zip(group["params"], saved["params"], strict=True):
@@ -171,29 +285,141 @@ def restore_actor_optimizer(optimizer, state, actor):
     optimizer.load_state_dict(state)
 
 
+_CRITIC_HEAD_PREFIXES: tuple[str, ...] = (
+    "privileged_encoder.",
+    "opp_context_encoder.",
+    "critic_matchup_head.",
+    "critic_dual_head.",
+    "critic.",
+)
+
+
+def _build_critic_param_groups(
+    critic: torch.nn.Module,
+    base_lr: float,
+    head_lr_scale: float = 1.0,
+    trunk_weight_decay: float = 0.0,
+    head_weight_decay: float = 0.0,
+    dual_head_lr_scale: float | None = None,
+):
+    """Split Critic into regularized sequence trunk, privileged/matchup encoders, and fast bottleneck/scoreboard value head."""
+    scale = float(head_lr_scale or 1.0)
+    d_scale = float(scale if dual_head_lr_scale is None else dual_head_lr_scale)
+    t_wd = float(trunk_weight_decay or 0.0)
+    h_wd = float(head_weight_decay or 0.0)
+    if scale == 1.0 and d_scale == 1.0 and t_wd == 0.0 and h_wd == 0.0:
+        return list(critic.parameters())
+
+    trunk_decay, trunk_nodecay = [], []
+    head_decay, head_nodecay = [], []
+    dual_decay, dual_nodecay = [], []
+    for name, p in critic.named_parameters():
+        is_dual = name.startswith("critic_dual_head.") and d_scale != scale
+        is_head = name.startswith(_CRITIC_HEAD_PREFIXES)
+        use_wd = p.ndim >= 2 and not name.endswith(".bias") and "norm" not in name.lower() and "embedding" not in name.lower()
+        if is_dual:
+            (dual_decay if (use_wd and h_wd > 0.0) else dual_nodecay).append(p)
+        elif is_head:
+            (head_decay if (use_wd and h_wd > 0.0) else head_nodecay).append(p)
+        else:
+            (trunk_decay if (use_wd and t_wd > 0.0) else trunk_nodecay).append(p)
+
+    groups = []
+    if trunk_decay:
+        groups.append({"params": trunk_decay, "lr": float(base_lr), "lr_scale": 1.0, "weight_decay": t_wd})
+    if trunk_nodecay:
+        groups.append({"params": trunk_nodecay, "lr": float(base_lr), "lr_scale": 1.0, "weight_decay": 0.0})
+    if head_decay:
+        groups.append({"params": head_decay, "lr": float(base_lr) * scale, "lr_scale": scale, "weight_decay": h_wd})
+    if head_nodecay:
+        groups.append({"params": head_nodecay, "lr": float(base_lr) * scale, "lr_scale": scale, "weight_decay": 0.0})
+    if dual_decay:
+        groups.append({"params": dual_decay, "lr": float(base_lr) * d_scale, "lr_scale": d_scale, "weight_decay": h_wd})
+    if dual_nodecay:
+        groups.append({"params": dual_nodecay, "lr": float(base_lr) * d_scale, "lr_scale": d_scale, "weight_decay": 0.0})
+    return groups if groups else list(critic.parameters())
+
+
 def restore_critic_optimizer(optimizer, state, critic):
-    """Insert empty privileged_encoder moments by parameter name when migrating a v3 critic."""
+    """Insert empty additive Critic head moments by parameter name and migrate across arbitrary param_groups."""
+    from itertools import combinations
+
     groups = state["param_groups"]
-    names = [name for name, _ in critic.named_parameters()]
-    old_ids = groups[0]["params"]
-    priv_count = sum(name.startswith("privileged_encoder.") for name in names)
-    if len(groups) == 1 and len(old_ids) == len(names) - priv_count:
-        ids = iter(old_ids)
-        next_id = max(old_ids, default=-1) + 1
-        migrated_ids = []
-        for name in names:
-            if name.startswith("privileged_encoder."):
-                migrated_ids.append(next_id)
+    named_params = list(critic.named_parameters())
+    names = [name for name, _ in named_params]
+    flat_saved_ids = [pid for g in groups for pid in g["params"]]
+
+    additive_cands = (
+        "privileged_encoder.",
+        "opp_context_encoder.",
+        "critic_matchup_head.",
+        "critic_dual_head.",
+        "critic_dual_head.scoreboard_logits.",
+    )
+    missing_prefixes: tuple[str, ...] = ()
+    if len(flat_saved_ids) < len(names):
+        for r in range(1, len(additive_cands) + 1):
+            found = False
+            for comb in combinations(additive_cands, r):
+                cnt = sum(n.startswith(comb) for n in names)
+                if cnt > 0 and len(flat_saved_ids) == len(names) - cnt:
+                    missing_prefixes = comb
+                    found = True
+                    break
+            if found:
+                break
+
+    exact_layout = (
+        not missing_prefixes
+        and len(groups) == len(optimizer.param_groups)
+        and all(len(cg["params"]) == len(sg["params"]) for cg, sg in zip(optimizer.param_groups, groups))
+    )
+    if not exact_layout:
+        legacy_named = [(n, p) for n, p in named_params if not n.startswith(missing_prefixes)]
+        param_to_key: dict[int, int] = {}
+        if len(flat_saved_ids) == len(legacy_named):
+            saved_order = [p for _, p in legacy_named]
+            param_to_key = {id(p): k for p, k in zip(saved_order, flat_saved_ids, strict=True)}
+        if not param_to_key:
+            # Group order or parameter count changed incompatibly: reset Critic moments cleanly.
+            state = {**state, "state": {}}
+
+        next_id = max(flat_saved_ids, default=-1) + 1
+        for _, p in named_params:
+            if id(p) not in param_to_key:
+                param_to_key[id(p)] = next_id
                 next_id += 1
-            else:
-                migrated_ids.append(next(ids))
-        state = {**state, "param_groups": [{**groups[0], "params": migrated_ids}]}
+
+        sav0_scale = float(groups[0].get("lr_scale", 1.0) or 1.0)
+        saved_base_lr = float(groups[0]["lr"]) / sav0_scale
+        base_template = {k: v for k, v in groups[0].items() if k != "params"}
+        regrouped = []
+        for cur_g in optimizer.param_groups:
+            cur_scale = float(cur_g.get("lr_scale", 1.0) or 1.0)
+            merged_g = {
+                **base_template,
+                "lr": saved_base_lr * cur_scale,
+                "betas": cur_g.get("betas", base_template.get("betas", (0.9, 0.999))),
+                "weight_decay": cur_g.get("weight_decay", base_template.get("weight_decay", 0.0)),
+                "params": [param_to_key[id(p)] for p in cur_g["params"]],
+            }
+            if "lr_scale" in cur_g:
+                merged_g["lr_scale"] = cur_g["lr_scale"]
+            regrouped.append(merged_g)
+        state = {**state, "param_groups": regrouped}
+
+    cleaned_state = dict(state["state"])
+    dropped_shape = False
     for group, saved in zip(optimizer.param_groups, state["param_groups"], strict=True):
         for parameter, key in zip(group["params"], saved["params"], strict=True):
-            moments = state["state"].get(key, {})
+            moments = cleaned_state.get(key, {})
             for field in ("exp_avg", "exp_avg_sq"):
                 if field in moments and moments[field].shape != parameter.shape:
-                    raise ValueError(f"Critic optimizer moment shape mismatch for {key}: {field}")
+                    cleaned_state.pop(key, None)
+                    dropped_shape = True
+                    break
+    if dropped_shape:
+        state = {**state, "state": cleaned_state}
     optimizer.load_state_dict(state)
 
 
@@ -263,6 +489,7 @@ def _clone_actor_to_device(actor, target_device: torch.device, *, trainable: boo
             )
             clone.learned_placement_definition = dict(placement_definition)
     clone.ppo_actor_fp32 = getattr(actor, "ppo_actor_fp32", False)
+    clone.ppo_actor_temporal_fp16 = getattr(actor, "ppo_actor_temporal_fp16", False)
     clone.eval()
     for p in clone.parameters():
         p.requires_grad_(bool(trainable))
@@ -285,7 +512,7 @@ def _prepare_frozen_opponent(
         if device.type == "cuda" and precision in ("fp16", "bf16"):
             protected = set()
             for name in ("frame", "card_embedding", "early_card_context", "ordered_card_context",
-                         "wait_hand_gate", "learned_placement"):
+                         "wait_hand_gate", "closed_loop_head", "learned_placement"):
                 module = getattr(model, name, None)
                 if module is not None:
                     protected.update(id(t) for t in module.parameters())
@@ -492,6 +719,90 @@ def _compute_decision_coverage(segments: list[dict], schema) -> dict[str, Any]:
     }
 
 
+class _SegmentBuffers:
+    """Pre-allocated contiguous per-segment NumPy accumulator (zero per-step malloc/stack)."""
+
+    __slots__ = (
+        "n", "cap", "raw_obs", "enemy_priv", "legal_masks",
+        "actions", "old_log_probs", "rewards", "raw_rewards",
+        "reward_hp", "reward_crown", "reward_overflow", "reward_army",
+        "terminated", "truncated", "valid",
+    )
+
+    def __init__(self, initial_cap: int = 512):
+        self.n = 0
+        self.cap = int(initial_cap)
+        self.raw_obs: np.ndarray | None = None
+        self.enemy_priv: np.ndarray | None = None
+        self.legal_masks: np.ndarray | None = None
+        self.actions = np.empty(self.cap, dtype=np.int64)
+        self.old_log_probs = np.empty(self.cap, dtype=np.float32)
+        self.rewards = np.empty(self.cap, dtype=np.float32)
+        self.raw_rewards = np.empty(self.cap, dtype=np.float32)
+        self.reward_hp = np.empty(self.cap, dtype=np.float32)
+        self.reward_crown = np.empty(self.cap, dtype=np.float32)
+        self.reward_overflow = np.empty(self.cap, dtype=np.float32)
+        self.reward_army = np.empty(self.cap, dtype=np.float32)
+        self.terminated = np.empty(self.cap, dtype=np.bool_)
+        self.truncated = np.empty(self.cap, dtype=np.bool_)
+        self.valid = np.empty(self.cap, dtype=np.bool_)
+
+    def _grow(self) -> None:
+        new_cap = self.cap * 2
+        for attr in (
+            "raw_obs", "enemy_priv", "legal_masks",
+            "actions", "old_log_probs", "rewards", "raw_rewards",
+            "reward_hp", "reward_crown", "reward_overflow", "reward_army",
+            "terminated", "truncated", "valid",
+        ):
+            arr = getattr(self, attr)
+            if arr is not None:
+                grown = np.empty((new_cap,) + arr.shape[1:], dtype=arr.dtype)
+                grown[: self.n] = arr[: self.n]
+                setattr(self, attr, grown)
+        self.cap = new_cap
+
+    def append(
+        self,
+        raw_row: np.ndarray,
+        priv_row: np.ndarray,
+        mask_row: np.ndarray,
+        action: int,
+        old_lp: float,
+        rew: float,
+        raw_rew: float,
+        r_hp: float,
+        r_crown: float,
+        r_ovf: float,
+        r_army: float,
+        term: bool,
+        trunc: bool,
+        val: bool,
+    ) -> None:
+        idx = self.n
+        if idx == 0:
+            self.raw_obs = np.empty((self.cap, raw_row.shape[0]), dtype=raw_row.dtype)
+            self.enemy_priv = np.empty((self.cap, priv_row.shape[0]), dtype=priv_row.dtype)
+            self.legal_masks = np.empty((self.cap, mask_row.shape[0]), dtype=mask_row.dtype)
+        elif idx >= self.cap:
+            self._grow()
+        self.raw_obs[idx] = raw_row
+        self.enemy_priv[idx] = priv_row
+        self.legal_masks[idx] = mask_row
+        self.actions[idx] = action
+        self.old_log_probs[idx] = old_lp
+        self.rewards[idx] = rew
+        self.raw_rewards[idx] = raw_rew
+        self.reward_hp[idx] = r_hp
+        self.reward_crown[idx] = r_crown
+        self.reward_overflow[idx] = r_ovf
+        self.reward_army[idx] = r_army
+        self.terminated[idx] = term
+        self.truncated[idx] = trunc
+        self.valid[idx] = val
+        self.n = idx + 1
+
+
 def _new_segment(
     episode_id: int,
     own_deck: str,
@@ -502,44 +813,100 @@ def _new_segment(
     h0_behavior: PolicyMemory | None,
     h0_anchor: PolicyMemory | None = None,
     opponent_role: str | None = None,
+    opponent_ema: float | None = None,
+    alloc_buf: bool = True,
 ) -> dict[str, Any]:
     return {
         "episode_id": episode_id,
         "own_deck": own_deck,
         "opp_deck": opp_deck,
         "opponent_role": opponent_role,
+        "opponent_ema": opponent_ema,
         "prefix_raw": prefix_raw,
         "h0_actor": h0_actor,
         "h0_behavior": h0_behavior,
         "h0_anchor": h0_anchor,
         "h0_critic": None,
-        "_raw_obs": [],
-        "_enemy_priv": [],
-        "_legal_masks": [],
-        "_actions": [],
-        "_old_log_probs": [],
-        "_rewards": [],
-        "_raw_rewards": [],
-        "_reward_hp": [],
-        "_reward_crown": [],
-        "_reward_overflow": [],
-        "_reward_army": [],
-        "_terminated": [],
-        "_truncated": [],
-        "_valid": [],
+        "_buf": _SegmentBuffers(512) if alloc_buf else None,
         "bootstrap_raw": None,
         "bootstrap_enemy_priv": None,
         "bootstrap_value": 0.0,
     }
 
 
+def _finalize_slab_segment(
+    seg: dict[str, Any],
+    slab: dict[str, np.ndarray],
+    ei: int,
+    seat: int,
+    n: int,
+) -> dict[str, Any]:
+    seg.pop("_buf", None)
+    seg.pop("_actor_excluded", None)
+    seg.pop("_critic_excluded", None)
+    raw_obs = slab["raw_obs"][ei, seat, :n]
+    if n > 0:
+        seg["enemy_priv"] = slab["enemy_priv"][ei, seat, :n]
+    terminated = slab["terminated"][ei, seat, :n]
+    truncated = slab["truncated"][ei, seat, :n]
+    return {
+        **seg,
+        "raw_obs": raw_obs,
+        "legal_masks": slab["legal_masks"][ei, seat, :n],
+        "actions": slab["actions"][ei, seat, :n],
+        "old_log_probs": slab["old_log_probs"][ei, seat, :n],
+        "rewards": slab["rewards"][ei, seat, :n],
+        "raw_rewards": slab["raw_rewards"][ei, seat, :n],
+        "reward_components": {
+            "hp": slab["r_hp"][ei, seat, :n],
+            "crown": slab["r_crown"][ei, seat, :n],
+            "overflow": slab["r_ovf"][ei, seat, :n],
+            "army": slab["r_army"][ei, seat, :n],
+        },
+        "terminated": terminated,
+        "truncated": truncated,
+        "dones": np.logical_or(terminated, truncated),
+        "has_complete_prefix": len(seg.get("prefix_raw", ())) == 0,
+        "valid": slab["valid"][ei, seat, :n],
+    }
+
+
 def _finalize_segment(seg: dict[str, Any]) -> dict[str, Any]:
-    raw_obs = np.stack(seg.pop("_raw_obs"))
-    enemy_priv_list = seg.pop("_enemy_priv", None)
-    if enemy_priv_list:
-        seg["enemy_priv"] = np.stack(enemy_priv_list)
-    terminated = np.asarray(seg.pop("_terminated"), dtype=bool)
-    truncated = np.asarray(seg.pop("_truncated"), dtype=bool)
+    buf = seg.pop("_buf", None)
+    if buf is not None:
+        n = buf.n
+        raw_obs = buf.raw_obs[:n] if buf.raw_obs is not None else np.zeros((0, 0), dtype=np.int32)
+        if buf.enemy_priv is not None and n > 0:
+            seg["enemy_priv"] = buf.enemy_priv[:n]
+        terminated = buf.terminated[:n]
+        truncated = buf.truncated[:n]
+        legal_masks = buf.legal_masks[:n] if buf.legal_masks is not None else np.zeros((0, 0), dtype=np.bool_)
+        actions = buf.actions[:n]
+        old_log_probs = buf.old_log_probs[:n]
+        rewards = buf.rewards[:n]
+        raw_rewards = buf.raw_rewards[:n]
+        r_hp = buf.reward_hp[:n]
+        r_crown = buf.reward_crown[:n]
+        r_ovf = buf.reward_overflow[:n]
+        r_army = buf.reward_army[:n]
+        valid = buf.valid[:n]
+    else:
+        raw_obs = np.stack(seg.pop("_raw_obs"))
+        enemy_priv_list = seg.pop("_enemy_priv", None)
+        if enemy_priv_list:
+            seg["enemy_priv"] = np.stack(enemy_priv_list)
+        terminated = np.asarray(seg.pop("_terminated"), dtype=bool)
+        truncated = np.asarray(seg.pop("_truncated"), dtype=bool)
+        legal_masks = np.stack(seg.pop("_legal_masks"))
+        actions = np.asarray(seg.pop("_actions"), dtype=np.int64)
+        old_log_probs = np.asarray(seg.pop("_old_log_probs"), dtype=np.float32)
+        rewards = np.asarray(seg.pop("_rewards"), dtype=np.float32)
+        raw_rewards = np.asarray(seg.pop("_raw_rewards"), dtype=np.float32)
+        r_hp = np.asarray(seg.pop("_reward_hp"), dtype=np.float32)
+        r_crown = np.asarray(seg.pop("_reward_crown"), dtype=np.float32)
+        r_ovf = np.asarray(seg.pop("_reward_overflow"), dtype=np.float32)
+        r_army = np.asarray(seg.pop("_reward_army"), dtype=np.float32)
+        valid = np.asarray(seg.pop("_valid"), dtype=bool)
     excluded = seg.pop("_actor_excluded", ())
     if excluded:
         mask = np.ones(len(raw_obs), dtype=bool)
@@ -553,22 +920,22 @@ def _finalize_segment(seg: dict[str, Any]) -> dict[str, Any]:
     return {
         **seg,
         "raw_obs": raw_obs,
-        "legal_masks": np.stack(seg.pop("_legal_masks")),
-        "actions": np.asarray(seg.pop("_actions"), dtype=np.int64),
-        "old_log_probs": np.asarray(seg.pop("_old_log_probs"), dtype=np.float32),
-        "rewards": np.asarray(seg.pop("_rewards"), dtype=np.float32),
-        "raw_rewards": np.asarray(seg.pop("_raw_rewards"), dtype=np.float32),
+        "legal_masks": legal_masks,
+        "actions": actions,
+        "old_log_probs": old_log_probs,
+        "rewards": rewards,
+        "raw_rewards": raw_rewards,
         "reward_components": {
-            "hp": np.asarray(seg.pop("_reward_hp"), dtype=np.float32),
-            "crown": np.asarray(seg.pop("_reward_crown"), dtype=np.float32),
-            "overflow": np.asarray(seg.pop("_reward_overflow"), dtype=np.float32),
-            "army": np.asarray(seg.pop("_reward_army"), dtype=np.float32),
+            "hp": r_hp,
+            "crown": r_crown,
+            "overflow": r_ovf,
+            "army": r_army,
         },
         "terminated": terminated,
         "truncated": truncated,
         "dones": np.logical_or(terminated, truncated),
         "has_complete_prefix": len(seg.get("prefix_raw", ())) == 0,
-        "valid": np.asarray(seg.pop("_valid"), dtype=bool),
+        "valid": valid,
     }
 
 
@@ -752,6 +1119,26 @@ class PersistentStateSelfplay:
 
         self._init_models_and_optimizers(args, checkpoint)
         self._init_env_and_data(args, checkpoint)
+        if self.critic is not None:
+            # Exact analytic tower+crown potential cancellation matching `rewards.py` (`|G_MC - (V_win - Phi)| < 2e-7`)
+            rcfg = getattr(self, "rewards", None)
+            if rcfg is not None and bool(getattr(rcfg, "enabled", False)):
+                phi_w = (float(rcfg.princess), float(rcfg.king), float(rcfg.crown))
+            else:
+                phi_w = (0.0, 0.0, 0.0)
+            self.critic.tower_phi_weights = phi_w
+            self.critic.privileged_dropout = float(getattr(args, "critic_privileged_dropout", 0.0) or 0.0)
+            freeze_c_enc = bool(getattr(args, "freeze_critic_encoder", False))
+            if hasattr(self.critic, "set_freeze_encoder_for_dual_head"):
+                self.critic.set_freeze_encoder_for_dual_head(freeze_c_enc)
+            if self.peer_critic is not None:
+                self.peer_critic.tower_phi_weights = phi_w
+                self.peer_critic.privileged_dropout = self.critic.privileged_dropout
+                if hasattr(self.peer_critic, "set_freeze_encoder_for_dual_head"):
+                    self.peer_critic.set_freeze_encoder_for_dual_head(freeze_c_enc)
+        replay_cap = max(0, int(getattr(args, "critic_replay_max_segments", 0) or 0))
+        self._critic_replay_buffer: deque[dict[str, Any]] = deque(maxlen=replay_cap if replay_cap > 0 else None)
+        self._critic_replay_max = replay_cap
         self._init_league_and_tracking(args, checkpoint)
         self.awbc_buffer = None
         if getattr(args, 'awbc_sessions', None):
@@ -809,6 +1196,7 @@ class PersistentStateSelfplay:
     def _init_models_and_optimizers(self, args, checkpoint: dict) -> None:
         self.actor = state_model_from_checkpoint(checkpoint, self.device)
         self.actor.ppo_actor_fp32 = bool(getattr(args, "ppo_actor_fp32", False))
+        self.actor.ppo_actor_temporal_fp16 = bool(getattr(args, "ppo_actor_temporal_fp16", False))
         # The fused eval Transformer differs from the training encoder in both
         # FP32 and FP16. Always use the same attention path in rollout and PPO.
         torch.backends.mha.set_fastpath_enabled(False)
@@ -898,6 +1286,8 @@ class PersistentStateSelfplay:
             ):
                 raise ValueError("KL anchor must be an architecture-v3 8-tick checkpoint")
             self.kl_anchor_model = state_model_from_checkpoint(kl_ckpt, self.opponent_device)
+            if self.kl_anchor_model.cfg.reserve_to_wait != want_reserve:
+                self.kl_anchor_model.cfg = replace(self.kl_anchor_model.cfg, reserve_to_wait=want_reserve)
             self.kl_anchor_model.frame_microbatch = self.actor.frame_microbatch
             del kl_ckpt
             release_host_memory()
@@ -948,7 +1338,10 @@ class PersistentStateSelfplay:
                 self.critic.initialize_encoder(self.actor)
             checkpoint.pop("critic", None)
             self.critic.frame_microbatch = self.actor.frame_microbatch
-            self.critic.gradient_checkpointing = bool(getattr(args, "gradient_checkpointing", False))
+            c_gc = getattr(args, "critic_gradient_checkpointing", None)
+            self.critic.gradient_checkpointing = bool(
+                getattr(args, "gradient_checkpointing", False) if c_gc is None else c_gc
+            )
             self.critic.temporal_checkpoint_mode = getattr(args, "temporal_checkpoint_mode", "nested")
             self.critic.eval()
 
@@ -965,9 +1358,17 @@ class PersistentStateSelfplay:
                 self.peer_critic.eval()
                 self._sync_peer_critic()
 
+        adam_b1 = float(getattr(args, "adam_beta1", 0.9) or 0.9)
+        adam_b2 = float(getattr(args, "adam_beta2", 0.999) or 0.999)
+        head_lr_scale = float(getattr(args, "actor_head_lr_scale", 1.0) or 1.0)
+        bridge_lr_scale = getattr(args, "actor_bridge_lr_scale", None)
+        actor_param_groups = _build_actor_param_groups(
+            self.actor, args.learning_rate, head_lr_scale, bridge_lr_scale=bridge_lr_scale
+        )
         self.actor_optimizer = torch.optim.AdamW(
-            self.actor.parameters(),
+            actor_param_groups,
             lr=args.learning_rate,
+            betas=(adam_b1, adam_b2),
             weight_decay=float(getattr(args, "weight_decay", 0.0)),
             fused=self.device.type == "cuda",
         )
@@ -977,15 +1378,29 @@ class PersistentStateSelfplay:
             saved_actor_scaler = sanitize_grad_scaler_state(saved_actor_scaler)
             if float(saved_actor_scaler.get("scale", 0.0)) > 4096.0:
                 saved_actor_scaler = dict(saved_actor_scaler, scale=4096.0, _growth_tracker=0)
+        actor_scaler_prec = "fp16" if self.actor.ppo_actor_temporal_fp16 else self.precision
         self.actor_optimizer.amp_scaler = _make_scaler(
-            self.device, self.precision, saved_actor_scaler if args.resume else None
+            self.device, actor_scaler_prec, saved_actor_scaler if (args.resume and actor_scaler_prec == self.precision) else None
         )
 
         if self.critic is not None:
             critic_lr = getattr(args, "critic_learning_rate", None) or args.learning_rate
+            c_head_scale = float(getattr(args, "critic_head_lr_scale", 1.0) or 1.0)
+            c_dual_scale = getattr(args, "critic_dual_head_lr_scale", None)
+            c_trunk_wd = float(getattr(args, "critic_trunk_weight_decay", getattr(args, "weight_decay", 0.0)) or 0.0)
+            c_head_wd = float(getattr(args, "critic_head_weight_decay", 0.0) or 0.0)
+            critic_param_groups = _build_critic_param_groups(
+                self.critic,
+                critic_lr,
+                head_lr_scale=c_head_scale,
+                trunk_weight_decay=c_trunk_wd,
+                head_weight_decay=c_head_wd,
+                dual_head_lr_scale=(float(c_dual_scale) if c_dual_scale is not None else None),
+            )
             self.critic_optimizer = torch.optim.AdamW(
-                self.critic.parameters(),
+                critic_param_groups,
                 lr=critic_lr,
+                betas=(adam_b1, adam_b2),
                 weight_decay=float(getattr(args, "weight_decay", 0.0)),
                 fused=self.critic_device.type == "cuda",
             )
@@ -1196,30 +1611,20 @@ class PersistentStateSelfplay:
         self.deck_towers: dict[str, str] = {
             str(k): str(v) for k, v in (self.league.get("towers") or {}).items() if v
         }
-        self.deck_probabilities = deck_probabilities(self.league, self.deck_names)
-        # Boost anti-swarm spell/splash opponent decks when learner plays focal decks so
-        # fragile swarms (e.g. MinionHorde) cannot exploit spell-less mirror self-play.
-        swarm_counters = {
-            "Arrows", "Zap", "Fireball", "GiantSnowball", "Snowball", "Poison",
-            "Witch", "Executioner", "AxeMan", "ElectroDragon", "Wizard",
-            "Valkyrie", "Firecracker", "Bowler", "BabyDragon",
-            "HogRider", "GoblinBarrel", "InfernoTower", "Tesla", "Cannon",
-            "BombTower", "Pekka", "MegaKnight", "Rocket", "Log", "Xbow", "Mortar",
-            "RoyalRecruits", "BattleRam",
-        }
-        base_p = (
-            np.asarray(self.deck_probabilities, dtype=np.float64).copy()
-            if self.deck_probabilities is not None
-            else np.ones(len(self.decks), dtype=np.float64) / max(1, len(self.decks))
-        )
-        opp_w = base_p.copy()
-        for d_i, d_cards in enumerate(self.decks):
-            n_cnt = sum(1 for c in d_cards if str(c) in swarm_counters)
-            if n_cnt >= 2:
-                opp_w[d_i] *= 3.0
-            elif n_cnt == 1:
-                opp_w[d_i] *= 1.8
-        self.opp_deck_probabilities = opp_w / max(float(opp_w.sum()), 1e-12)
+        self.uniform_decks = bool(getattr(args, "uniform_decks", False))
+        if self.uniform_decks:
+            n_decks = max(1, len(self.decks))
+            self.deck_probabilities = np.ones(n_decks, dtype=np.float64) / n_decks
+            self.opp_deck_probabilities = self.deck_probabilities.copy()
+        else:
+            self.deck_probabilities = deck_probabilities(self.league, self.deck_names)
+            base_p = (
+                np.asarray(self.deck_probabilities, dtype=np.float64).copy()
+                if self.deck_probabilities is not None
+                else np.ones(len(self.decks), dtype=np.float64) / max(1, len(self.decks))
+            )
+            self.opp_deck_probabilities = base_p / max(float(base_p.sum()), 1e-12)
+        self.symmetric_weak_deck_boost = float(getattr(args, "symmetric_weak_deck_boost", 0.0) or 0.0)
         self.action_delay_min = max(0, int(getattr(args, "action_delay_min", 0) or 0))
         self.action_delay_max = max(self.action_delay_min, int(getattr(args, "action_delay_max", 0) or 0))
         self._inflight_action = np.zeros((args.envs, 2), dtype=np.int32)
@@ -1305,13 +1710,18 @@ class PersistentStateSelfplay:
                     }
                 prev_names = list(saved_league.get("decks", {}))
                 if _canonical_league(saved_league) != _canonical_league(self.league):
-                    if not getattr(args, "expand_decks", False):
-                        raise ValueError("Resume league config (decks/slots/towers/sampling) differs (pass --expand-decks to add new decks)")
-                    if not set(prev_names).issubset(set(self.deck_names)):
-                        raise ValueError("--expand-decks requires retaining all prior checkpoint decks")
-                    self.deck_pool_transitions.append(
-                        {"update": self.update, "previous": prev_names, "current": self.deck_names}
-                    )
+                    if getattr(args, "allow_deck_migration", False):
+                        self.deck_pool_transitions.append(
+                            {"update": self.update, "previous": prev_names, "current": self.deck_names}
+                        )
+                    else:
+                        if not getattr(args, "expand_decks", False):
+                            raise ValueError("Resume league config (decks/slots/towers/sampling) differs (pass --expand-decks to add new decks)")
+                        if not set(prev_names).issubset(set(self.deck_names)):
+                            raise ValueError("--expand-decks requires retaining all prior checkpoint decks")
+                        self.deck_pool_transitions.append(
+                            {"update": self.update, "previous": prev_names, "current": self.deck_names}
+                        )
 
         (self.out / "league.yaml").write_text(yaml.safe_dump(self.league), encoding="utf-8")
 
@@ -1349,7 +1759,12 @@ class PersistentStateSelfplay:
             cur_f = float(cur_f)
             hist_f = float(0.0 if hist_f is None else hist_f)
             anc_f = float(0.0 if anc_f is None else anc_f)
-        self.role_mixture = RoleMixture(current=cur_f, historical=hist_f, anchor=anc_f)
+        self.role_mixture = RoleMixture(
+            current=cur_f,
+            historical=hist_f,
+            anchor=anc_f,
+            pfsp_variance_mix=float(getattr(args, "pfsp_variance_mix", 0.0) or 0.0),
+        )
         self.role_draws = dict(
             checkpoint.get("role_draws", {"current": 0, "historical": 0, "anchor": 0})
             if args.resume
@@ -1629,9 +2044,10 @@ class PersistentStateSelfplay:
                 desired.add(str(Path(candidates[int(idx)].checkpoint).resolve()))
         self.active_historical_keys = desired
 
-    def _reset_match(self, env_idx: int) -> None:
+    def _reset_match(self, env_idx: int, *, keep_opponent: bool = False, skip_memory_reset: bool = False) -> None:
         seed = int(self.rng.integers(2**31 - 1))
-        self._refresh_historical_cohort()
+        if not keep_opponent:
+            self._refresh_historical_cohort()
         replay_pool = getattr(self, "replay_start_pool", None)
         replay_prob = float(getattr(self, "replay_start_prob", 0.0) or 0.0)
         use_replay = replay_pool is not None and replay_prob > 0.0 and float(self.rng.random()) < replay_prob
@@ -1656,21 +2072,46 @@ class PersistentStateSelfplay:
             if hasattr(self, "_lane_replay_plan"):
                 self._lane_replay_plan[env_idx] = None
                 self._lane_replay_step[env_idx] = 0
-            if getattr(self, "deck_probabilities", None) is None:
+            draw_probs = getattr(self, "deck_probabilities", None)
+            weak_boost = float(getattr(self, "symmetric_weak_deck_boost", 0.0) or 0.0)
+            if weak_boost > 0.0 and getattr(self, "_deck_vs_bc", None):
+                l_ema = self._deck_vs_bc.get("learner_ema", {})
+                l_cnt = self._deck_vs_bc.get("learner_counts", {})
+                if len(l_ema) >= 16:
+                    base_arr = (
+                        np.asarray(draw_probs, dtype=np.float64)
+                        if draw_probs is not None
+                        else np.ones(len(self.decks), dtype=np.float64) / max(1, len(self.decks))
+                    )
+                    weak_arr = np.array(
+                        [
+                            max(1.0 - float(l_ema[name]), 0.05) ** 2.0
+                            if l_cnt.get(name, 0) >= 2 and name in l_ema
+                            else 0.25
+                            for name in self.deck_names
+                        ],
+                        dtype=np.float64,
+                    )
+                    weak_arr /= max(float(weak_arr.sum()), 1e-12)
+                    wb = min(0.5, max(0.0, weak_boost))
+                    draw_probs = (1.0 - wb) * base_arr + wb * weak_arr
+                    draw_probs /= max(float(draw_probs.sum()), 1e-12)
+            if draw_probs is None:
                 d0, d1 = (int(x) for x in self.rng.integers(len(self.decks), size=2))
             else:
-                d0, d1 = (int(x) for x in self.rng.choice(
-                    len(self.decks), size=2, p=self.deck_probabilities))
+                d0, d1 = (int(x) for x in self.rng.choice(len(self.decks), size=2, p=draw_probs))
             learner_seat = int(self.rng.integers(0, 2))
             if getattr(self, "focal_deck_indices", None) and self.rng.random() < self.args.focal_deck_prob:
                 focal_idx = int(self.rng.choice(self.focal_deck_indices))
-                opp_probs = getattr(self, "opp_deck_probabilities", self.deck_probabilities)
+                opp_probs = draw_probs if draw_probs is not None else getattr(self, "opp_deck_probabilities", None)
                 opp_idx = (
                     int(self.rng.choice(len(self.decks), p=opp_probs))
                     if opp_probs is not None
                     else int(self.rng.integers(len(self.decks)))
                 )
-                if learner_seat == 0:
+                # Seat-symmetric focal assignment: 50% learner plays focal, 50% learner counters focal.
+                focal_seat = int(self.rng.integers(0, 2))
+                if focal_seat == 0:
                     d0, d1 = focal_idx, opp_idx
                 else:
                     d0, d1 = opp_idx, focal_idx
@@ -1697,16 +2138,24 @@ class PersistentStateSelfplay:
                 )
             own_name = self.deck_names[d0 if learner_seat == 0 else d1]
             opp_name = self.deck_names[d1 if learner_seat == 0 else d0]
-        other_active = self._pinned_opponent_keys(exclude_env=env_idx)
-        rollout_cap = max(1, int(getattr(self, "rollout_opponent_cache_size", 1)))
-        sample_kwargs = (
-            {"allowed_historical": other_active} if len(other_active) >= rollout_cap else {}
-        )
-        if getattr(self, "active_historical_keys", None):
-            sample_kwargs = {"allowed_historical": self.active_historical_keys}
-        entry, _, actual_role = self.role_mixture.sample(
-            self.pool, self.rng, own_name, opp_name, self.update, **sample_kwargs
-        )
+        if keep_opponent:
+            entry = self.opponents[env_idx]
+            actual_role = "current" if entry is None else str(getattr(entry, "role", "historical") or "historical")
+        else:
+            other_active = self._pinned_opponent_keys(exclude_env=env_idx)
+            rollout_cap = max(1, int(getattr(self, "rollout_opponent_cache_size", 1)))
+            sample_kwargs = (
+                {"allowed_historical": other_active} if len(other_active) >= rollout_cap else {}
+            )
+            if getattr(self, "active_historical_keys", None):
+                if len(other_active) >= rollout_cap:
+                    inter = set(self.active_historical_keys) & set(other_active)
+                    sample_kwargs = {"allowed_historical": inter if inter else other_active}
+                else:
+                    sample_kwargs = {"allowed_historical": self.active_historical_keys}
+            entry, _, actual_role = self.role_mixture.sample(
+                self.pool, self.rng, own_name, opp_name, self.update, **sample_kwargs
+            )
         self.role_draws[actual_role] = int(self.role_draws.get(actual_role, 0)) + 1
 
         self.episode_ids[env_idx] = self.next_episode
@@ -1728,6 +2177,8 @@ class PersistentStateSelfplay:
         self.opponents[env_idx] = entry
         self.traces[env_idx] = EpisodeTrace(int(self.episode_ids[env_idx]), seed)
 
+        if skip_memory_reset:
+            return
         reset_mask = torch.zeros(self.args.envs, dtype=torch.bool, device=self.device)
         reset_mask[env_idx] = True
         self.lane_actor_mem = PolicyMemory(
@@ -1993,6 +2444,8 @@ class PersistentStateSelfplay:
                                     prev_mem, [p_map[e] for e in lane_list],
                                     device=self.opponent_device, detach=True, trim_gqa=False,
                                 )
+                            if mem.owner != id(mdl) and mem.generation == mdl.memory_generation:
+                                mem = rebind_memory(mem, mdl)
                         act_np, _, next_mem, _ = self._run_model_step_group(
                             mdl, self.opponent_device, f_raw, f_masks, mem, collect_stats=False, return_logp=False
                         )
@@ -2242,7 +2695,42 @@ class PersistentStateSelfplay:
                         segments[idx]["bootstrap_value"] = float(fv[t_len])
         return time.perf_counter() - began
 
-    def _new_current_segment(self, e):
+    def _ensure_wave_slab(self, envs: int, min_steps: int = 896) -> dict[str, Any]:
+        slab = getattr(self, "_wave_slab", None)
+        seat_ints = int(self.schema.seat_ints)
+        priv_ints = int(len(self._enemy_priv_idx))
+        act_cnt = int(self.actor.cfg.action_count)
+        if slab is not None and slab["envs"] == envs and slab["cap"] >= min_steps:
+            return slab
+        old_cap = 0 if (slab is None or slab["envs"] != envs) else int(slab["cap"])
+        new_cap = max(int(min_steps), old_cap * 2 if old_cap > 0 else 896)
+        specs = (
+            ("raw_obs", (envs, 2, new_cap, seat_ints), np.int32),
+            ("enemy_priv", (envs, 2, new_cap, priv_ints), np.int32),
+            ("legal_masks", (envs, 2, new_cap, act_cnt), np.bool_),
+            ("actions", (envs, 2, new_cap), np.int64),
+            ("old_log_probs", (envs, 2, new_cap), np.float32),
+            ("rewards", (envs, 2, new_cap), np.float32),
+            ("raw_rewards", (envs, 2, new_cap), np.float32),
+            ("r_hp", (envs, 2, new_cap), np.float32),
+            ("r_crown", (envs, 2, new_cap), np.float32),
+            ("r_ovf", (envs, 2, new_cap), np.float32),
+            ("r_army", (envs, 2, new_cap), np.float32),
+            ("terminated", (envs, 2, new_cap), np.bool_),
+            ("truncated", (envs, 2, new_cap), np.bool_),
+            ("valid", (envs, 2, new_cap), np.bool_),
+        )
+        new_slab: dict[str, Any] = {"envs": envs, "cap": new_cap}
+        for k, shp, dt in specs:
+            # Pre-touch physical RAM pages once (`np.zeros`) so rollout writes incur 0 OS soft page faults!
+            arr = np.zeros(shp, dtype=dt)
+            if old_cap > 0 and slab is not None and k in slab:
+                arr[:, :, :old_cap] = slab[k][:, :, :old_cap]
+            new_slab[k] = arr
+        self._wave_slab = new_slab
+        return new_slab
+
+    def _new_current_segment(self, e, *, alloc_buf: bool = True):
         if self.opponents[e] is not None:
             return None
         seat = 1-int(self.learner_seats[e])
@@ -2254,7 +2742,7 @@ class PersistentStateSelfplay:
         h0_anc = None
         return _new_segment(int(self.episode_ids[e]), self.match_decks[e][1], self.match_decks[e][0],
             prefix_raw=prefix, h0_actor=memory, h0_behavior=h0_beh, h0_anchor=h0_anc,
-            opponent_role='current')
+            opponent_role='current', opponent_ema=0.5, alloc_buf=alloc_buf)
 
     def collect(self, *, save_rollout_buffer: bool = False) -> dict[str, Any]:
         """Collect continuous rollout trajectories and evaluate critic baseline values."""
@@ -2273,6 +2761,14 @@ class PersistentStateSelfplay:
 
         starts = [int(self.env.vector.info(i)["episode_step"]) for i in range(envs)]
         prefix_raw, h0_beh_list, h0_anc_list = self._burn_in_continuing_lanes()
+        full_episode_init = bool(getattr(args, "full_episode_bptt", False))
+        fast_slab_eligible = (
+            full_episode_init
+            and int(getattr(args, "rollout_target_games", 0) or 0) == 0
+            and not save_rollout_buffer
+            and curriculum is None
+            and getattr(self, "replay_start_pool", None) is None
+        )
 
         open_segs = [
             _new_segment(
@@ -2296,6 +2792,8 @@ class PersistentStateSelfplay:
                 ),
                 h0_anchor=(h0_anc_list[e] if len(prefix_raw[e]) > 0 else None),
                 opponent_role=('current' if self.opponents[e] is None else self.opponents[e].role),
+                opponent_ema=(0.5 if self.opponents[e] is None else float(getattr(self.opponents[e], "ema_score", 0.5) or 0.5)),
+                alloc_buf=not fast_slab_eligible,
             )
             for e in range(envs)
         ]
@@ -2303,7 +2801,7 @@ class PersistentStateSelfplay:
             if seg["h0_behavior"] == "ALIAS_ACTOR":
                 seg["h0_behavior"] = seg["h0_actor"]
 
-        other_segs = [self._new_current_segment(e) for e in range(envs)]
+        other_segs = [self._new_current_segment(e, alloc_buf=not fast_slab_eligible) for e in range(envs)]
         continuing_other = [e for e,s in enumerate(other_segs) if s is not None and len(s["prefix_raw"])]
         for model, dev, key, coef in (
             (self.behavior_model, self.device, "h0_behavior", self.args.reference_kl_coef if self.actor_diverged else 0),
@@ -2364,7 +2862,41 @@ class PersistentStateSelfplay:
         active = np.ones(envs, dtype=bool)
         if full_episode and (any(len(p) for p in prefix_raw) or any(starts)):
             raise RuntimeError("Full-episode collector cannot continue a previous policy version")
-        if full_episode:
+
+        use_turbo = (
+            full_episode
+            and bool(getattr(args, "turbo_rollout", False))
+            and self.device.type == "cuda"
+            and self.opponent_device == self.device
+            and self.dual_rollout_device is None
+            and not bool(getattr(args, "opponent_tile_argmax", False))
+        )
+        rollout_target_games = int(getattr(args, "rollout_target_games", 0) or 0) if full_episode else 0
+        started_games = envs
+
+        if use_turbo:
+            from cr_rl.models.rollout_turbo import TurboWaveManager
+            if getattr(self, "_turbo_wave", None) is None or self._turbo_wave.envs != envs:
+                self._turbo_wave = TurboWaveManager(
+                    self.adapter, envs, self.actor.cfg.action_count, self.device, entity_limit=64, max_cap=1024
+                )
+            cur_opp_lanes = [e for e in range(envs) if self.opponents[e] is None]
+            loaded_pols: dict[int, tuple[str, torch.nn.Module]] = {}
+            fg_map: dict[str, tuple[torch.nn.Module, list[int]]] = {}
+            for e in range(envs):
+                entry = self.opponents[e]
+                if entry is not None:
+                    if entry.policy_id not in loaded_pols:
+                        loaded_pols[entry.policy_id] = self._load_opponent_model(entry)
+                    k_opp, m_opp = loaded_pols[entry.policy_id]
+                    if k_opp not in fg_map:
+                        fg_map[k_opp] = (m_opp, [])
+                    fg_map[k_opp][1].append(e)
+            self._rollout_max_frozen_groups = len(fg_map)
+            self._turbo_wave.begin_wave(self.actor, cur_opp_lanes, fg_map)
+            self._wave_cur_mem_ready = False
+            self._wave_frozen_mem = None
+        elif full_episode:
             self._wave_cur_mem_ready = True
             self._wave_active_rows = None
             self._wave_cur_opp_lanes = None
@@ -2375,6 +2907,21 @@ class PersistentStateSelfplay:
             self._wave_frozen_mem = None
         primary_samples = 0
         model_step_seconds = env_step_seconds = 0.0
+        use_fast_slab = (
+            full_episode
+            and rollout_target_games == 0
+            and not save_rollout_buffer
+            and curriculum is None
+            and replay_stats is None
+        )
+        slab = self._ensure_wave_slab(envs, 896) if use_fast_slab else None
+        static_learner_mask: np.ndarray | None = None
+        if full_episode and rollout_target_games == 0:
+            static_learner_mask = np.zeros((envs, 2), dtype=np.uint8)
+            static_learner_mask[np.arange(envs), self.learner_seats] = 1
+            for e in range(envs):
+                if self.opponents[e] is None:
+                    static_learner_mask[e, :] = 1
         step = -1
         while (active.any() if full_episode else step + 1 < args.steps):
             step += 1
@@ -2390,15 +2937,21 @@ class PersistentStateSelfplay:
             if use_delay:
                 # Mirror real Null's Royale `pending_confirmation`: while an action is in flight
                 # to the server (16..32 ticks), the seat sees forced-WAIT mask [True, False, ...].
-                for e in np.flatnonzero(active):
-                    ei = int(e)
-                    plan = self._lane_replay_plan[ei]
-                    if plan is not None and int(self._lane_replay_step[ei]) < plan.cut_step:
-                        continue
-                    for s_i in (0, 1):
-                        if self._inflight_rem[ei, s_i] > 0:
-                            masks[ei, s_i, 1:] = False
-                            masks[ei, s_i, 0] = True
+                if replay_stats is None:
+                    inflight_m = (self._inflight_rem > 0) & active[:, None]
+                    if inflight_m.any():
+                        masks[inflight_m, 1:] = False
+                        masks[inflight_m, 0] = True
+                else:
+                    for e in np.flatnonzero(active):
+                        ei = int(e)
+                        plan = self._lane_replay_plan[ei]
+                        if plan is not None and int(self._lane_replay_step[ei]) < plan.cut_step:
+                            continue
+                        for s_i in (0, 1):
+                            if self._inflight_rem[ei, s_i] > 0:
+                                masks[ei, s_i, 1:] = False
+                                masks[ei, s_i, 0] = True
             collect_step_stats = (step % 64 == 0) or (step == args.steps - 1)
             model_step_began = time.perf_counter()
             if curriculum is not None:
@@ -2407,10 +2960,14 @@ class PersistentStateSelfplay:
                     raw, masks, active, self.learner_seats, sparky_stats
                 )
                 collect_step_stats &= masks is native_masks
-            actions, old_logp, step_stats = self._step_models(
-                raw, masks, collect_stats=collect_step_stats,
-                **({"active_lanes": np.flatnonzero(active)} if full_episode else {}),
-            )
+            if use_turbo:
+                actions, old_logp = self._turbo_wave.step_wave(raw, masks, self.learner_seats, active)
+                step_stats = None
+            else:
+                actions, old_logp, step_stats = self._step_models(
+                    raw, masks, collect_stats=collect_step_stats,
+                    **({"active_lanes": np.flatnonzero(active)} if full_episode else {}),
+                )
             excluded = (
                 set(curriculum.record_choices(sparky_choices, actions, raw, sparky_stats))
                 if curriculum is not None else set()
@@ -2456,32 +3013,33 @@ class PersistentStateSelfplay:
                 from cr_rl.data.replay_repair import nearest_legal_action
                 d_lo = int(self.action_delay_min)
                 d_hi = int(self.action_delay_max)
-                for e in np.flatnonzero(active):
-                    ei = int(e)
-                    if (ei, 0) in prefix_excluded:
+                delay_work = active[:, None] & ((self._inflight_rem > 0) | (actions > 0))
+                for ei_raw, s_raw in np.argwhere(delay_work):
+                    ei = int(ei_raw)
+                    s_i = int(s_raw)
+                    if prefix_excluded and (ei, 0) in prefix_excluded:
                         continue
-                    for s_i in (0, 1):
-                        if self._inflight_rem[ei, s_i] > 0:
-                            self._inflight_rem[ei, s_i] -= 1
-                            if self._inflight_rem[ei, s_i] == 0:
-                                pend_a = int(self._inflight_action[ei, s_i])
-                                self._inflight_action[ei, s_i] = 0
-                                rmask = native_env_masks[ei, s_i]
-                                if 0 <= pend_a < len(rmask) and rmask[pend_a]:
-                                    env_actions[ei, s_i] = pend_a
-                                elif 1 <= pend_a < 2305:
-                                    snapped = nearest_legal_action(pend_a, rmask, 3)
-                                    env_actions[ei, s_i] = int(snapped[0]) if snapped is not None else 0
-                                else:
-                                    env_actions[ei, s_i] = 0
+                    if self._inflight_rem[ei, s_i] > 0:
+                        self._inflight_rem[ei, s_i] -= 1
+                        if self._inflight_rem[ei, s_i] == 0:
+                            pend_a = int(self._inflight_action[ei, s_i])
+                            self._inflight_action[ei, s_i] = 0
+                            rmask = native_env_masks[ei, s_i]
+                            if 0 <= pend_a < len(rmask) and rmask[pend_a]:
+                                env_actions[ei, s_i] = pend_a
+                            elif 1 <= pend_a < 2305:
+                                snapped = nearest_legal_action(pend_a, rmask, 3)
+                                env_actions[ei, s_i] = int(snapped[0]) if snapped is not None else 0
                             else:
                                 env_actions[ei, s_i] = 0
-                        elif actions[ei, s_i] > 0:
-                            d_steps = int(self.rng.integers(d_lo, d_hi + 1))
-                            if d_steps > 0:
-                                self._inflight_action[ei, s_i] = int(actions[ei, s_i])
-                                self._inflight_rem[ei, s_i] = d_steps
-                                env_actions[ei, s_i] = 0
+                        else:
+                            env_actions[ei, s_i] = 0
+                    elif actions[ei, s_i] > 0:
+                        d_steps = int(self.rng.integers(d_lo, d_hi + 1))
+                        if d_steps > 0:
+                            self._inflight_action[ei, s_i] = int(actions[ei, s_i])
+                            self._inflight_rem[ei, s_i] = d_steps
+                            env_actions[ei, s_i] = 0
 
             env_step_began = time.perf_counter()
             if full_episode and hasattr(self.env.vector, "step_lanes"):
@@ -2490,7 +3048,7 @@ class PersistentStateSelfplay:
             else:
                 self.env.step(env_actions)
             env_step_seconds += time.perf_counter() - env_step_began
-            following = self.env.observations.copy()
+            following = self.env.observations.copy() if save_rollout_buffer else self.env.observations
             next_masks = self.env.masks.copy() if save_rollout_buffer else None
             raw_reward = self.env.rewards.copy().astype(np.float32)
             done = self.env.dones.astype(bool).copy() & active
@@ -2550,12 +3108,15 @@ class PersistentStateSelfplay:
                 army_values=army_values,
             )
 
-            learner_mask = np.zeros((envs, 2), dtype=np.uint8)
-            rows = np.arange(envs)
-            learner_mask[rows, self.learner_seats] = 1
-            for e in range(envs):
-                if self.opponents[e] is None:
-                    learner_mask[e, :] = 1
+            if static_learner_mask is not None:
+                learner_mask = static_learner_mask
+            else:
+                learner_mask = np.zeros((envs, 2), dtype=np.uint8)
+                rows = np.arange(envs)
+                learner_mask[rows, self.learner_seats] = 1
+                for e in range(envs):
+                    if self.opponents[e] is None:
+                        learner_mask[e, :] = 1
             valid_step = ~faulted & active
 
             game_records.append(
@@ -2610,48 +3171,91 @@ class PersistentStateSelfplay:
                 )
                 buf_rows[-1]["old_log_probs"][:] = old_logp
 
-            for e in np.flatnonzero(active):
-                primary_samples += 1
-                seat = int(self.learner_seats[e])
-                trace = self.traces[e]
-                # Complete segments already own every learner frame. Raw prefix
-                # traces are needed only when carrying games across updates;
-                # their multi-lane views otherwise retain entire parked batches.
-                if not full_episode:
-                    trace.append(raw[e], masks[e], shaped[e], learner_mask[e], copy=False)
-                seat_segments = [(seat, open_segs[e])]
-                if other_segs[e] is not None:
-                    seat_segments.append((1-seat, other_segs[e]))
-                for seat, seg in seat_segments:
-                    if (e, seat) in excluded:
-                        seg.setdefault("_actor_excluded", []).append(len(seg["_raw_obs"]))
-                    if (e, seat) in prefix_excluded:
-                        seg.setdefault("_critic_excluded", []).append(len(seg["_raw_obs"]))
-                    seg["_raw_obs"].append(raw[e, seat].copy())
-                    seg["_enemy_priv"].append(raw[e, 1 - seat, self._enemy_priv_idx].copy())
-                    seg["_legal_masks"].append(masks[e, seat].copy())
-                    seg["_actions"].append(int(actions[e, seat]))
-                    seg["_old_log_probs"].append(float(old_logp[e, seat]))
-                    seg["_rewards"].append(float(shaped[e, seat]))
-                    seg["_raw_rewards"].append(float(raw_reward[e, seat]))
-                    seg["_reward_hp"].append(float(comp["hp"][e, seat]))
-                    seg["_reward_crown"].append(float(comp["crown"][e, seat]))
-                    seg["_reward_overflow"].append(float(comp["overflow"][e, seat]))
-                    seg["_reward_army"].append(float(comp["army"][e, seat]))
-                    seg["_terminated"].append(bool(terminated[e]))
-                    seg["_truncated"].append(bool(truncated[e]))
-                    seg["_valid"].append(bool(valid_step[e]))
-                if faulted[e]:
-                    faulted_episodes.add(int(self.episode_ids[e]))
+            ep_idx = self._enemy_priv_idx
+            c_hp = comp["hp"]
+            c_crown = comp["crown"]
+            c_ovf = comp["overflow"]
+            c_army = comp["army"]
+            if use_fast_slab and slab is not None:
+                if step >= slab["cap"]:
+                    slab = self._ensure_wave_slab(envs, step + 256)
+                primary_samples += int(active.sum())
+                slab["raw_obs"][:, :, step, :] = raw
+                slab["enemy_priv"][:, 0, step, :] = raw[:, 1, ep_idx]
+                slab["enemy_priv"][:, 1, step, :] = raw[:, 0, ep_idx]
+                slab["legal_masks"][:, :, step, :] = masks
+                slab["actions"][:, :, step] = actions
+                slab["old_log_probs"][:, :, step] = old_logp
+                slab["rewards"][:, :, step] = shaped
+                slab["raw_rewards"][:, :, step] = raw_reward
+                slab["r_hp"][:, :, step] = c_hp
+                slab["r_crown"][:, :, step] = c_crown
+                slab["r_ovf"][:, :, step] = c_ovf
+                slab["r_army"][:, :, step] = c_army
+                slab["terminated"][:, 0, step] = terminated
+                slab["terminated"][:, 1, step] = terminated
+                slab["truncated"][:, 0, step] = truncated
+                slab["truncated"][:, 1, step] = truncated
+                slab["valid"][:, 0, step] = valid_step
+                slab["valid"][:, 1, step] = valid_step
+                if faulted.any():
+                    for fe in np.flatnonzero(faulted & active):
+                        faulted_episodes.add(int(self.episode_ids[int(fe)]))
+            else:
+                for e in np.flatnonzero(active):
+                    primary_samples += 1
+                    seat = int(self.learner_seats[e])
+                    if not full_episode:
+                        self.traces[e].append(raw[e], masks[e], shaped[e], learner_mask[e], copy=False)
+                    t_e = bool(terminated[e])
+                    tr_e = bool(truncated[e])
+                    v_e = bool(valid_step[e])
+                    s0 = open_segs[e]
+                    b0 = s0["_buf"]
+                    if excluded and (e, seat) in excluded:
+                        s0.setdefault("_actor_excluded", []).append(b0.n)
+                    if prefix_excluded and (e, seat) in prefix_excluded:
+                        s0.setdefault("_critic_excluded", []).append(b0.n)
+                    b0.append(
+                        raw[e, seat], raw[e, 1 - seat, ep_idx], masks[e, seat],
+                        int(actions[e, seat]), float(old_logp[e, seat]),
+                        float(shaped[e, seat]), float(raw_reward[e, seat]),
+                        float(c_hp[e, seat]), float(c_crown[e, seat]),
+                        float(c_ovf[e, seat]), float(c_army[e, seat]),
+                        t_e, tr_e, v_e,
+                    )
+                    s1 = other_segs[e]
+                    if s1 is not None:
+                        oseat = 1 - seat
+                        b1 = s1["_buf"]
+                        if excluded and (e, oseat) in excluded:
+                            s1.setdefault("_actor_excluded", []).append(b1.n)
+                        if prefix_excluded and (e, oseat) in prefix_excluded:
+                            s1.setdefault("_critic_excluded", []).append(b1.n)
+                        b1.append(
+                            raw[e, oseat], raw[e, seat, ep_idx], masks[e, oseat],
+                            int(actions[e, oseat]), float(old_logp[e, oseat]),
+                            float(shaped[e, oseat]), float(raw_reward[e, oseat]),
+                            float(c_hp[e, oseat]), float(c_crown[e, oseat]),
+                            float(c_ovf[e, oseat]), float(c_army[e, oseat]),
+                            t_e, tr_e, v_e,
+                        )
+                    if faulted[e]:
+                        faulted_episodes.add(int(self.episode_ids[e]))
 
             if done.any():
+                slab_n = step + 1
                 for e in np.flatnonzero(done):
                     ei = int(e)
                     seat = int(self.learner_seats[ei])
                     ep_id = int(self.episode_ids[ei])
                     self.traces[ei].finish(terminated=bool(terminated[ei]), faulted=bool(faulted[ei]))
                     if faulted[ei]:
-                        open_segs[ei]["_valid"] = [False] * len(open_segs[ei]["_valid"])
+                        if use_fast_slab and slab is not None:
+                            slab["valid"][ei, seat, :slab_n] = False
+                        else:
+                            b0_f = open_segs[ei]["_buf"]
+                            b0_f.valid[: b0_f.n] = False
                     elif truncated[ei]:
                         open_segs[ei]["bootstrap_raw"] = following[ei, seat].copy()
                         open_segs[ei]["bootstrap_enemy_priv"] = following[ei, 1 - seat, self._enemy_priv_idx].copy()
@@ -2708,13 +3312,47 @@ class PersistentStateSelfplay:
                     if other_segs[ei] is not None:
                         other = other_segs[ei]
                         if faulted[ei]:
-                            other["_valid"] = [False] * len(other["_valid"])
+                            if use_fast_slab and slab is not None:
+                                slab["valid"][ei, 1 - seat, :slab_n] = False
+                            else:
+                                bo_f = other["_buf"]
+                                bo_f.valid[: bo_f.n] = False
                         elif truncated[ei]:
                             other["bootstrap_raw"] = following[ei, 1-seat].copy()
                             other["bootstrap_enemy_priv"] = following[ei, seat, self._enemy_priv_idx].copy()
-                        finished_segs.append(_finalize_segment(other))
-                    finished_segs.append(_finalize_segment(open_segs[ei]))
+                        finished_segs.append(
+                            _finalize_slab_segment(other, slab, ei, 1 - seat, slab_n)
+                            if (use_fast_slab and slab is not None)
+                            else _finalize_segment(other)
+                        )
+                    finished_segs.append(
+                        _finalize_slab_segment(open_segs[ei], slab, ei, seat, slab_n)
+                        if (use_fast_slab and slab is not None)
+                        else _finalize_segment(open_segs[ei])
+                    )
                     if full_episode:
+                        if rollout_target_games > started_games:
+                            # Unbiased Continuous Match Refill: start a fresh match on the exact same
+                            # opponent cohort so every started game finishes completely (0% length bias)
+                            # while keeping ~85% lane utilization instead of 57.75%!
+                            started_games += 1
+                            self._reset_match(ei, keep_opponent=use_turbo, skip_memory_reset=use_turbo)
+                            if use_turbo:
+                                self._turbo_wave.queue_lane_reset(ei)
+                            other_segs[ei] = self._new_current_segment(ei)
+                            ep_starts[ei] = True
+                            open_segs[ei] = _new_segment(
+                                int(self.episode_ids[ei]),
+                                self.match_decks[ei][0],
+                                self.match_decks[ei][1],
+                                prefix_raw=np.zeros((0, self.schema.seat_ints), dtype=np.int32),
+                                h0_actor=None,
+                                h0_behavior=None,
+                                h0_anchor=None,
+                                opponent_role=('current' if self.opponents[ei] is None else self.opponents[ei].role),
+                                opponent_ema=(0.5 if self.opponents[ei] is None else float(getattr(self.opponents[ei], "ema_score", 0.5) or 0.5)),
+                            )
+                            continue
                         active[ei] = False
                         # Closed lanes remain parked until every game in this policy batch ends.
                         open_segs[ei] = None
@@ -2732,20 +3370,22 @@ class PersistentStateSelfplay:
                         h0_behavior=None,
                         h0_anchor=None,
                         opponent_role=('current' if self.opponents[ei] is None else self.opponents[ei].role),
+                        opponent_ema=(0.5 if self.opponents[ei] is None else float(getattr(self.opponents[ei], "ema_score", 0.5) or 0.5)),
                     )
 
         # Finalize still-open tail segments with live post-step observation as bootstrap target.
         tail_obs = self.env.observations.copy()
         for e in range(envs):
             seg = open_segs[e]
-            if seg is not None and seg["_raw_obs"]:
+            if seg is not None and seg.get("_buf") is not None and seg["_buf"].n > 0:
                 if self.episode_ids[e] in faulted_episodes:
-                    seg["_valid"] = [False] * len(seg["_valid"])
+                    b0_t = seg["_buf"]
+                    b0_t.valid[: b0_t.n] = False
                 seg["bootstrap_raw"] = tail_obs[e, int(self.learner_seats[e])].copy()
                 seg["bootstrap_enemy_priv"] = tail_obs[e, 1 - int(self.learner_seats[e]), self._enemy_priv_idx].copy()
                 finished_segs.append(_finalize_segment(seg))
             other = other_segs[e]
-            if other is not None and other["_raw_obs"]:
+            if other is not None and other.get("_buf") is not None and other["_buf"].n > 0:
                 other["bootstrap_raw"] = tail_obs[e, 1-int(self.learner_seats[e])].copy()
                 other["bootstrap_enemy_priv"] = tail_obs[e, int(self.learner_seats[e]), self._enemy_priv_idx].copy()
                 finished_segs.append(_finalize_segment(other))
@@ -2764,7 +3404,7 @@ class PersistentStateSelfplay:
             # Every lane has finished. Only new-wave matches should pin opponents during the redraw.
             self.opponents[:] = [None] * envs
             for e in range(envs):
-                self._reset_match(e)
+                self._reset_match(e, skip_memory_reset=use_turbo)
 
         for seg in finished_segs:
             if seg["episode_id"] in faulted_episodes:
@@ -2775,14 +3415,24 @@ class PersistentStateSelfplay:
         self._trim_opponent_cache(self.training_opponent_cache_size)
 
         if self.critic is not None:
+            eval_bs = (
+                max(128, int(getattr(args, "critic_batch_size", None) or args.batch_size))
+                if self.critic_device.type == "cuda"
+                else max(int(getattr(args, "critic_batch_size", None) or args.batch_size), 8)
+            )
+            eval_chunk = (
+                max(512, int(getattr(args, "tbptt_chunk", 64)))
+                if self.critic_device.type == "cuda"
+                else int(getattr(args, "tbptt_chunk", 64))
+            )
             _, critic_eval_seconds = evaluate_critic_segments(
                 self.critic,
                 self.adapter,
                 finished_segs,
                 device=self.critic_device,
                 precision=self.precision,
-                batch_size=max(int(getattr(args, "critic_batch_size", None) or args.batch_size), 8),
-                chunk_size=int(getattr(args, "tbptt_chunk", 64)),
+                batch_size=eval_bs,
+                chunk_size=eval_chunk,
                 peer_critic=self.peer_critic,
                 peer_device=self.critic_peer_device,
             )
@@ -2872,13 +3522,33 @@ class PersistentStateSelfplay:
             gae_lambda=self.gae_lambda,
             critic_gae_lambda=self.critic_gae_lambda,
             clip_coef=float(args.clip_coef),
+            clip_coef_high=getattr(args, "clip_coef_high", None),
+            dual_clip_coef=getattr(args, "dual_clip_coef", None),
+            decoupled_action_clip=bool(getattr(args, "decoupled_action_clip", False)),
             value_coef=float(args.value_coef),
             entropy_coef=float(args.entropy_coef),
             card_entropy_coef=getattr(args, "card_entropy_coef", None),
             tile_entropy_coef=getattr(args, "tile_entropy_coef", None),
+            play_slot_entropy_coef=float(getattr(args, "play_slot_entropy_coef", 0.0) or 0.0),
+            hand_card_barrier_coef=float(getattr(args, "hand_card_barrier_coef", 0.0) or 0.0),
+            hand_card_min_share=float(getattr(args, "hand_card_min_share", 0.10) or 0.10),
             reference_kl_coef=float(args.reference_kl_coef),
             anchor_kl_coef=float(getattr(args, "anchor_kl_coef", 0.0) or 0.0),
             anchor_kl_deadzone=float(getattr(args, "anchor_kl_deadzone", 0.0) or 0.0),
+            anchor_card_forward_weight=float(
+                0.5
+                if getattr(args, "anchor_card_forward_weight", None) is None
+                else args.anchor_card_forward_weight
+            ),
+            anchor_per_frame_deadzone=bool(getattr(args, "anchor_per_frame_deadzone", False)),
+            anchor_wait_tile_kl_weight=float(
+                1.0
+                if getattr(args, "anchor_wait_tile_kl_weight", None) is None
+                else args.anchor_wait_tile_kl_weight
+            ),
+            per_role_advantage_norm=bool(getattr(args, "per_role_advantage_norm", False)),
+            upgo_coef=float(getattr(args, "upgo_coef", 0.0) or 0.0),
+            merge_small_tail_group=bool(getattr(args, "merge_small_tail_group", False)),
             target_kl=float(args.target_kl),
             target_card_kl=getattr(args, "target_card_kl", None),
             target_tile_kl=getattr(args, "target_tile_kl", None),
@@ -2898,11 +3568,20 @@ class PersistentStateSelfplay:
             tbptt_chunk=int(getattr(args, "tbptt_chunk", 64)),
             max_grad_norm=float(args.max_grad_norm),
             critic_max_grad_norm=float(getattr(args, "critic_max_grad_norm", None) or args.max_grad_norm),
+            critic_mc_mix=float(getattr(args, "critic_mc_mix", 0.0) or 0.0),
+            critic_short_gamma=float(getattr(args, "critic_short_gamma", 0.975) or 0.975),
+            critic_short_coef=float(
+                0.25 if getattr(args, "critic_short_coef", None) is None else args.critic_short_coef
+            ),
+            critic_hl_gauss=bool(
+                True if getattr(args, "critic_hl_gauss", None) is None else args.critic_hl_gauss
+            ),
             max_initial_logp_error=(
                 (
                     0.15
                     if (
                         self.precision == "bf16"
+                        or getattr(self.actor, "ppo_actor_temporal_fp16", False)
                         or str(os.environ.get("CRRL_ALLOW_TF32", "")).lower() in ("1", "true", "yes")
                     )
                     else 0.05
@@ -2911,6 +3590,7 @@ class PersistentStateSelfplay:
                 else args.max_initial_logp_error
             ),
             precision=self.precision,
+            play_only_placement=bool(getattr(args, "play_only_placement", False)),
             cache_reference=bool(getattr(args, "cache_reference", False)),
         )
 
@@ -3000,8 +3680,8 @@ class PersistentStateSelfplay:
                 self.emit(phase="opponent_storage_retention", update=self.update, **retention)
 
     def save_opponent(self, policy_id: int, actor_cpu: dict | None = None) -> Path:
-        target = self.out / "opponents" / f"opponent_{policy_id:06d}.pt"
-        tmp = target.with_suffix(".tmp.pt")
+        target = self.out / "opponents" / f"opponent_{policy_id:06d}.safetensors"
+        tmp = target.with_name(target.name + ".tmp")
         meta = self.env.metadata()
         weights = _model_state_refs(self.actor) if actor_cpu is None else actor_cpu
         streaming_torch_save(
@@ -3148,7 +3828,7 @@ class PersistentStateSelfplay:
             write_checkpoint_files(self.out, payload, pool, self.update)
             self._last_checkpoint_update = self.update
             release_host_memory()
-        return self.out / "ppo_latest.pt"
+        return self.out / "ppo_latest.safetensors"
 
     def _flush_async_checkpoint(self, *, wait=False):
         pending = getattr(self, "_pending_checkpoint", None)
@@ -3504,8 +4184,22 @@ class PersistentStateSelfplay:
         )
 
         ppo_cfg = self._build_ppo_config()
+        if not actor_enabled:
+            warmup_c_epochs = int(getattr(self.args, "critic_warmup_epochs", 0) or 0)
+            if warmup_c_epochs > ppo_cfg.critic_epochs:
+                ppo_cfg = replace(ppo_cfg, critic_epochs=warmup_c_epochs)
+
+        critic_extra_segs: list[dict[str, Any]] = []
+        replay_sample_n = int(getattr(self.args, "critic_replay_sample_segments", 0) or 0)
+        if self.critic is not None and self._critic_replay_max > 0 and replay_sample_n > 0 and len(self._critic_replay_buffer) > 0:
+            k_rep = min(len(self._critic_replay_buffer), replay_sample_n)
+            rep_idx = self.rng.choice(len(self._critic_replay_buffer), size=k_rep, replace=False)
+            buf_list = list(self._critic_replay_buffer)
+            critic_extra_segs = [dict(buf_list[int(i)]) for i in rep_idx]
+
+        all_cache_segs = list(segments) + critic_extra_segs if critic_extra_segs else segments
         frame_cache_context = (
-            state_frame_cache(segments, self.adapter,
+            state_frame_cache(all_cache_segs, self.adapter,
                 [self.device, self.critic_device, opt_peer_device, opt_peer_actor_device, self.opponent_device])
             if getattr(self.args, "cache_state_frames", False) else nullcontext({}))
         optimization_started = time.perf_counter()
@@ -3531,8 +4225,27 @@ class PersistentStateSelfplay:
                 anchor_device=self.opponent_device,
                 actor_enabled=actor_enabled,
                 lr_controller=self.actor_lr_controller,
+                critic_extra_segments=critic_extra_segs if critic_extra_segs else None,
             )
         optimization_seconds = time.perf_counter() - optimization_started
+
+        if self.critic is not None and self._critic_replay_max > 0:
+            for seg in segments:
+                mc_arr = seg.get("mc_returns")
+                c_mask = seg.get("critic_mask")
+                if mc_arr is not None and c_mask is not None and bool(c_mask.any()):
+                    self._critic_replay_buffer.append(
+                        {
+                            "raw_obs": seg["raw_obs"],
+                            "enemy_priv": seg.get("enemy_priv"),
+                            "returns": mc_arr.astype(np.float32, copy=True),
+                            "short_returns": seg.get("short_returns", mc_arr).astype(np.float32, copy=True),
+                            "critic_mask": c_mask.astype(bool, copy=True),
+                            "opponent_role": seg.get("opponent_role", "current"),
+                            "opponent_ema": seg.get("opponent_ema", 0.5),
+                            "h0_critic": None,
+                        }
+                    )
         if self.peer_actor is not None:
             self.peer_actor.eval()
 
@@ -3582,7 +4295,8 @@ class PersistentStateSelfplay:
                     else:
                         self._ema_actor_state[k] = copy.deepcopy(v)
         history_gate = getattr(self.args, "history_validation_min_score", None)
-        self._update_opponent_pool(snapshot_steps if history_gate is None else 0)
+        continuous_admit = bool(getattr(self.args, "continuous_pool_admission", False))
+        self._update_opponent_pool(snapshot_steps if (history_gate is None or continuous_admit) else 0)
 
         rollout_file = None
         if want_rollout and rollout_out["buffer_rows"] is not None and self.rank == 0:
@@ -3610,7 +4324,7 @@ class PersistentStateSelfplay:
         should_ckpt = (expert_bc_result['ran'] or macro_search_result['ran'] or lookahead_distill_result['ran'] or awbc_result['ran'] or awbc_result.get('buffer_updated',False)
             or (getattr(self.args, 'checkpoint_first_update', False) and self.update == self.start_update + 1)
             or (self.update % save_interval == 0) or (self.update >= self.target_update))
-        ckpt_path = self.out / "ppo_latest.pt"
+        ckpt_path = resolve_checkpoint_path(self.out / "ppo_latest.safetensors")
         if should_ckpt and self.rank == 0:
             ckpt_path = self.checkpoint()
             if not getattr(self.args, "async_checkpoint", False):
@@ -3636,7 +4350,7 @@ class PersistentStateSelfplay:
         training_win_rates = self._compute_training_win_rates(rollout_out)
         if should_ckpt and val_interval > 0 and self.update % val_interval == 0 and self.rank == 0:
             self._flush_async_checkpoint(wait=True)
-            val_ckpt = self.out / "actor_export.pt"
+            val_ckpt = resolve_checkpoint_path(self.out / "actor_export.safetensors")
             results = self._run_validation(val_ckpt if val_ckpt.is_file() else ckpt_path)
             if history_gate is not None and snapshot_steps and self.admission.ready(self.samples):
                 score = self._history_validation_score(results, 2 * self.args.validation_pairs)
@@ -3760,6 +4474,8 @@ class PersistentStateSelfplay:
             "lookahead_distill": lookahead_distill_result,
             "lookahead_distill_seconds": lookahead_distill_seconds,
             "ppo_optimization_seconds": optimization_seconds,
+            "critic_replay_buffer_size": len(self._critic_replay_buffer),
+            "critic_banking_probe": self._probe_critic_elixir_banking(),
             "army_elixir_diagnostics": rollout_out.get('army_elixir_diagnostics',{}),
             "learning_rates": {
                 "actor": [float(g["lr"]) for g in self.actor_optimizer.param_groups],
@@ -3874,6 +4590,158 @@ class PersistentStateSelfplay:
                 "policy/rollout_entropy", step_stats["entropy_sum"] / step_stats["rows"], u
             )
         self.tensorboard.flush()
+
+    def _probe_critic_elixir_banking(self) -> dict[str, float]:
+        """Evaluate Critic counterfactual states to verify banked elixir & Pump >= premature low-cost dump."""
+        if self.critic is None or getattr(self.schema, "seat_ints", 0) < 7000:
+            return {}
+        try:
+            from cr_rl.client.schema_v4 import SchemaV4 as S, Vocabulary
+
+            vocab = getattr(self, "_probe_vocab", None)
+            if vocab is None:
+                env_tables = getattr(getattr(getattr(self, "env", None), "paths", None), "tables", None)
+                tables = Path(env_tables) if env_tables is not None else (Path.home() / ".crforge/tables/16.635.3")
+                if not tables.is_dir():
+                    tables = Path.home() / ".crforge/tables/16.635.3"
+                if not tables.is_dir():
+                    return {}
+                vocab = Vocabulary.from_tables(tables)
+                self._probe_vocab = vocab
+
+            own_hand = [vocab.row_id(n) for n in ("Elixir Collector", "ZapMachine", "Giant", "MiniPekka")]
+            own_costs = [6, 6, 5, 4]
+            own_deck = [
+                vocab.row_id(n)
+                for n in ("Elixir Collector", "ZapMachine", "Giant", "MiniPekka", "Rage", "Wizard", "DarkPrince", "MinionHorde")
+            ]
+            ene_hand = [vocab.row_id(n) for n in ("Golem", "Wizard", "Zap", "MiniPekka")]
+            ene_costs = [8, 5, 2, 4]
+            ene_deck = [
+                vocab.row_id(n)
+                for n in ("Golem", "Wizard", "Zap", "MiniPekka", "BabyDragon", "MegaMinion", "Tornado", "Lumberjack")
+            ]
+
+            from cr_rl.models.unit_physics_v4 import get_unit_physics_tensors
+            _, summon_ids = get_unit_physics_tensors(int(self.critic.cfg.vocab_size))
+
+            def _summon_rid(card_name: str) -> int:
+                cid = vocab.row_id(card_name)
+                if 0 <= cid + 1 < summon_ids.numel():
+                    sid = int(summon_ids[cid + 1].item()) - 1
+                    if sid >= 0:
+                        return sid
+                return cid
+
+            def _base_obs(elixir_units: int, extra_units: list[tuple[int, str, int, int, int, int, int]] | None = None):
+                obs = np.zeros(S.SEAT_INTS, dtype=np.int32)
+                obs[S.H_TICK] = 80
+                obs[S.H_ELIXIR] = elixir_units
+                obs[S.H_HAND_CARD : S.H_HAND_CARD + 4] = own_hand
+                obs[S.H_HAND_COST : S.H_HAND_COST + 4] = own_costs
+                obs[S.H_NEXT_CARD] = vocab.row_id("Rage")
+                obs[S.H_DECK : S.H_DECK + 8] = own_deck
+                obs[S.H_DECISION_TICKS] = 8
+                obs[S.H_PLAY_DELAY_TICKS] = 20
+                obs[S.H_EPISODE_STEP] = 10
+                obs[S.H_TIME_MS] = 4000
+                obs[S.H_SECTION_LEFT_MS] = 176000
+                obs[S.H_DECK_LEVEL : S.H_DECK_LEVEL + 8] = 11
+                obs[S.H_TOWERS : S.H_TOWERS + 12] = [4837, 4837, 3041, 3041, 3041, 3041, 4837, 4837, 3041, 3041, 3041, 3041]
+                towers = [
+                    (0, 9000, 3000, 4837, 4837, "KingTower", S.F_ALIVE | S.F_BUILDING | S.F_KING),
+                    (0, 3500, 6500, 3041, 3041, "PrincessTower", S.F_ALIVE | S.F_BUILDING | S.F_AWAKE),
+                    (0, 14500, 6500, 3041, 3041, "PrincessTower", S.F_ALIVE | S.F_BUILDING | S.F_AWAKE),
+                    (1, 9000, 29000, 4837, 4837, "KingTower", S.F_ALIVE | S.F_BUILDING | S.F_KING),
+                    (1, 3500, 25500, 3041, 3041, "PrincessTower", S.F_ALIVE | S.F_BUILDING | S.F_AWAKE),
+                    (1, 14500, 25500, 3041, 3041, "PrincessTower", S.F_ALIVE | S.F_BUILDING | S.F_AWAKE),
+                ]
+                idx = 0
+                for side, x, y, hp, mhp, tname, flg in towers:
+                    at = S.HEADER_INTS + idx * S.ENTITY_INTS
+                    obs[at + S.E_ID] = idx + 1
+                    obs[at + S.E_KIND] = S.KIND_TOWER
+                    obs[at + S.E_SIDE] = side
+                    obs[at + S.E_ROW] = vocab.row_id(tname)
+                    obs[at + S.E_X] = x
+                    obs[at + S.E_Y] = y
+                    obs[at + S.E_HP] = hp
+                    obs[at + S.E_MAX_HP] = mhp
+                    obs[at + S.E_FLAGS] = flg
+                    obs[at + S.E_LEVEL] = 11
+                    idx += 1
+                for side, uname, x, y, hp, mhp, flg in (extra_units or ()):
+                    at = S.HEADER_INTS + idx * S.ENTITY_INTS
+                    obs[at + S.E_ID] = idx + 1
+                    obs[at + S.E_KIND] = S.KIND_CHARACTER
+                    obs[at + S.E_SIDE] = side
+                    obs[at + S.E_ROW] = _summon_rid(uname)
+                    obs[at + S.E_X] = x
+                    obs[at + S.E_Y] = y
+                    obs[at + S.E_HP] = hp
+                    obs[at + S.E_MAX_HP] = mhp
+                    obs[at + S.E_FLAGS] = flg
+                    obs[at + S.E_LEVEL] = 11
+                    idx += 1
+                obs[S.H_ENTITY_COUNT] = idx
+                return obs
+
+            raw_6 = np.stack(
+                [
+                    _base_obs(40000),  # 0: calm 4.0 elixir
+                    _base_obs(60000),  # 1: banked 6.0 elixir (unlocks Collector & Sparky)
+                    _base_obs(85000),  # 2: banked 8.5 elixir
+                    _base_obs(5000, [(0, "MiniPekka", 14500, 15500, 1361, 1361, S.F_ALIVE | S.F_AWAKE)]),  # 3: premature bridge dump (0.5e left)
+                    _base_obs(35000, [(0, "Elixir Collector", 11500, 2500, 1070, 1070, S.F_ALIVE | S.F_BUILDING | S.F_AWAKE)]),  # 4: alive Pump behind King (3.5e)
+                    _base_obs(
+                        20000,
+                        [
+                            (0, "Giant", 9000, 12000, 4091, 4091, S.F_ALIVE | S.F_AWAKE),
+                            (0, "ZapMachine", 9000, 9500, 1452, 1452, S.F_ALIVE | S.F_AWAKE),
+                        ],
+                    ),  # 5: real 11e Giant+Sparky push (2.0e left)
+                ],
+                axis=0,
+            )[:, None, :]  # [6, 1, 7024]
+
+            priv_row = np.zeros(24, dtype=np.int32)
+            priv_row[0] = 60000  # enemy at 6.0 elixir
+            priv_row[3:7] = ene_hand
+            priv_row[7] = vocab.row_id("BabyDragon")
+            priv_row[8:16] = ene_deck
+            priv_row[16:20] = ene_costs
+            ep_6 = np.broadcast_to(priv_row[None, None, :], (6, 1, 24)).copy()
+            opp_ctx = torch.tensor([[0.0, 0.0, 1.0, 0.0]] * 6, dtype=torch.float32, device=self.critic_device)
+
+            h_np, e_np, m_np = self.adapter(raw_6)
+            was_tr = self.critic.training
+            self.critic.eval()
+            with _cuda_device_ctx(self.critic_device), torch.inference_mode():
+                vals, _ = self.critic.forward_state(
+                    torch.as_tensor(h_np, device=self.critic_device),
+                    torch.as_tensor(e_np, device=self.critic_device),
+                    torch.as_tensor(m_np, device=self.critic_device),
+                    enemy_priv=torch.as_tensor(ep_6, device=self.critic_device),
+                    opp_context=opp_ctx,
+                )
+                v = vals[:, 0].float().cpu().numpy().tolist()
+            if was_tr:
+                self.critic.train()
+            return {
+                "v_calm_4e": round(float(v[0]), 4),
+                "v_bank_6e": round(float(v[1]), 4),
+                "v_bank_85e": round(float(v[2]), 4),
+                "v_premature_dump": round(float(v[3]), 4),
+                "v_with_pump": round(float(v[4]), 4),
+                "v_heavy_push": round(float(v[5]), 4),
+                "bank_6e_minus_4e": round(float(v[1] - v[0]), 4),
+                "bank_85e_minus_6e": round(float(v[2] - v[1]), 4),
+                "bank_6e_minus_dump": round(float(v[1] - v[3]), 4),
+                "pump_minus_4e": round(float(v[4] - v[0]), 4),
+                "push_minus_6e": round(float(v[5] - v[1]), 4),
+            }
+        except Exception:
+            return {}
 
     def _compute_training_win_rates(self, rollout_out: dict[str, Any]) -> dict[str, Any]:
         """Compute per-update and opponent-pool trajectory win-rate metrics."""
@@ -4070,12 +4938,14 @@ class PersistentStateSelfplay:
         if prev_score is not None and score < prev_score:
             return
 
-        ppo_src = self.out / "ppo_latest.pt"
-        actor_src = self.out / "actor_export.pt"
+        ppo_src = resolve_checkpoint_path(self.out / "ppo_latest.safetensors")
+        actor_src = resolve_checkpoint_path(self.out / "actor_export.safetensors")
+        ppo_dst = self.out / f"ppo_best_val{ppo_src.suffix or '.safetensors'}"
+        actor_dst = self.out / f"actor_best_val{actor_src.suffix or '.safetensors'}"
         if ppo_src.is_file():
-            self._atomic_snapshot_file(ppo_src, self.out / "ppo_best_val.pt")
+            self._atomic_snapshot_file(ppo_src, ppo_dst)
         if actor_src.is_file():
-            self._atomic_snapshot_file(actor_src, self.out / "actor_best_val.pt")
+            self._atomic_snapshot_file(actor_src, actor_dst)
         pool_src = self.out / "opponent_pool.json"
         if pool_src.is_file():
             self._atomic_snapshot_file(pool_src, self.out / "opponent_pool_best_val.json")
@@ -4086,8 +4956,8 @@ class PersistentStateSelfplay:
                 "anchor_pool_ema_win_rate": float(anc_ema),
                 "historical_pool_mean_ema_win_rate": hist_score,
                 "training_win_rates": training_win_rates,
-                "ppo_checkpoint": str(self.out / "ppo_best_val.pt") if ppo_src.is_file() else None,
-                "actor_checkpoint": str(self.out / "actor_best_val.pt") if actor_src.is_file() else None,
+                "ppo_checkpoint": str(ppo_dst) if ppo_src.is_file() else None,
+                "actor_checkpoint": str(actor_dst) if actor_src.is_file() else None,
                 "time_unix": time.time(),
             },
         )
@@ -4115,9 +4985,11 @@ class PersistentStateSelfplay:
             publish_update(self.out, dest, update)
         else:
             dest.mkdir(parents=True, exist_ok=True)
-            copy_verified(self.out / "ppo_latest.pt", dest / "ppo_latest.pt")
-            if (self.out / "actor_export.pt").exists():
-                copy_verified(self.out / "actor_export.pt", dest / "actor_export.pt")
+            ppo_cur = resolve_checkpoint_path(self.out / "ppo_latest.safetensors")
+            copy_verified(ppo_cur, dest / ppo_cur.name)
+            actor_cur = resolve_checkpoint_path(self.out / "actor_export.safetensors")
+            if actor_cur.is_file():
+                copy_verified(actor_cur, dest / actor_cur.name)
 
     def _validation_devices(self) -> list[torch.device]:
         """Return candidate validation devices ordered with the freest CUDA GPUs first."""
@@ -4386,14 +5258,16 @@ class PersistentStateSelfplay:
         if prev_key is not None and curr_key < prev_key:
             return
 
-        ppo_src = self.out / "ppo_latest.pt"
-        actor_src = self.out / "actor_export.pt"
+        ppo_src = resolve_checkpoint_path(self.out / "ppo_latest.safetensors")
+        actor_src = resolve_checkpoint_path(self.out / "actor_export.safetensors")
         if not actor_src.is_file() and ckpt_path.is_file() and ckpt_path != ppo_src:
             actor_src = ckpt_path
+        ppo_dst = self.out / f"ppo_best_val{ppo_src.suffix or '.safetensors'}"
+        actor_dst = self.out / f"actor_best_val{actor_src.suffix or '.safetensors'}"
         if ppo_src.is_file():
-            self._atomic_snapshot_file(ppo_src, self.out / "ppo_best_val.pt")
+            self._atomic_snapshot_file(ppo_src, ppo_dst)
         if actor_src.is_file():
-            self._atomic_snapshot_file(actor_src, self.out / "actor_best_val.pt")
+            self._atomic_snapshot_file(actor_src, actor_dst)
         pool_src = self.out / "opponent_pool.json"
         if pool_src.is_file():
             self._atomic_snapshot_file(pool_src, self.out / "opponent_pool_best_val.json")
@@ -4408,8 +5282,8 @@ class PersistentStateSelfplay:
                 "bc_win_rate": bc_wr,
                 "history_win_rate": hist_wr,
                 "results": results,
-                "ppo_checkpoint": str(self.out / "ppo_best_val.pt") if ppo_src.is_file() else None,
-                "actor_checkpoint": str(self.out / "actor_best_val.pt") if actor_src.is_file() else None,
+                "ppo_checkpoint": str(ppo_dst) if ppo_src.is_file() else None,
+                "actor_checkpoint": str(actor_dst) if actor_src.is_file() else None,
                 "time_unix": time.time(),
             },
         )

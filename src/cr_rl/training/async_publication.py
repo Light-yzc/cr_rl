@@ -28,9 +28,15 @@ def freeze_publication_files(local, update):
     snapshot = local / '.publication_snapshots' / f'update_{update:06d}'
     snapshot.mkdir(parents=True)
     try:
-        for name in ('ppo_latest.pt', 'actor_export.pt', 'ema_actor_export.pt'):
+        for name in (
+            'ppo_latest.safetensors', 'actor_export.safetensors', 'ema_actor_export.safetensors',
+            'ppo_latest.pt', 'actor_export.pt', 'ema_actor_export.pt',
+        ):
             if (local / name).exists():
                 _link_or_copy(local / name, snapshot / name)
+                sc = (local / name).with_suffix('.meta.json')
+                if name.endswith('.safetensors') and sc.is_file():
+                    _link_or_copy(sc, snapshot / sc.name)
         for source in (local / 'macro_search_buffer').glob('combo_*.npz'):
             _link_or_copy(source, snapshot / 'macro_search_buffer' / source.name)
         for source in (local / 'lookahead_distill_buffer').glob('lookahead_*.npz'):
@@ -38,10 +44,15 @@ def freeze_publication_files(local, update):
         receipt = local / '.publication_receipts.json'
         if receipt.exists():
             shutil.copyfile(receipt, snapshot / receipt.name)
-            rollouts = [local / 'rollouts' / f'rollout_{update:06d}.{suffix}'
-                        for suffix in ('npz', 'npz.json')]
+            rollouts = [
+                p for p in (
+                    local / 'rollouts' / f'rollout_{update:06d}.{suffix}'
+                    for suffix in ('npz', 'npz.json')
+                )
+                if p.is_file()
+            ]
         else:
-            rollouts = [p for p in (local / 'rollouts').iterdir() if p.is_file()]
+            rollouts = [p for p in (local / 'rollouts').iterdir() if p.is_file()] if (local / 'rollouts').is_dir() else []
         for source in rollouts:
             _link_or_copy(source, snapshot / 'rollouts' / source.name)
         pool = json.loads((local / 'opponent_pool.json').read_text())
@@ -55,6 +66,9 @@ def freeze_publication_files(local, update):
             target = snapshot / 'opponents' / source.name
             if source.name not in opponents:
                 _link_or_copy(source, target)
+                sc = source.with_suffix('.meta.json')
+                if source.suffix == '.safetensors' and sc.is_file():
+                    _link_or_copy(sc, target.with_suffix('.meta.json'))
                 opponents[source.name] = source
             entry['checkpoint'] = str(target.resolve())
         atomic_json(snapshot / 'opponent_pool.json', pool)

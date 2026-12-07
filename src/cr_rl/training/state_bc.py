@@ -756,16 +756,18 @@ def save_state_checkpoint(
         payload["lr_schedule"] = lr_schedule
     if training_control is not None:
         payload["training_control"] = training_control
+    from cr_rl.checkpoint_io import save_safetensors_checkpoint
     temporary = path.with_name(path.name + ".tmp")
     try:
-        torch.save(payload, temporary)
+        save_safetensors_checkpoint(payload, temporary, fsync=True)
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
 
 
 def load_state_checkpoint(path, *, dataset_fingerprint, split):
-    state = torch.load(path, map_location="cpu", weights_only=False, mmap=True)
+    from cr_rl.checkpoint_io import load_checkpoint
+    state = load_checkpoint(path, map_location="cpu", mmap=True)
     if (
         state.get("format") != CHECKPOINT_FORMAT
         or state.get("architecture") != "state_actor_critic"

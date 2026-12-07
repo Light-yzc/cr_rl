@@ -182,13 +182,16 @@ class CrForgeVector:
         slots1=None,
         towers=None,
     ):
+        is_indep = isinstance(self.vector, IndependentBattles)
+        d0 = ([self.deck] * self.count if is_indep else self.deck) if deck0 is None else deck0
+        d1 = ([self.deck] * self.count if is_indep else self.deck) if deck1 is None else deck1
         if towers is not None:
-            if not isinstance(self.vector, IndependentBattles):
+            if not is_indep:
                 raise RuntimeError("Per-lane towers require independent=True CrForgeVector")
             self.vector.reset(
                 seeds or list(range(self.count)),
-                deck0 or self.deck,
-                deck1 or self.deck,
+                d0,
+                d1,
                 slots0,
                 slots1,
                 towers=towers,
@@ -196,8 +199,8 @@ class CrForgeVector:
         else:
             self.vector.reset(
                 seeds or list(range(self.count)),
-                deck0 or self.deck,
-                deck1 or self.deck,
+                d0,
+                d1,
                 slots0,
                 slots1,
             )
@@ -336,6 +339,8 @@ class IndependentBattles:
             if not hasattr(self.lanes[index], "set_towers"):
                 raise RuntimeError("Simulator lane does not support explicit set_towers")
             self.lanes[index].set_towers(0, towers[0], towers[1])
+        elif hasattr(self.lanes[index], "set_towers"):
+            self.lanes[index].set_towers(0, "King_PrincessTowers", "King_PrincessTowers")
         if hand_order is not None and hasattr(self.lanes[index], "set_hand_order"):
             self.lanes[index].set_hand_order(0, hand_order[0], hand_order[1])
         elif hasattr(self.lanes[index], "set_hand_order"):

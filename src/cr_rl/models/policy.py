@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass, replace
 from functools import lru_cache
 
 import torch
 from torch import nn
 
+from cr_rl.models.closed_loop_head import ClosedLoopMacroHead
 from cr_rl.models.holding_prior import ElixirHoldingPrior
 
 
@@ -208,7 +210,15 @@ class EntityFrameEncoder(nn.Module):
         entities: torch.Tensor,
         entity_mask: torch.Tensor,
         card_context=None,
+        *,
+        need_tokens: bool = True,
     ):
+        if os.environ.get("CRRL_VARLEN_ENTITY", "1") != "0":
+            from .entity_triton import can_use_varlen_entity, varlen_entity_frame_forward
+            if can_use_varlen_entity(self, entities):
+                return varlen_entity_frame_forward(
+                    self, header, entities, entity_mask, card_context, need_tokens=need_tokens
+                )
         w_dtype = self.entity_in.weight.dtype
         continuous = entities
         if self.cfg.representation_version == 2:
@@ -328,18 +338,23 @@ class HistoryEncoder(nn.Module):
                         nn.init.zeros_(projection.weight)
                         self.ordered_card_context[name] = projection
 
-    def encode_frames(self, header, entities, entity_mask):
+    def encode_frames(self, header, entities, entity_mask, *, need_tokens: bool = True):
         # A native-FP16 probe intentionally converts the whole module.  Do
         # not feed FP32 activations into FP16 weights just because the config
         # was trained with the optional FP32 encoder path.
         if self.cfg.frame_encoder_fp32 and self.frame.entity_in.weight.dtype == torch.float32:
             with torch.autocast(header.device.type, enabled=False):
-                return self._encode_frames(header.float(), entities.float(), entity_mask)
-        if self.frame.entity_in.weight.dtype == torch.bfloat16:
-            return self._encode_frames(header.float(), entities.float(), entity_mask)
-        return self._encode_frames(header.to(self.frame.entity_in.weight.dtype), entities.to(self.frame.entity_in.weight.dtype), entity_mask)
+                return self._encode_frames(header.float(), entities.float(), entity_mask, need_tokens=need_tokens)
+        if self.frame.entity_in.weight.dtype in (torch.bfloat16, torch.float16):
+            return self._encode_frames(header.float(), entities.float(), entity_mask, need_tokens=need_tokens)
+        return self._encode_frames(
+            header.to(self.frame.entity_in.weight.dtype),
+            entities.to(self.frame.entity_in.weight.dtype),
+            entity_mask,
+            need_tokens=need_tokens,
+        )
 
-    def _encode_frames(self, header, entities, entity_mask):
+    def _encode_frames(self, header, entities, entity_mask, *, need_tokens: bool = True):
         card_context = None
         if self.cfg.representation_version == 2:
             summaries = []
@@ -373,7 +388,7 @@ class HistoryEncoder(nn.Module):
             card_context = self.early_card_context(cat_sum)
             header = header.clone()
             header.index_fill_(-1, indices, 0)
-        return self.frame(header, entities, entity_mask, card_context)
+        return self.frame(header, entities, entity_mask, card_context, need_tokens=need_tokens)
 
     def encode_history(
         self,
@@ -508,27 +523,112 @@ class ActorCritic(HistoryEncoder):
         self.wait_hand_gate = nn.Sequential(nn.Linear(12, 32), nn.GELU(), nn.Linear(32, 1))
         nn.init.zeros_(self.wait_hand_gate[-1].weight)
         nn.init.zeros_(self.wait_hand_gate[-1].bias)
+        self.closed_loop_head = ClosedLoopMacroHead(cfg)
+        fields = cfg.header_fields
+        costs_at = tuple(i for i, name in enumerate(fields) if name == "hand_cost")
+        if len(costs_at) == 4 and costs_at == tuple(range(costs_at[0], costs_at[0] + 4)):
+            self._hand_cost_sel: slice | tuple[int, ...] | None = slice(costs_at[0], costs_at[0] + 4)
+        elif len(costs_at) == 4:
+            self._hand_cost_sel = costs_at
+        else:
+            self._hand_cost_sel = None
+        self._elixir_idx: int | None = fields.index("elixir") if "elixir" in fields else None
+        self._elixir_reserved_idx: int | None = (
+            fields.index("elixir_reserved") if "elixir_reserved" in fields else None
+        )
 
     def load_state_dict(self, state_dict, strict=True, assign=False):
-        # Additive gate migration is the sole tolerated legacy missing key set.
-        if not any(k.startswith("wait_hand_gate.") for k in state_dict):
-            self.wait_hand_gate[0].reset_parameters()
-            nn.init.zeros_(self.wait_hand_gate[-1].weight)
-            nn.init.zeros_(self.wait_hand_gate[-1].bias)
+        # Additive zero-output gate / closed-loop head migrations for legacy checkpoints.
+        missing_whg = not any(k.startswith("wait_hand_gate.") for k in state_dict)
+        missing_clh = not any(k.startswith("closed_loop_head.") for k in state_dict)
+        if missing_whg or missing_clh:
             state_dict = dict(state_dict)
-            state_dict.update({k: v for k, v in self.state_dict().items() if k.startswith("wait_hand_gate.")})
+            if missing_whg:
+                self.wait_hand_gate[0].reset_parameters()
+                nn.init.zeros_(self.wait_hand_gate[-1].weight)
+                nn.init.zeros_(self.wait_hand_gate[-1].bias)
+                state_dict.update({k: v for k, v in self.state_dict().items() if k.startswith("wait_hand_gate.")})
+            if missing_clh:
+                self.closed_loop_head.reset_zero_residual_parameters()
+                state_dict.update({k: v for k, v in self.state_dict().items() if k.startswith("closed_loop_head.")})
         return super().load_state_dict(state_dict, strict=strict, assign=assign)
 
+    def row_embedding_module(self):
+        cat_embs = getattr(self.frame, "category_embeddings", None)
+        if cat_embs is not None and "row" in cat_embs:
+            return cat_embs["row"]
+        return None
+
+    def closed_loop_eager(self, entities, entity_mask, token, hands, *, real_frames=None):
+        """Microbatched frame-local tactical cross-attention & coarse spatial field."""
+        total = entities.shape[0]
+        row_emb = self.row_embedding_module()
+        cap = 2048 if torch.is_grad_enabled() else 8192
+        chunk = max(64, min(int(getattr(self, "frame_microbatch", 512)), cap))
+        if real_frames is not None:
+            valid_idx = real_frames.bool().nonzero().flatten()
+            n_val = int(valid_idx.numel())
+            if n_val == 0:
+                return (
+                    entities.new_zeros((total, 4, self.closed_loop_head.TACTICAL_DIM), dtype=torch.float32),
+                    entities.new_zeros((total, self.closed_loop_head.SPATIAL_CHANNELS, 576), dtype=torch.float32),
+                )
+            if n_val == total and total <= chunk:
+                return self._activation_forward(
+                    self.closed_loop_head.eager_board_features, entities, entity_mask, token, hands, row_emb
+                )
+            st_parts, bs_parts = [], []
+            for s in range(0, n_val, chunk):
+                r = valid_idx[s : s + chunk]
+                st_sub, bs_sub = self._activation_forward(
+                    self.closed_loop_head.eager_board_features,
+                    entities[r],
+                    entity_mask[r],
+                    token[r],
+                    hands[r],
+                    row_emb,
+                )
+                st_parts.append(st_sub)
+                bs_parts.append(bs_sub)
+            st_all = st_parts[0] if len(st_parts) == 1 else torch.cat(st_parts, dim=0)
+            bs_all = bs_parts[0] if len(bs_parts) == 1 else torch.cat(bs_parts, dim=0)
+            slot_tac = entities.new_zeros((total, 4, self.closed_loop_head.TACTICAL_DIM), dtype=torch.float32).index_copy(
+                0, valid_idx, st_all
+            )
+            board_sp = entities.new_zeros(
+                (total, self.closed_loop_head.SPATIAL_CHANNELS, 576), dtype=torch.float32
+            ).index_copy(0, valid_idx, bs_all)
+            return slot_tac, board_sp
+        if total <= chunk:
+            return self._activation_forward(
+                self.closed_loop_head.eager_board_features, entities, entity_mask, token, hands, row_emb
+            )
+        st_parts, bs_parts = [], []
+        for s in range(0, total, chunk):
+            e = min(total, s + chunk)
+            st_sub, bs_sub = self._activation_forward(
+                self.closed_loop_head.eager_board_features,
+                entities[s:e],
+                entity_mask[s:e],
+                token[s:e],
+                hands[s:e],
+                row_emb,
+            )
+            st_parts.append(st_sub)
+            bs_parts.append(bs_sub)
+        return torch.cat(st_parts, dim=0), torch.cat(bs_parts, dim=0)
+
     def wait_hand_residual(self, header, slots, hands):
-        fields = self.cfg.header_fields
-        costs_at = [i for i, name in enumerate(fields) if name == "hand_cost"]
-        if len(costs_at) != 4 or "elixir" not in fields:
+        cost_sel = getattr(self, "_hand_cost_sel", None)
+        elixir_idx = getattr(self, "_elixir_idx", None)
+        if cost_sel is None or elixir_idx is None:
             return slots.new_zeros(*slots.shape[:-1], 1)
         present = hands >= 0
-        available = header[..., fields.index("elixir")].float() * 10
-        if "elixir_reserved" in fields:
-            available = available - header[..., fields.index("elixir_reserved")].float().clamp_min(0) * 10
-        costs = header[..., costs_at].float() * 10
+        available = header[..., elixir_idx].float() * 10
+        res_idx = getattr(self, "_elixir_reserved_idx", None)
+        if res_idx is not None:
+            available = available - header[..., res_idx].float().clamp_min(0) * 10
+        costs = header[..., cost_sel].float() * 10
         known = present & (costs >= 0)
         deficit = ((costs - available[..., None]).clamp(0, 10) / 10).masked_fill(~known, 0)
         affordable = (known & (costs <= available[..., None] + 1e-5)).float()
@@ -575,9 +675,22 @@ class ActorCritic(HistoryEncoder):
         card_features = self.card_embedding(card_indices) + self.card_slot_embedding
         context_slots = context.unsqueeze(1).expand(-1, 4, -1)
         slot_logits = self.slot_actor(torch.cat((context_slots, card_features), dim=-1)).squeeze(-1)
+        if legal_action_mask is None:
+            legal_action_mask = torch.ones(
+                batch, self.cfg.action_count, dtype=torch.bool, device=context.device
+            )
+        raw_cur_ent = entities if entities.ndim == 3 else entities[:, target_index % entities.shape[1]]
+        slot_tac, board_sp = self.closed_loop_eager(
+            raw_cur_ent, current_entity_mask, current_entities, hand_card_ids
+        )
+        tile_leg_cur = legal_action_mask[:, 1:2305].reshape(batch, 4, 576)
+        d_slots, d_wait, z_coarse = self.closed_loop_head.macro_and_coarse_tiles(
+            context, card_features, slot_tac, board_sp, hand_card_ids, tile_leg_cur
+        )
+        slot_logits = slot_logits.float() + d_slots
         current_header = header if header.ndim == 2 else header[:, target_index % header.shape[1]]
-        wait = self.wait_actor(context) + self.wait_hand_residual(current_header, slot_logits, hand_card_ids)
-        card_logits = torch.cat((wait, slot_logits, self.ability_actor(context)), dim=-1)
+        wait = self.wait_actor(context).float() + self.wait_hand_residual(current_header, slot_logits, hand_card_ids).float() + d_wait
+        card_logits = torch.cat((wait, slot_logits, self.ability_actor(context).float()), dim=-1)
         if self.holding_prior is not None:
             current_header = (
                 header if header.ndim == 2 else header[:, target_index % header.shape[1]]
@@ -601,11 +714,7 @@ class ActorCritic(HistoryEncoder):
                 )
         tile_logits = self.placement_logits(
             context, current_entities, current_entity_mask, card_features
-        )
-        if legal_action_mask is None:
-            legal_action_mask = torch.ones(
-                batch, self.cfg.action_count, dtype=torch.bool, device=context.device
-            )
+        ).float() + z_coarse
         joint_log_probs = self._joint_log_probs(card_logits, tile_logits, legal_action_mask,
             hand_present_mask=(hand_card_ids >= 0) if self.cfg.reserve_to_wait else None)
         value = self.critic(context).squeeze(-1) if compute_value else context.new_zeros(batch)
@@ -673,7 +782,7 @@ class ActorCritic(HistoryEncoder):
         card_legal = torch.cat(
             (legal[..., :1], tile_legal.any(dim=-1), legal[..., 2305:2307]), dim=-1
         )
-        if not torch.all(card_legal.any(dim=-1)):
+        if not (legal.is_cuda and torch.cuda.is_current_stream_capturing()) and not torch.all(card_legal.any(dim=-1)):
             raise ValueError("Every state must have at least one legal action (WAIT)")
         compete = card_legal
         if hand_present_mask is not None:

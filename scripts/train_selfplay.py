@@ -1459,11 +1459,27 @@ def main() -> None:
         type=float,
         help="v2 Critic TD(lambda) target; defaults to the Actor GAE lambda",
     )
+    parser.add_argument(
+        "--upgo-coef",
+        type=float,
+        default=None,
+        help="Positive-only UPGO_+ advantage bonus weight for Actor (0.0 disables)",
+    )
     parser.add_argument("--tower-shaping", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--reserve-to-wait", action="store_true")
     parser.add_argument("--ppo-actor-fp32", action="store_true",
                         help="Match streaming and sequence learner policy arithmetic in FP32")
-    parser.add_argument("--gradient-checkpointing", action="store_true")
+    parser.add_argument("--ppo-actor-temporal-fp16", action=argparse.BooleanOptionalAction, default=False,
+                        help="Run Actor StateTemporalCore projections/GQA in FP16 Tensor Cores while keeping Entity/KDA/Placement/Heads in IEEE FP32")
+    parser.add_argument("--play-only-placement", action=argparse.BooleanOptionalAction, default=False,
+                        help="Proto B2b: evaluate PlacementAdapter & tile KL strictly on PLAY frames and chosen slot (8x faster Actor BPTT, -94% VRAM)")
+    parser.add_argument("--turbo-rollout", action=argparse.BooleanOptionalAction, default=False,
+                        help="Proto A2+A3: full-model T=1 CUDA graphs + fused Triton GQA + GPUObservationAdapter + zero-sync wave step")
+    parser.add_argument("--rollout-target-games", type=int, default=0,
+                        help="Unbiased continuous-refill total started games per full-episode update (0 = 1x envs)")
+    parser.add_argument("--gradient-checkpointing", action=argparse.BooleanOptionalAction, default=False)
+    parser.add_argument("--critic-gradient-checkpointing", action=argparse.BooleanOptionalAction, default=None,
+                        help="Override gradient checkpointing independently for the independent Critic (default: follow --gradient-checkpointing)")
     parser.add_argument("--temporal-checkpoint-mode", choices=("block", "nested"), default="nested",
                         help="v3: block recomputes temporal layers; nested also recomputes KDA solve chunks for lower memory")
     parser.add_argument("--cache-state-frames", action="store_true",
@@ -1935,6 +1951,7 @@ def main() -> None:
             "gae_lambda", previous.get("gae_lambda", 0.98 if v2_or_v3 else 0.95)
         ),
         "critic_gae_lambda": saved.get("critic_gae_lambda", previous.get("critic_gae_lambda")),
+        "upgo_coef": saved.get("upgo_coef", previous.get("upgo_coef", 0.0)),
         "actor_choice_only": saved.get("actor_update_config", {}).get("choice_only", args.v3),
         "target_card_kl": saved.get("actor_update_config", {}).get("target_card_kl"),
         "target_tile_kl": saved.get("actor_update_config", {}).get("target_tile_kl"),

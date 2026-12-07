@@ -372,6 +372,8 @@ def select_live_action(
     play_threshold=0.45,
     slot_threshold=0.28,
     tile_temperature=0.0,
+    head_temperature=1.0,
+    min_slot_prob=0.0,
     top_p=0.88,
     rng=None,
     ability_threshold=0.28,
@@ -400,16 +402,31 @@ def select_live_action(
         rng = np.random.default_rng() if rng is None else rng
         is_factorized = selection_mode == "pure_factorized_sample"
         t_val = float(tile_temperature)
+        h_val = float(head_temperature)
+        msp_val = float(min_slot_prob)
+        if not np.isfinite(h_val) or h_val < 0.0 or not np.isfinite(msp_val) or msp_val < 0.0:
+            raise ValueError("Invalid head temperature or min_slot_prob")
+        h_tag = "" if abs(h_val - 1.0) <= 1e-6 else f"_h{h_val:g}"
+        m_tag = "" if msp_val <= 0.0 else f"_m{msp_val:g}"
         dec_ver = (
-            f"pure_factorized_sample_t{t_val:g}"
+            f"pure_factorized_sample{h_tag}{m_tag}_t{t_val:g}"
             if is_factorized
-            else f"pure_sample_argmax_head_t{t_val:g}"
+            else f"pure_sample_argmax_head{h_tag}{m_tag}_t{t_val:g}"
         )
-        wait_mass = float(p[0])
+        wait_mass = float(p[0]) if legal[0] else 0.0
         tiles = p[1 : S.FIRST_ABILITY].reshape(4, S.TILES)
         slots = tiles.sum(-1)
         skills = p[S.FIRST_ABILITY :]
         non_wait_heads = np.array([*slots.tolist(), *skills.tolist()], dtype=np.float64)
+        # Tail probability truncation below 9.5 elixir: fold < min_slot_prob noise back into WAIT
+        # so P(WAIT)=0.99 never triggers 1% empty-grass spell misfires, without hurting >=9.5 elixir tempo!
+        elixir_raw = int(obs[S.H_ELIXIR]) - max(0, int(obs[S.H_ELIXIR_RESERVED]))
+        if msp_val > 0.0 and legal[0] and elixir_raw < 95000:
+            tiny = (non_wait_heads > 0.0) & (non_wait_heads < msp_val)
+            if tiny.any():
+                folded = float(non_wait_heads[tiny].sum())
+                non_wait_heads[tiny] = 0.0
+                wait_mass += folded
         non_wait_mass = float(non_wait_heads.sum())
         if non_wait_mass <= 0.0:
             return 0, {
@@ -421,26 +438,73 @@ def select_live_action(
                 "spell_vetoed": False,
                 "selection_reason": "policy_wait",
             }
-        wait_gate_prob = wait_mass / (wait_mass + non_wait_mass)
-        if legal[0] and float(rng.random()) < wait_gate_prob:
-            return 0, {
-                "selection_mode": selection_mode,
-                "decoder_version": dec_ver,
-                "proposed_action": 0,
-                "proposed_action_probability": wait_mass,
-                "behavior_action_probability": wait_gate_prob,
-                "spell_vetoed": False,
-                "selection_reason": "policy_wait",
-            }
-        play_gate_prob = 1.0 - wait_gate_prob if legal[0] else 1.0
-        if is_factorized:
-            head_probs = non_wait_heads / non_wait_mass
-            head_idx = int(rng.choice(len(non_wait_heads), p=head_probs))
-            head_choice = head_idx + 1
-            head_cond_prob = float(head_probs[head_idx])
-        else:
-            head_choice = int(np.argmax(non_wait_heads)) + 1
+        if h_val <= 1e-6:
+            best_nw_idx = int(np.argmax(non_wait_heads))
+            if legal[0] and wait_mass >= float(non_wait_heads[best_nw_idx]):
+                return 0, {
+                    "selection_mode": selection_mode,
+                    "decoder_version": dec_ver,
+                    "proposed_action": 0,
+                    "proposed_action_probability": wait_mass,
+                    "behavior_action_probability": 1.0,
+                    "spell_vetoed": False,
+                    "selection_reason": "policy_wait",
+                }
+            play_gate_prob = 1.0
+            head_choice = best_nw_idx + 1
             head_cond_prob = 1.0
+        elif abs(h_val - 1.0) <= 1e-6:
+            wait_gate_prob = wait_mass / (wait_mass + non_wait_mass)
+            if legal[0] and float(rng.random()) < wait_gate_prob:
+                return 0, {
+                    "selection_mode": selection_mode,
+                    "decoder_version": dec_ver,
+                    "proposed_action": 0,
+                    "proposed_action_probability": wait_mass,
+                    "behavior_action_probability": wait_gate_prob,
+                    "spell_vetoed": False,
+                    "selection_reason": "policy_wait",
+                }
+            play_gate_prob = 1.0 - wait_gate_prob if legal[0] else 1.0
+            if is_factorized:
+                head_probs = non_wait_heads / non_wait_mass
+                head_idx = int(rng.choice(len(non_wait_heads), p=head_probs))
+                head_choice = head_idx + 1
+                head_cond_prob = float(head_probs[head_idx])
+            else:
+                head_choice = int(np.argmax(non_wait_heads)) + 1
+                head_cond_prob = 1.0
+        else:
+            macro = np.array([wait_mass, *non_wait_heads.tolist()], dtype=np.float64)
+            pos_m = macro > 0.0
+            scaled_m = np.full(len(macro), -np.inf, dtype=np.float64)
+            scaled_m[pos_m] = np.log(macro[pos_m]) / h_val
+            scaled_m -= float(scaled_m[pos_m].max())
+            q_m = np.zeros(len(macro), dtype=np.float64)
+            q_m[pos_m] = np.exp(scaled_m[pos_m])
+            q_m /= float(q_m.sum())
+            wait_gate_prob = float(q_m[0]) if legal[0] else 0.0
+            if legal[0] and float(rng.random()) < wait_gate_prob:
+                return 0, {
+                    "selection_mode": selection_mode,
+                    "decoder_version": dec_ver,
+                    "proposed_action": 0,
+                    "proposed_action_probability": wait_mass,
+                    "behavior_action_probability": wait_gate_prob,
+                    "spell_vetoed": False,
+                    "selection_reason": "policy_wait",
+                }
+            play_gate_prob = 1.0 - wait_gate_prob if legal[0] else 1.0
+            nw_q = q_m[1:]
+            nw_q_sum = float(nw_q.sum())
+            if is_factorized and nw_q_sum > 0.0:
+                head_probs = nw_q / nw_q_sum
+                head_idx = int(rng.choice(len(non_wait_heads), p=head_probs))
+                head_choice = head_idx + 1
+                head_cond_prob = float(head_probs[head_idx])
+            else:
+                head_choice = int(np.argmax(non_wait_heads)) + 1
+                head_cond_prob = 1.0
         if head_choice >= 5:
             ab_idx = head_choice - 5
             proposed = S.FIRST_ABILITY + ab_idx

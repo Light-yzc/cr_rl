@@ -9,6 +9,16 @@ import numpy as np
 from .runtime import capture_screen
 
 
+def _normalize_9_16(img):
+    from PIL import Image
+    w, h = img.size
+    if (w, h) == (900, 1600):
+        return img, 1.0, 1.0
+    if w < 1 or h < 1 or abs((w / h) - (900.0 / 1600.0)) > 0.01:
+        raise ValueError(f'Menu automation requires a calibrated 9:16 UI, got {w}x{h}')
+    return img.resize((900, 1600), Image.BILINEAR), w / 900.0, h / 1600.0
+
+
 def guarded_tap(adb, serial, screen, evidence=None, *, timeout=12, tap=True, failure_dir=None):
     from PIL import Image
 
@@ -27,16 +37,16 @@ def guarded_tap(adb, serial, screen, evidence=None, *, timeout=12, tap=True, fai
     while time.monotonic() < end:
         png = capture_screen(adb,serial)
         img = Image.open(io.BytesIO(png)).convert('RGB')
-        if img.size != (900,1600):
-            raise ValueError('Menu automation requires the calibrated 900x1600 UI')
-        crop = np.asarray(img.crop(box), dtype=np.int16)
+        norm, sx, sy = _normalize_9_16(img)
+        crop = np.asarray(norm.crop(box), dtype=np.int16)
         error = float(np.abs(ref-crop).mean())
         best_error = min(best_error,error)
         if error < 13:
             if evidence is not None:
                 Path(evidence).write_bytes(png)
             if tap:
-                subprocess.run(cmd+['shell','input','tap',*map(str,point)],check=True,timeout=5)
+                tap_pt = (round(point[0] * sx), round(point[1] * sy))
+                subprocess.run(cmd+['shell','input','tap',*map(str,tap_pt)],check=True,timeout=5)
             return
         time.sleep(.45)
     if failure_dir is not None and png is not None:
@@ -57,6 +67,8 @@ RECOVERY_SCREENS = {
     'profile': ([('profile_header',(340,60,560,210)),
                  ('profile_close',(800,133,856,191))], (830,160)),
     'decks': ([('deck_tab',(175,135,355,210))], (450,1515)),
+    'disconnect_dialog': ([('disconnect_header',(310,650,580,740)),
+                           ('disconnect_relogin',(310,900,500,960))], (400,928)),
     'result': ([('result',(345,1413,553,1494))], (450,1450)),
     'lobby': ([('battle',(325,1185,580,1310))], None),
 }
@@ -72,8 +84,7 @@ def _reference(name):
 def classify_menu(png):
     from PIL import Image
     image=Image.open(io.BytesIO(png)).convert('RGB')
-    if image.size!=(900,1600):
-        raise ValueError('Menu automation requires the calibrated 900x1600 UI')
+    image, _, _ = _normalize_9_16(image)
     matches=[]
     for name,(landmarks,point) in RECOVERY_SCREENS.items():
         errors=[float(np.abs(np.asarray(image.crop(box),dtype=np.int16)-_reference(ref)).mean())
@@ -104,19 +115,22 @@ def ensure_lobby(adb, serial, *, timeout=30, failure_dir=None, battle_probe=None
         if screen=='lobby':
             return
         recoverable=screen in RECOVERY_SCREENS and (screen!='result' or allow_result)
-        if recoverable and actions<6:
+        if recoverable and actions<25:
             if battle_probe is not None and battle_probe() is not False:
                 raise RuntimeError('Menu recovery blocked by active or uncertain battle memory')
             point=RECOVERY_SCREENS[screen][1]
             if point is not None:
+                from PIL import Image
+                w, h = Image.open(io.BytesIO(png)).size
+                tap_pt = (round(point[0] * w / 900.0), round(point[1] * h / 1600.0))
                 if failure_dir is not None:
                     folder=Path(failure_dir);folder.mkdir(parents=True,exist_ok=True)
                     (folder/f'navigation_recover_{screen}_{time.time_ns()}.png').write_bytes(png)
-                subprocess.run([adb,'-s',serial,'shell','input','tap',*map(str,point)],
+                subprocess.run([adb,'-s',serial,'shell','input','tap',*map(str,tap_pt)],
                                check=True,timeout=5)
-                if emit is not None:emit('menu_recovery',screen=screen,point=point)
+                if emit is not None:emit('menu_recovery',screen=screen,point=tap_pt)
                 actions+=1;stable=0;previous=None
-                time.sleep(.65);continue
+                time.sleep(4.0 if screen=='disconnect_dialog' else .65);continue
         time.sleep(.4)
     if failure_dir is not None and png is not None:
         folder=Path(failure_dir);folder.mkdir(parents=True,exist_ok=True)

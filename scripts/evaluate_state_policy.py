@@ -72,7 +72,9 @@ def load_frozen_policy(path, device, placement_decoder=None):
         sys.modules.setdefault("numpy._core",np.core)
         sys.modules.setdefault("numpy._core.multiarray",np.core.multiarray)
         sys.modules.setdefault("numpy._core.numeric",np.core.numeric)
-    checkpoint=torch.load(path,map_location="cpu",weights_only=False,mmap=True)
+    from cr_rl.checkpoint_io import load_checkpoint, resolve_checkpoint_path
+    path = resolve_checkpoint_path(path)
+    checkpoint = load_checkpoint(path, map_location="cpu", mmap=True)
     version=checkpoint.get("model_architecture_version")
     info={"architecture":version,"optimizer_steps":checkpoint.get("optimizer_steps"),
           "checkpoint_calibration":checkpoint.get("calibration"),
@@ -97,7 +99,8 @@ def load_frozen_policy(path, device, placement_decoder=None):
         if version != 3:
             raise ValueError("Learned placement decoder requires architecture-v3")
         from cr_rl.models.learned_placement import attach_learned_placement
-        payload = torch.load(placement_decoder, map_location="cpu", weights_only=False, mmap=True)
+        placement_decoder = resolve_checkpoint_path(placement_decoder)
+        payload = load_checkpoint(placement_decoder, map_location="cpu", mmap=True)
         attach_learned_placement(model, payload, source_checkpoint_sha256=file_sha256(path))
         info["placement_decoder_sha256"] = file_sha256(placement_decoder)
         info["placement_definition"] = model.learned_placement.get_extra_state()
@@ -831,6 +834,11 @@ def main():
     matchups=paired_match_specs(list(league["decks"]),args.pairs,args.pair_start,
         simulator_seed_base=args.simulator_seed_base,pairing_seed=args.pairing_seed)
     torch.manual_seed(args.sampling_seed)
+    from cr_rl.checkpoint_io import resolve_checkpoint_path
+    args.policy = resolve_checkpoint_path(args.policy)
+    args.opponent = resolve_checkpoint_path(args.opponent)
+    if args.policy_placement_decoder:
+        args.policy_placement_decoder = resolve_checkpoint_path(args.policy_placement_decoder)
     started=time.perf_counter()
     policy_id=identity(args.policy)
     opponent_id=identity(args.opponent)

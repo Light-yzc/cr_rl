@@ -29,7 +29,8 @@ def seed_history(pool, manifest_path, output, config, provenance, temporal_confi
             path = manifest_path.parent / path
         if file_sha256(path) != row["sha256"]:
             raise ValueError("History seed checksum mismatch")
-        state = torch.load(path, map_location="cpu", weights_only=False, mmap=True)
+        from cr_rl.checkpoint_io import load_checkpoint
+        state = load_checkpoint(path, map_location="cpu", mmap=True)
         seed_config = ModelConfig(**state["config"])
         behavior_defaults = dict(
             frame_encoder_fp32=False, elixir_wait_bias=0.0, elixir_hold_min_cost=4.0,
@@ -63,7 +64,7 @@ def seed_history(pool, manifest_path, output, config, provenance, temporal_confi
     receipts = []
     for row, path in checked:
         policy_id = historical_policy_id(row["generation"])
-        target = output / f"opponent_{policy_id:06d}.pt"
+        target = output / f"opponent_{policy_id:06d}{path.suffix or '.safetensors'}"
         receipt = copy_verified(path, target)
         if receipt["sha256"] != row["sha256"]:
             raise ValueError("History seed changed during verification")

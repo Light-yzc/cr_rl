@@ -25,6 +25,8 @@ from cr_rl.training.fp16 import backward_loss
 from cr_rl.training.ppo import (
     factorized_anchor_kl,
     factorized_entropy,
+    factorized_metrics_compact,
+    factorized_metrics_single_pass,
     factorized_reverse_kl,
     stop_for_factorized_kl,
     stop_for_kl,
@@ -58,9 +60,21 @@ class StatePPOConfig:
     critic_gae_lambda: float | None = None
     card_entropy_coef: float | None = None
     tile_entropy_coef: float | None = None
+    play_slot_entropy_coef: float = 0.0
+    hand_card_barrier_coef: float = 0.0
+    hand_card_min_share: float = 0.10
     reference_kl_coef: float = 0.01
     anchor_kl_coef: float = 0.0
     anchor_kl_deadzone: float = 0.0
+    anchor_card_forward_weight: float = 0.5
+    anchor_per_frame_deadzone: bool = False
+    anchor_wait_tile_kl_weight: float = 1.0
+    clip_coef_high: float | None = None
+    dual_clip_coef: float | None = None
+    decoupled_action_clip: bool = False
+    per_role_advantage_norm: bool = False
+    upgo_coef: float = 0.0
+    merge_small_tail_group: bool = False
     target_kl: float = 0.02
     target_card_kl: float | None = None
     target_tile_kl: float | None = None
@@ -73,8 +87,13 @@ class StatePPOConfig:
     actor_effective_batch_size: int = 256
     critic_effective_batch_size: int = 256
     critic_max_grad_norm: float = 0.5
+    critic_mc_mix: float = 0.0
+    critic_short_gamma: float = 0.975
+    critic_short_coef: float = 0.25
+    critic_hl_gauss: bool = True
     cache_reference: bool = True
     defer_scalar_metrics: bool = True
+    play_only_placement: bool = False
 
 
 def _amp_context(device: torch.device, precision: str):
@@ -119,9 +138,43 @@ def _rank_allreduce_scalars(values: list[float], device: torch.device) -> list[f
     return tensor.tolist()
 
 
+def _get_gpu_adapter(adapter, device: torch.device):
+    if device.type != "cuda":
+        return None
+    cache = getattr(adapter, "_gpu_adapter_cache", None)
+    if cache is None:
+        cache = {}
+        adapter._gpu_adapter_cache = cache
+    key = str(device)
+    gad = cache.get(key)
+    if gad is None:
+        from cr_rl.models.rollout_turbo import GPUObservationAdapter
+
+        gad = GPUObservationAdapter(adapter, device)
+        cache[key] = gad
+    return gad
+
+
+def _gpu_legal_batch(batch_segs, start: int, end: int, device: torch.device, action_count: int) -> torch.Tensor | None:
+    key = str(device)
+    rows = [s.get("_legal_cache", {}).get(key) for s in batch_segs]
+    if any(r is None for r in rows):
+        return None
+    span_max = end - start
+    lengths = [max(0, min(end, int(r.shape[0])) - start) for r in rows]
+    if min(lengths) == span_max:
+        return torch.stack([r[start:end] for r in rows], dim=0)
+    lt = torch.zeros((len(rows), span_max, action_count), dtype=torch.bool, device=device)
+    lt[..., 0] = True
+    for pos, (r, length) in enumerate(zip(rows, lengths, strict=True)):
+        if length > 0:
+            lt[pos, :length] = r[start : start + length]
+    return lt
+
+
 @contextmanager
-def state_frame_cache(segments, adapter, devices, *, max_bytes_per_device=768 * 1024**2):
-    """Update-scoped FP32 observation cache, shared by reference and PPO passes.
+def state_frame_cache(segments, adapter, devices, *, max_bytes_per_device=24 * 1024**3):
+    """Update-scoped FP32 observation + legal_mask + enemy_priv GPU cache shared across PPO passes.
 
     Cache tensors contain no trainable activations. Encoder/temporal computation
     and all gradients are recomputed normally. Release on success or exception.
@@ -129,30 +182,145 @@ def state_frame_cache(segments, adapter, devices, *, max_bytes_per_device=768 * 
     began = time.perf_counter()
     devices = list(dict.fromkeys(torch.device(d) for d in devices if d is not None))
     used = {str(d): 0 for d in devices}
+    free_budget: dict[str, int] = {}
+    for d in devices:
+        key = str(d)
+        if d.type == "cuda":
+            free_bytes = int(torch.cuda.mem_get_info(d)[0])
+            free_budget[key] = min(int(max_bytes_per_device), max(0, free_bytes - 4 * 1024**3))
+        else:
+            free_budget[key] = int(max_bytes_per_device)
     hand_indices = tuple(adapter.schema.header["hand_card"])
     try:
         nonempty = [seg for seg in segments if len(seg["raw_obs"])]
-        from concurrent.futures import ThreadPoolExecutor as _SFCExec
-        with _SFCExec(max_workers=min(16, max(1, (os.cpu_count() or 4) // 2))) as _ex:
-            adapted_list = list(_ex.map(lambda s: adapter(s["raw_obs"][None]), nonempty))
-        for seg, (header, entities, mask) in zip(nonempty, adapted_list):
-            source = (torch.as_tensor(header[0]), torch.as_tensor(entities[0]),
-                      torch.as_tensor(mask[0]),
-                      torch.as_tensor(seg["raw_obs"][:, list(hand_indices)], dtype=torch.long))
-            size = sum(t.numel() * t.element_size() for t in source)
-            entries = seg.setdefault("_state_frame_cache", {})
-            for device in devices:
-                key = str(device)
-                if used[key] + size > max_bytes_per_device:
-                    continue
-                if device.type == "cuda" and torch.cuda.mem_get_info(device)[0] < size + 2 * 1024**3:
-                    continue
-                entries[key] = tuple(t.to(device=device) for t in source)
-                used[key] += size
+        if nonempty and len(devices) == 1 and devices[0].type == "cuda":
+            # Fast batched GPU-native adaptation: 1 contiguous H2D copy + chunked GPU adapter
+            dev = devices[0]
+            key = str(dev)
+            gad = _get_gpu_adapter(adapter, dev)
+            max_ent_schema = int(adapter.schema.max_entities)
+            cnt_idx = int(adapter._count_index)
+            lengths = [int(len(seg["raw_obs"])) for seg in nonempty]
+            total_frames = int(sum(lengths))
+            global_max_e = max(int(np.clip(seg["raw_obs"][:, cnt_idx], 0, max_ent_schema).max()) for seg in nonempty)
+            global_lim = min(max_ent_schema, max(1, global_max_e))
+            est_total = total_frames * (
+                adapter.schema.header_ints * 4 + global_lim * adapter.schema.entity_ints * 4 + global_lim + 32
+            )
+            with torch.inference_mode():
+                if total_frames > 0 and est_total <= free_budget[key]:
+                    all_raw_np = np.concatenate([seg["raw_obs"] for seg in nonempty], axis=0)
+                    h_parts, e_parts, m_parts, hnd_parts = [], [], [], []
+                    adapt_chunk = 65536
+                    for s_idx in range(0, total_frames, adapt_chunk):
+                        e_idx = min(total_frames, s_idx + adapt_chunk)
+                        raw_sub = torch.as_tensor(all_raw_np[s_idx:e_idx], dtype=torch.int32).to(
+                            device=dev, non_blocking=True
+                        )
+                        hp, ep, mp, hndp = gad(raw_sub, global_lim)
+                        h_parts.append(hp)
+                        e_parts.append(ep)
+                        m_parts.append(mp)
+                        hnd_parts.append(hndp)
+                    del all_raw_np
+                    h_all = h_parts[0] if len(h_parts) == 1 else torch.cat(h_parts, dim=0)
+                    e_all = e_parts[0] if len(e_parts) == 1 else torch.cat(e_parts, dim=0)
+                    m_all = m_parts[0] if len(m_parts) == 1 else torch.cat(m_parts, dim=0)
+                    hnd_all = hnd_parts[0] if len(hnd_parts) == 1 else torch.cat(hnd_parts, dim=0)
+                    del h_parts, e_parts, m_parts, hnd_parts
+                    off = 0
+                    for seg, t_len in zip(nonempty, lengths, strict=True):
+                        seg_max_e = int(np.clip(seg["raw_obs"][:, cnt_idx], 0, max_ent_schema).max())
+                        seg_lim = min(global_lim, max(1, seg_max_e))
+                        h_s = h_all[off : off + t_len]
+                        e_s = e_all[off : off + t_len, :seg_lim].contiguous()
+                        m_s = m_all[off : off + t_len, :seg_lim].contiguous()
+                        hnd_s = hnd_all[off : off + t_len]
+                        seg.setdefault("_state_frame_cache", {})[key] = (h_s, e_s, m_s, hnd_s)
+                        used[key] += sum(t.numel() * t.element_size() for t in (h_s, e_s, m_s, hnd_s))
+                        off += t_len
+                    del e_all, m_all
+
+                    if all(seg.get("legal_masks") is not None for seg in nonempty):
+                        leg_bytes = sum(int(seg["legal_masks"].nbytes) for seg in nonempty)
+                        if used[key] + leg_bytes <= free_budget[key]:
+                            all_leg_np = np.concatenate([seg["legal_masks"] for seg in nonempty], axis=0)
+                            all_leg_g = torch.as_tensor(all_leg_np, dtype=torch.bool).to(device=dev, non_blocking=True)
+                            del all_leg_np
+                            used[key] += leg_bytes
+                            off = 0
+                            for seg, t_len in zip(nonempty, lengths, strict=True):
+                                seg.setdefault("_legal_cache", {})[key] = all_leg_g[off : off + t_len]
+                                off += t_len
+
+                    if all(seg.get("enemy_priv") is not None for seg in nonempty):
+                        ep_bytes = sum(int(seg["enemy_priv"].nbytes) for seg in nonempty)
+                        if used[key] + ep_bytes <= free_budget[key]:
+                            all_ep_np = np.concatenate([seg["enemy_priv"] for seg in nonempty], axis=0)
+                            all_ep_g = torch.as_tensor(all_ep_np, dtype=torch.int32).to(device=dev, non_blocking=True)
+                            del all_ep_np
+                            used[key] += ep_bytes
+                            off = 0
+                            for seg, t_len in zip(nonempty, lengths, strict=True):
+                                seg.setdefault("_enemy_priv_cache", {})[key] = all_ep_g[off : off + t_len]
+                                off += t_len
+                else:
+                    for seg in nonempty:
+                        raw_np = seg["raw_obs"]
+                        t_len = int(len(raw_np))
+                        max_e = int(np.clip(raw_np[:, cnt_idx], 0, max_ent_schema).max())
+                        lim = min(max_ent_schema, max(1, max_e))
+                        est_size = t_len * (adapter.schema.header_ints * 4 + lim * adapter.schema.entity_ints * 4 + lim + 32)
+                        if used[key] + est_size > free_budget[key]:
+                            continue
+                        raw_g = torch.as_tensor(raw_np, dtype=torch.int32).to(device=dev, non_blocking=True)
+                        h_g, e_g, m_g, hnd_g = gad(raw_g, lim)
+                        seg.setdefault("_state_frame_cache", {})[key] = (h_g, e_g, m_g, hnd_g)
+                        used[key] += sum(t.numel() * t.element_size() for t in (h_g, e_g, m_g, hnd_g))
+                        leg_np = seg.get("legal_masks")
+                        if leg_np is not None:
+                            l_sz = int(leg_np.nbytes)
+                            if used[key] + l_sz <= free_budget[key]:
+                                seg.setdefault("_legal_cache", {})[key] = torch.as_tensor(
+                                    leg_np, dtype=torch.bool
+                                ).to(device=dev, non_blocking=True)
+                                used[key] += l_sz
+                        ep_np = seg.get("enemy_priv")
+                        if ep_np is not None:
+                            ep_sz = int(ep_np.nbytes)
+                            if used[key] + ep_sz <= free_budget[key]:
+                                seg.setdefault("_enemy_priv_cache", {})[key] = torch.as_tensor(
+                                    ep_np, dtype=torch.int32
+                                ).to(device=dev, non_blocking=True)
+                                used[key] += ep_sz
+        else:
+            from concurrent.futures import ThreadPoolExecutor as _SFCExec
+            with _SFCExec(max_workers=min(16, max(1, (os.cpu_count() or 4) // 2))) as _ex:
+                adapted_list = list(_ex.map(lambda s: adapter(s["raw_obs"][None]), nonempty))
+            for seg, (header, entities, mask) in zip(nonempty, adapted_list):
+                source = (torch.as_tensor(header[0]), torch.as_tensor(entities[0]),
+                          torch.as_tensor(mask[0]),
+                          torch.as_tensor(seg["raw_obs"][:, list(hand_indices)], dtype=torch.long))
+                size = sum(t.numel() * t.element_size() for t in source)
+                entries = seg.setdefault("_state_frame_cache", {})
+                for device in devices:
+                    key = str(device)
+                    if used[key] + size > free_budget[key]:
+                        continue
+                    entries[key] = tuple(t.to(device=device, non_blocking=(device.type == "cuda")) for t in source)
+                    used[key] += size
+                    leg_np = seg.get("legal_masks")
+                    if leg_np is not None and used[key] + int(leg_np.nbytes) <= free_budget[key]:
+                        seg.setdefault("_legal_cache", {})[key] = torch.as_tensor(
+                            leg_np, dtype=torch.bool
+                        ).to(device=device, non_blocking=(device.type == "cuda"))
+                        used[key] += int(leg_np.nbytes)
         yield {"bytes_per_device": used, "prepare_seconds": time.perf_counter() - began}
     finally:
         for seg in segments:
             seg.pop("_state_frame_cache", None)
+            seg.pop("_legal_cache", None)
+            seg.pop("_enemy_priv_cache", None)
 
 
 def _cached_segment_batch(batch_segs, adapter, start, end, device, hand_indices):
@@ -305,6 +473,17 @@ def burn_in_memory(
     return [res for res in results if res is not None]
 
 
+def _segment_opp_context(seg: dict) -> np.ndarray:
+    """Build 4-dim [is_anchor, is_historical, is_current, opp_ema_centered] vector."""
+    role = str(seg.get("opponent_role") or "current").lower()
+    is_anchor = 1.0 if role == "anchor" else 0.0
+    is_hist = 1.0 if role == "historical" else 0.0
+    is_curr = 1.0 if role == "current" else 0.0
+    raw_ema = seg.get("opponent_ema")
+    ema = 0.5 if raw_ema is None else float(raw_ema)
+    return np.array([is_anchor, is_hist, is_curr, ema - 0.5], dtype=np.float32)
+
+
 def _evaluate_critic_slice(
     critic,
     adapter,
@@ -360,9 +539,11 @@ def _evaluate_critic_slice(
                     group_privs.append(ep)
                     has_tail.append(False)
             use_priv = bool(group_privs) and all(p is not None for p in group_privs)
+            opp_ctx_np = np.stack([_segment_opp_context(segments[idx]) for idx in group])
+            opp_ctx_t = torch.as_tensor(opp_ctx_np, dtype=torch.float32, device=device)
             max_len = max(len(x) for x in group_seqs)
             state = rebind_memory(stack_memories([h0_list[idx] for idx in group], device=device), critic)
-            pred_chunks = [[] for _ in group]
+            pred_gpu_chunks = []
             for start in range(0, max_len, max(1, chunk_size)):
                 end = min(max_len, start + max(1, chunk_size))
                 span_max = end - start
@@ -383,12 +564,26 @@ def _evaluate_critic_slice(
                         active_mask[pos, :span] = True
                 if not active_mask.any():
                     break
-                header, entities, entity_mask = adapter(raw_chunk)
+                gad = _get_gpu_adapter(adapter, device)
+                if gad is not None:
+                    b_g, t_g, f_g = raw_chunk.shape
+                    max_e = int(np.clip(raw_chunk[..., adapter._count_index], 0, adapter.schema.max_entities).max())
+                    lim = min(int(adapter.schema.max_entities), max(1, max_e))
+                    raw_g = torch.as_tensor(raw_chunk, dtype=torch.int32).to(device=device, non_blocking=True).reshape(b_g * t_g, f_g)
+                    h_g, e_g, m_g, _ = gad(raw_g, lim)
+                    ht_c = h_g.reshape(b_g, t_g, -1)
+                    et_c = e_g.reshape(b_g, t_g, lim, -1)
+                    mt_c = m_g.reshape(b_g, t_g, lim)
+                else:
+                    header, entities, entity_mask = adapter(raw_chunk)
+                    ht_c = torch.as_tensor(header, device=device)
+                    et_c = torch.as_tensor(entities, device=device)
+                    mt_c = torch.as_tensor(entity_mask, device=device)
                 with _amp_context(device, precision):
                     values, state = critic.forward_state(
-                        torch.as_tensor(header, device=device),
-                        torch.as_tensor(entities, device=device),
-                        torch.as_tensor(entity_mask, device=device),
+                        ht_c,
+                        et_c,
+                        mt_c,
                         state=state,
                         time_mask=torch.as_tensor(active_mask, device=device),
                         enemy_priv=(
@@ -396,17 +591,22 @@ def _evaluate_critic_slice(
                             if priv_chunk is not None
                             else None
                         ),
+                        opp_context=opp_ctx_t,
                     )
                 state = critic.detach_state(state)
-                vals_np = values.float().cpu().numpy()
-                for pos, seq in enumerate(group_seqs):
-                    if start < len(seq):
-                        seg_end = min(len(seq), end)
-                        pred_chunks[pos].append(vals_np[pos, : seg_end - start])
+                pred_gpu_chunks.append(values.float())
+            vals_all_np = (
+                (pred_gpu_chunks[0] if len(pred_gpu_chunks) == 1 else torch.cat(pred_gpu_chunks, dim=1))
+                .cpu()
+                .numpy()
+                if pred_gpu_chunks
+                else None
+            )
             for pos, idx in enumerate(group):
+                seq_len = len(group_seqs[pos])
                 full_vals = (
-                    np.concatenate(pred_chunks[pos], axis=0)
-                    if pred_chunks[pos]
+                    vals_all_np[pos, :seq_len]
+                    if vals_all_np is not None and seq_len > 0
                     else np.zeros(0, dtype=np.float32)
                 )
                 t_len = len(segments[idx]["raw_obs"])
@@ -517,13 +717,24 @@ def prepare_state_rollout_targets(
     critic_gae_lambda: float | None = None,
     choice_only: bool = False,
     critic_warmup: bool = False,
+    per_role_advantage_norm: bool = False,
+    upgo_coef: float = 0.0,
+    critic_mc_mix: float = 0.0,
+    critic_short_gamma: float = 0.975,
 ) -> dict:
-    """Compute per-segment GAE / MC value targets and normalize actor advantages globally."""
+    """Compute per-segment GAE / MC value targets and normalize actor advantages."""
     if not segments:
         return {
             "actor_eligible_count": 0,
             "critic_eligible_count": 0,
             "explained_variance": float("nan"),
+            "ev_mc": float("nan"),
+            "ev_mc_games": 0,
+            "role_explained_variance": {},
+            "role_ev_mc": {},
+            "role_mc_bias": {},
+            "role_mc_bias_span": 0.0,
+            "phase_ev_mc": {},
             "advantage_std": 0.0,
             "warmup_mc_games": 0,
         }
@@ -532,61 +743,140 @@ def prepare_state_rollout_targets(
     critic_masks: list[np.ndarray] = []
     all_old_values: list[np.ndarray] = []
     all_targets: list[np.ndarray] = []
+    all_mc_old_values: list[np.ndarray] = []
+    all_mc_targets: list[np.ndarray] = []
+    mc_games_total = 0
+    role_val_pairs: dict[str, tuple[list[np.ndarray], list[np.ndarray]]] = {}
+    role_mc_pairs: dict[str, tuple[list[np.ndarray], list[np.ndarray]]] = {}
+    phase_mc_pairs: dict[str, tuple[list[np.ndarray], list[np.ndarray]]] = {
+        "early_0_60s": ([], []),
+        "mid_60_120s": ([], []),
+        "late_120s_plus": ([], []),
+    }
+    seg_roles: list[str] = []
     warmup_games = 0
 
-    for seg in segments:
-        t_len = len(seg["raw_obs"])
-        rewards = torch.as_tensor(seg["rewards"], dtype=torch.float32).unsqueeze(-1)
-        values = torch.as_tensor(seg["old_values"], dtype=torch.float32).unsqueeze(-1)
-        terminated = torch.as_tensor(seg["terminated"], dtype=torch.float32).unsqueeze(-1)
-        dones_arr = (
-            seg["dones"]
-            if "dones" in seg
-            else np.logical_or(seg["terminated"], seg.get("truncated", False))
-        )
-        dones = torch.as_tensor(dones_arr, dtype=torch.float32).unsqueeze(-1)
-        last_val = torch.tensor([float(seg.get("bootstrap_value", 0.0))], dtype=torch.float32)
-        next_vals = torch.cat([values[1:, 0], last_val], dim=0).unsqueeze(-1)
-        adv, returns = compute_actor_critic_targets(
-            rewards,
-            values,
-            terminated,
-            last_val,
+    nonempty_indices = [i for i, s in enumerate(segments) if len(s["raw_obs"]) > 0]
+    batched_adv: dict[int, torch.Tensor] = {}
+    batched_ret: dict[int, np.ndarray] = {}
+    if nonempty_indices and all("step_ticks" not in segments[i] for i in nonempty_indices):
+        m_cnt = len(nonempty_indices)
+        lens = [len(segments[i]["raw_obs"]) for i in nonempty_indices]
+        t_max = max(lens)
+        rew_b = np.zeros((t_max, m_cnt), dtype=np.float32)
+        val_b = np.zeros((t_max, m_cnt), dtype=np.float32)
+        term_b = np.ones((t_max, m_cnt), dtype=np.float32)
+        done_b = np.ones((t_max, m_cnt), dtype=np.float32)
+        next_b = np.zeros((t_max, m_cnt), dtype=np.float32)
+        last_b = np.zeros((m_cnt,), dtype=np.float32)
+        for col, seg_i in enumerate(nonempty_indices):
+            seg = segments[seg_i]
+            tl = lens[col]
+            rew_b[:tl, col] = seg["rewards"]
+            val_b[:tl, col] = seg["old_values"]
+            term_b[:tl, col] = seg["terminated"]
+            if "dones" in seg:
+                done_b[:tl, col] = seg["dones"]
+            else:
+                done_b[:tl, col] = np.logical_or(seg["terminated"], seg.get("truncated", False))
+            bv = float(seg.get("bootstrap_value", 0.0))
+            last_b[col] = bv
+            if tl > 1:
+                next_b[: tl - 1, col] = val_b[1:tl, col]
+            next_b[tl - 1, col] = bv
+        adv_b, ret_b = compute_actor_critic_targets(
+            torch.from_numpy(rew_b),
+            torch.from_numpy(val_b),
+            torch.from_numpy(term_b),
+            torch.from_numpy(last_b),
             gamma=gamma,
             gae_lambda=gae_lambda,
             critic_gae_lambda=critic_gae_lambda,
-            next_values=next_vals,
-            episode_ends=dones,
-            step_ticks=(torch.as_tensor(seg['step_ticks'],dtype=torch.float32).unsqueeze(-1)
-                        if 'step_ticks' in seg else None),
-            reference_ticks=int(seg.get('decision_ticks',8)),
+            upgo_coef=upgo_coef,
+            next_values=torch.from_numpy(next_b),
+            episode_ends=torch.from_numpy(done_b),
         )
+        ret_b_np = ret_b.numpy()
+        for col, seg_i in enumerate(nonempty_indices):
+            tl = lens[col]
+            batched_adv[seg_i] = adv_b[:tl, col].clone()
+            batched_ret[seg_i] = ret_b_np[:tl, col].astype(np.float32, copy=True)
+
+    for seg_idx, seg in enumerate(segments):
+        t_len = len(seg["raw_obs"])
+        role_name = str(seg.get("opponent_role", "default") or "default")
+        seg_roles.append(role_name)
+        if t_len == 0:
+            seg["advantages"] = np.zeros(0, dtype=np.float32)
+            seg["returns"] = np.zeros(0, dtype=np.float32)
+            seg["short_returns"] = np.zeros(0, dtype=np.float32)
+            seg["actor_mask"] = np.zeros(0, dtype=bool)
+            seg["critic_mask"] = np.zeros(0, dtype=bool)
+            all_raw_adv.append(torch.zeros(0, dtype=torch.float32))
+            actor_masks.append(seg["actor_mask"])
+            critic_masks.append(seg["critic_mask"])
+            continue
+        if seg_idx in batched_adv:
+            adv_1d = batched_adv[seg_idx]
+            seg_targets = batched_ret[seg_idx]
+        else:
+            rewards = torch.as_tensor(seg["rewards"], dtype=torch.float32).unsqueeze(-1)
+            values = torch.as_tensor(seg["old_values"], dtype=torch.float32).unsqueeze(-1)
+            terminated = torch.as_tensor(seg["terminated"], dtype=torch.float32).unsqueeze(-1)
+            dones_arr = (
+                seg["dones"]
+                if "dones" in seg
+                else np.logical_or(seg["terminated"], seg.get("truncated", False))
+            )
+            dones = torch.as_tensor(dones_arr, dtype=torch.float32).unsqueeze(-1)
+            last_val = torch.tensor([float(seg.get("bootstrap_value", 0.0))], dtype=torch.float32)
+            next_vals = torch.cat([values[1:, 0], last_val], dim=0).unsqueeze(-1)
+            adv, returns = compute_actor_critic_targets(
+                rewards,
+                values,
+                terminated,
+                last_val,
+                gamma=gamma,
+                gae_lambda=gae_lambda,
+                critic_gae_lambda=critic_gae_lambda,
+                upgo_coef=upgo_coef,
+                next_values=next_vals,
+                episode_ends=dones,
+                step_ticks=(torch.as_tensor(seg['step_ticks'],dtype=torch.float32).unsqueeze(-1)
+                            if 'step_ticks' in seg else None),
+                reference_ticks=int(seg.get('decision_ticks',8)),
+            )
+            adv_1d = adv[:, 0]
+            seg_targets = returns[:, 0].numpy().astype(np.float32)
         valid = np.asarray(seg["valid"], dtype=bool)
         learner = np.asarray(seg.get("learner_mask", np.ones(t_len, dtype=bool)), dtype=bool)
         legal = np.asarray(seg["legal_masks"], dtype=bool)
         eligible = valid & learner
         if choice_only:
-            actor_mask = eligible & (legal.sum(axis=-1) > 1)
+            if legal[:, 0].all():
+                actor_mask = eligible & legal[:, 1:].any(axis=-1)
+            else:
+                actor_mask = eligible & (legal.sum(axis=-1) > 1)
         else:
             actor_mask = eligible.copy()
         if 'policy_loss_mask' in seg:
             actor_mask &= np.asarray(seg['policy_loss_mask'], dtype=bool)
 
-        seg_targets = returns[:, 0].numpy().astype(np.float32)
         critic_mask = eligible.copy()
         if 'critic_loss_mask' in seg:
             critic_mask &= np.asarray(seg['critic_loss_mask'], dtype=bool)
-        if critic_warmup:
-            truncated = np.asarray(seg.get("truncated", np.zeros(t_len, dtype=bool)), dtype=bool)
-            # A complete fault-free episode starts with episode_start[0]=True (no missing prefix)
-            # and ends with terminated[-1]=True.
-            is_complete = (
-                bool(seg.get("has_complete_prefix", len(seg.get("prefix_raw", ())) == 0))
-                and t_len > 0
-                and bool(seg["terminated"][-1])
-                and not bool(truncated.any())
-                and bool(valid.all())
-            )
+        truncated = np.asarray(seg.get("truncated", np.zeros(t_len, dtype=bool)), dtype=bool)
+        # A complete fault-free episode starts with episode_start[0]=True (no missing prefix)
+        # and ends with terminated[-1]=True.
+        is_complete = (
+            bool(seg.get("has_complete_prefix", len(seg.get("prefix_raw", ())) == 0))
+            and t_len > 0
+            and bool(seg["terminated"][-1])
+            and not bool(truncated.any())
+            and bool(valid.all())
+        )
+        short_targets: np.ndarray | None = None
+        if is_complete:
             mc_ret, mc_sel, games = complete_episode_returns(
                 seg["rewards"][:, None],
                 seg["terminated"][:, None],
@@ -594,30 +884,94 @@ def prepare_state_rollout_targets(
                 eligible[:, None],
                 gamma,
             )
+            short_mc_ret, _, _ = complete_episode_returns(
+                seg["rewards"][:, None],
+                seg["terminated"][:, None],
+                truncated[:, None],
+                eligible[:, None],
+                float(critic_short_gamma),
+            )
+            short_targets = short_mc_ret[:, 0].astype(np.float32)
+            if games > 0:
+                mc_games_total += games
+                mc_mask = mc_sel[:, 0] & eligible
+                if mc_mask.any():
+                    ov_mc = np.asarray(seg["old_values"], dtype=np.float32)[mc_mask]
+                    tg_mc = mc_ret[:, 0].astype(np.float32)[mc_mask]
+                    all_mc_old_values.append(ov_mc)
+                    all_mc_targets.append(tg_mc)
+                    rm_ov, rm_tg = role_mc_pairs.setdefault(role_name, ([], []))
+                    rm_ov.append(ov_mc)
+                    rm_tg.append(tg_mc)
+                    step_idx = np.flatnonzero(mc_mask)
+                    for ph_name, ph_sel in (
+                        ("early_0_60s", step_idx < 150),
+                        ("mid_60_120s", (step_idx >= 150) & (step_idx < 300)),
+                        ("late_120s_plus", step_idx >= 300),
+                    ):
+                        if ph_sel.any():
+                            phase_mc_pairs[ph_name][0].append(ov_mc[ph_sel])
+                            phase_mc_pairs[ph_name][1].append(tg_mc[ph_sel])
+                seg["mc_returns"] = mc_ret[:, 0].astype(np.float32)
+        else:
+            mc_ret, mc_sel, games = None, None, 0
+        if critic_warmup:
             if is_complete and games > 0:
                 warmup_games += games
                 seg_targets = mc_ret[:, 0].astype(np.float32)
-                critic_mask = mc_sel[:, 0] & eligible
+                critic_mask = mc_sel[:, 0] & critic_mask
             else:
                 critic_mask = np.zeros(t_len, dtype=bool)
+        elif is_complete and games > 0 and float(critic_mc_mix) > 0.0:
+            mc_w = min(1.0, max(0.0, float(critic_mc_mix)))
+            mc_1d = mc_ret[:, 0].astype(np.float32)
+            seg_targets = np.where(
+                mc_sel[:, 0],
+                ((1.0 - mc_w) * seg_targets + mc_w * mc_1d).astype(np.float32),
+                seg_targets,
+            )
 
-        seg["advantages"] = adv[:, 0].numpy().astype(np.float32)
+        seg["advantages"] = adv_1d.numpy().astype(np.float32)
         seg["returns"] = seg_targets
+        seg["short_returns"] = short_targets if short_targets is not None else seg_targets.copy()
         seg["actor_mask"] = actor_mask
         seg["critic_mask"] = critic_mask
 
-        all_raw_adv.append(adv[:, 0])
+        all_raw_adv.append(adv_1d)
         actor_masks.append(actor_mask)
         critic_masks.append(critic_mask)
         if critic_mask.any():
-            all_old_values.append(np.asarray(seg["old_values"], dtype=np.float32)[critic_mask])
-            all_targets.append(seg_targets[critic_mask])
+            ov_sel = np.asarray(seg["old_values"], dtype=np.float32)[critic_mask]
+            tg_sel = seg_targets[critic_mask]
+            all_old_values.append(ov_sel)
+            all_targets.append(tg_sel)
+            rp_ov, rp_tg = role_val_pairs.setdefault(role_name, ([], []))
+            rp_ov.append(ov_sel)
+            rp_tg.append(tg_sel)
 
     flat_adv = torch.cat(all_raw_adv, dim=0)
     flat_actor_mask = np.concatenate(actor_masks, axis=0)
     actor_indices = np.flatnonzero(flat_actor_mask)
     if len(actor_indices):
-        normalized = normalize_actor_advantages(flat_adv, actor_indices)
+        if per_role_advantage_norm:
+            normalized = normalize_actor_advantages(flat_adv, actor_indices)
+            role_idx_lists: dict[str, list[np.ndarray]] = {}
+            cur_off = 0
+            for seg, r_name, a_mask in zip(segments, seg_roles, actor_masks):
+                t_len = len(seg["raw_obs"])
+                if t_len > 0:
+                    local_nz = np.flatnonzero(a_mask)
+                    if len(local_nz):
+                        role_idx_lists.setdefault(r_name, []).append(local_nz + cur_off)
+                cur_off += t_len
+            for r_name, chunks in role_idx_lists.items():
+                r_idx = np.concatenate(chunks, axis=0)
+                if len(r_idx) >= 64:
+                    r_norm = normalize_actor_advantages(flat_adv, r_idx)
+                    r_idx_t = torch.as_tensor(r_idx, dtype=torch.long)
+                    normalized[r_idx_t] = r_norm[r_idx_t]
+        else:
+            normalized = normalize_actor_advantages(flat_adv, actor_indices)
         adv_std = float(flat_adv[actor_indices].std(unbiased=False)) if len(actor_indices) > 1 else 0.0
     else:
         normalized = torch.zeros_like(flat_adv)
@@ -637,10 +991,56 @@ def prepare_state_rollout_targets(
         if var_y > 1e-8:
             explained_var = float(1.0 - np.var(y_true - y_pred) / var_y)
 
+    role_ev: dict[str, float] = {}
+    for r_name, (ov_list, tg_list) in role_val_pairs.items():
+        if tg_list:
+            ry_true = np.concatenate(tg_list)
+            ry_pred = np.concatenate(ov_list)
+            rvar = float(np.var(ry_true))
+            if rvar > 1e-8:
+                role_ev[r_name] = float(1.0 - np.var(ry_true - ry_pred) / rvar)
+
+    ev_mc = float("nan")
+    if all_mc_targets:
+        mc_y_true = np.concatenate(all_mc_targets)
+        mc_y_pred = np.concatenate(all_mc_old_values)
+        mc_var = float(np.var(mc_y_true))
+        if mc_var > 1e-8:
+            ev_mc = float(1.0 - np.var(mc_y_true - mc_y_pred) / mc_var)
+
+    role_ev_mc: dict[str, float] = {}
+    role_mc_bias: dict[str, float] = {}
+    for r_name, (ov_list, tg_list) in role_mc_pairs.items():
+        if tg_list:
+            ry_true = np.concatenate(tg_list)
+            ry_pred = np.concatenate(ov_list)
+            role_mc_bias[r_name] = float(np.mean(ry_pred - ry_true))
+            rvar = float(np.var(ry_true))
+            if rvar > 1e-8:
+                role_ev_mc[r_name] = float(1.0 - np.var(ry_true - ry_pred) / rvar)
+    bias_vals = list(role_mc_bias.values())
+    role_mc_bias_span = float(max(bias_vals) - min(bias_vals)) if len(bias_vals) >= 2 else 0.0
+
+    phase_ev_mc: dict[str, float] = {}
+    for ph_name, (ov_list, tg_list) in phase_mc_pairs.items():
+        if tg_list:
+            py_true = np.concatenate(tg_list)
+            py_pred = np.concatenate(ov_list)
+            pvar = float(np.var(py_true))
+            if pvar > 1e-8:
+                phase_ev_mc[ph_name] = float(1.0 - np.var(py_true - py_pred) / pvar)
+
     return {
         "actor_eligible_count": int(flat_actor_mask.sum()),
         "critic_eligible_count": int(sum(int(m.sum()) for m in critic_masks)),
         "explained_variance": explained_var,
+        "ev_mc": ev_mc,
+        "ev_mc_games": int(mc_games_total),
+        "role_explained_variance": role_ev,
+        "role_ev_mc": role_ev_mc,
+        "role_mc_bias": role_mc_bias,
+        "role_mc_bias_span": role_mc_bias_span,
+        "phase_ev_mc": phase_ev_mc,
         "advantage_std": adv_std,
         "warmup_mc_games": int(warmup_games),
     }
@@ -654,6 +1054,7 @@ def _build_microbatch_groups(
     tbptt_chunk: int,
     effective_batch_samples: int,
     rng: np.random.Generator,
+    merge_small_tail_group: bool = False,
 ) -> list[list[tuple[list[dict], int, int, int, int]]]:
     """Group `(segment_batch, start, end, effective_max, eligible_count)` chunks into step groups."""
     eligible_segs = [seg for seg in segments if int(seg[mask_key].sum()) > 0]
@@ -697,7 +1098,17 @@ def _build_microbatch_groups(
             cur_group = []
             cur_count = 0
     if cur_group and cur_count > 0:
-        groups.append(cur_group)
+        if (
+            merge_small_tail_group
+            and groups
+            and cur_count < max(1, effective_batch_samples // 2)
+            and {id(s) for item in groups[-1] for s in item[0]}.isdisjoint(
+                {id(s) for item in cur_group for s in item[0]}
+            )
+        ):
+            groups[-1].extend(cur_group)
+        else:
+            groups.append(cur_group)
     return groups
 
 
@@ -758,6 +1169,46 @@ def _shard_group_items(
     return primary_items, peer_items
 
 
+def _macro_logp_from_joint(joint_logp: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return normalized joint logp `[N, 2307]` and 7-way macro logp `[N, 7]` (`WAIT, slot0..3, abil0..1`)."""
+    joint = torch.log_softmax(joint_logp.float(), dim=-1)
+    tiles_j = joint[..., 1:2305].reshape(*joint.shape[:-1], 4, 576)
+    slot_legal = (tiles_j > -1e5).any(dim=-1, keepdim=True)
+    safe_tiles_j = torch.where(slot_legal, tiles_j, torch.zeros_like(tiles_j))
+    slot_lp = torch.where(
+        slot_legal.squeeze(-1),
+        safe_tiles_j.logsumexp(-1),
+        torch.full_like(joint[..., 1:5], float("-inf")),
+    )
+    return joint, torch.cat((joint[..., :1], slot_lp, joint[..., 2305:2307]), dim=-1)
+
+
+def _dual_asymmetric_surrogate(
+    log_ratio: torch.Tensor,
+    adv: torch.Tensor,
+    clip_low: float,
+    clip_high: float,
+    dual_c: float | None = None,
+) -> torch.Tensor:
+    """Clipped PPO objective term (`+surr` to maximize) with DAPO Clip-Higher and Ye et al. Dual-Clip."""
+    ratio = log_ratio.clamp(-20.0, 20.0).exp()
+    unclipped = ratio * adv
+    clipped = ratio.clamp(1.0 - clip_low, 1.0 + clip_high) * adv
+    surr = torch.minimum(unclipped, clipped)
+    if dual_c is not None and dual_c > 1.0:
+        surr = torch.where(adv < 0, torch.maximum(surr, float(dual_c) * adv), surr)
+    return surr
+
+
+def _cfg_needs_reference_dist(cfg: StatePPOConfig, lr_controller=None) -> bool:
+    return bool(
+        cfg.reference_kl_coef > 0
+        or (cfg.target_card_kl is not None and cfg.target_tile_kl is not None)
+        or lr_controller is not None
+        or getattr(cfg, "decoupled_action_clip", False)
+    )
+
+
 def _actor_run_items(
     actor,
     behavior,
@@ -771,35 +1222,28 @@ def _actor_run_items(
     *,
     device: torch.device,
     hand_indices: np.ndarray,
-    ref_cache_per_seg: dict[int, torch.Tensor] | None,
-    anchor_cache_per_seg: dict[int, torch.Tensor] | None = None,
+    ref_cache_per_seg: dict[int, object] | None,
+    anchor_cache_per_seg: dict[int, object] | None = None,
+    seg_play_prefix: dict[int, np.ndarray] | None = None,
     shared_critic: bool,
     actor_enabled: bool,
     val_weight: float,
     loss_scale: float = 1.0,
     check_init_logp: bool = False,
+    force_need_ref: bool = False,
 ) -> dict:
     """Run actor (+ optional shared value) forward/backward for `(segs, start, end, eff_max)` items."""
     raw_actor = actor.module if hasattr(actor, "module") else actor
     need_inline_behavior = (
-        actor_enabled and ref_cache_per_seg is None and cfg.reference_kl_coef > 0 and behavior is not None
+        actor_enabled
+        and ref_cache_per_seg is None
+        and (force_need_ref or _cfg_needs_reference_dist(cfg))
+        and behavior is not None
     )
     grp_samples = 0
     grp_val_samples = 0
-    grp_card_kl = 0.0
-    grp_tile_kl = 0.0
-    grp_approx_kl = 0.0
-    grp_policy_loss = 0.0
-    grp_value_loss = 0.0
-    grp_entropy = 0.0
-    grp_card_entropy = 0.0
-    grp_tile_entropy = 0.0
-    grp_ref_kl = 0.0
-    grp_anchor_kl = 0.0
-    grp_anchor_card_kl = 0.0
-    grp_anchor_tile_kl = 0.0
-    grp_clip_frac = 0.0
-    grp_ratio = 0.0
+    # Accumulate all 14 scalar metrics on GPU; 1 single `.tolist()` sync at end of `_actor_run_items`!
+    acc_gpu = torch.zeros(14, dtype=torch.float64, device=device)
     init_errs: list[float] = []
 
     for batch_segs, start, end, _eff_max in items:
@@ -839,8 +1283,10 @@ def _actor_run_items(
             batch_segs, adapter, start=start, end=end, device=device, hand_indices=hand_indices
         )
         span_max = end - start
-        legal_np = np.zeros((len(batch_segs), span_max, raw_actor.cfg.action_count), dtype=bool)
-        legal_np[..., 0] = True
+        lt_cached = _gpu_legal_batch(batch_segs, start, end, device, raw_actor.cfg.action_count)
+        legal_np = None if lt_cached is not None else np.zeros((len(batch_segs), span_max, raw_actor.cfg.action_count), dtype=bool)
+        if legal_np is not None:
+            legal_np[..., 0] = True
         actor_mask_np = np.zeros((len(batch_segs), span_max), dtype=bool)
         critic_mask_np = np.zeros((len(batch_segs), span_max), dtype=bool)
         actions_np = np.zeros((len(batch_segs), span_max), dtype=np.int64)
@@ -849,12 +1295,17 @@ def _actor_run_items(
         ret_np = np.zeros((len(batch_segs), span_max), dtype=np.float32)
 
         ref_slices = []
+        ref_tile_slices = []
         anchor_slices = []
+        anchor_tile_slices = []
+        compact_ref_mode = False
+        compact_anc_mode = False
         for pos, seg in enumerate(batch_segs):
             if start < len(seg["raw_obs"]):
                 seg_end = min(len(seg["raw_obs"]), end)
                 span = seg_end - start
-                legal_np[pos, :span] = seg["legal_masks"][start:seg_end]
+                if legal_np is not None:
+                    legal_np[pos, :span] = seg["legal_masks"][start:seg_end]
                 if actor_enabled:
                     actor_mask_np[pos, :span] = seg["actor_mask"][start:seg_end]
                 critic_mask_np[pos, :span] = seg["critic_mask"][start:seg_end]
@@ -870,19 +1321,37 @@ def _actor_run_items(
                     lo = int(pref[start - 1]) if start > 0 else 0
                     hi = int(pref[seg_end - 1])
                     if hi > lo:
+                        p_lo = p_hi = 0
+                        if seg_play_prefix is not None and id(seg) in seg_play_prefix:
+                            ppref = seg_play_prefix[id(seg)]
+                            p_lo = int(ppref[start - 1]) if start > 0 else 0
+                            p_hi = int(ppref[seg_end - 1])
                         if ref_cache_per_seg is not None and id(seg) in ref_cache_per_seg:
-                            ref_slices.append(ref_cache_per_seg[id(seg)][lo:hi])
+                            rc_item = ref_cache_per_seg[id(seg)]
+                            if isinstance(rc_item, tuple):
+                                compact_ref_mode = True
+                                ref_slices.append(rc_item[0][lo:hi])
+                                if p_hi > p_lo:
+                                    ref_tile_slices.append(rc_item[1][p_lo:p_hi])
+                            else:
+                                ref_slices.append(rc_item[lo:hi])
                         if anchor_cache_per_seg is not None and id(seg) in anchor_cache_per_seg:
-                            anchor_slices.append(anchor_cache_per_seg[id(seg)][lo:hi])
+                            ac_item = anchor_cache_per_seg[id(seg)]
+                            if isinstance(ac_item, tuple):
+                                compact_anc_mode = True
+                                anchor_slices.append(ac_item[0][lo:hi])
+                                if p_hi > p_lo:
+                                    anchor_tile_slices.append(ac_item[1][p_lo:p_hi])
+                            else:
+                                anchor_slices.append(ac_item[lo:hi])
 
         has_actor = actor_enabled and bool(actor_mask_np.any())
         has_value_loss = shared_critic and bool(critic_mask_np.any())
 
         if not has_actor and not has_value_loss:
             # Only advance temporal state; zero tile legals so placement head is skipped.
-            legal_np[..., 1:] = False
-            legal_np[..., 0] = True
-            lt = torch.as_tensor(legal_np, device=device)
+            lt = torch.zeros((len(batch_segs), span_max, raw_actor.cfg.action_count), dtype=torch.bool, device=device)
+            lt[..., 0] = True
             with torch.no_grad(), _amp_context(device, cfg.precision):
                 _, _, next_a = actor.forward_state(
                     ht, et, emt, lt, state=a_state, hand_card_ids=hdt, time_mask=tmt, compute_value=False
@@ -905,30 +1374,80 @@ def _actor_run_items(
                     seg_states.pop(id(seg), None)
             continue
 
-        if (~actor_mask_np).any():
-            # Non-actor frames only advance temporal state; never read placement logits there.
-            legal_np[~actor_mask_np, 1:] = False
-            legal_np[~actor_mask_np, 0] = True
-        lt = torch.as_tensor(legal_np, device=device)
+        if lt_cached is not None:
+            lt = lt_cached
+            if (~actor_mask_np).any():
+                non_act_t = torch.as_tensor(~actor_mask_np, device=device)
+                lt = lt.clone()
+                lt[non_act_t, 1:] = False
+                lt[non_act_t, 0] = True
+        else:
+            if (~actor_mask_np).any():
+                # Non-actor frames only advance temporal state; never read placement logits there.
+                legal_np[~actor_mask_np, 1:] = False
+                legal_np[~actor_mask_np, 0] = True
+            lt = torch.as_tensor(legal_np, device=device)
+        use_play_only = bool(getattr(cfg, "play_only_placement", False)) and hasattr(raw_actor, "learned_placement")
+        use_compact = (
+            use_play_only
+            and hasattr(raw_actor, "forward_state_compact")
+            and (actor is raw_actor)
+            and (b_state is None)
+            and (not ref_slices or compact_ref_mode)
+            and (not anchor_slices or compact_anc_mode)
+        )
+        place_kwargs: dict[str, Any] = {}
+        play_mask_np = None
+        play_slots_np = None
+        if use_play_only:
+            play_mask_np = actor_mask_np & (actions_np >= 1) & (actions_np < 2305)
+            play_slots_np = np.where(play_mask_np, (actions_np - 1) // 576, 0).astype(np.int64, copy=False)
+            place_kwargs = {
+                "placement_mask": torch.as_tensor(play_mask_np, device=device),
+                "placement_slots": torch.as_tensor(play_slots_np, dtype=torch.long, device=device),
+                "allow_selective_placement": True,
+            }
+
+        logp = None
+        c_card_lp = c_card_leg = c_play_tile_lp = c_play_tile_leg = None
         with _amp_context(device, cfg.precision):
-            logp, values, next_a = actor.forward_state(
-                ht,
-                et,
-                emt,
-                lt,
-                state=a_state,
-                hand_card_ids=hdt,
-                time_mask=tmt,
-                compute_value=shared_critic,
-            )
+            if use_compact:
+                c_card_lp, c_card_leg, c_play_tile_lp, c_play_tile_leg, values, next_a = (
+                    raw_actor.forward_state_compact(
+                        ht,
+                        et,
+                        emt,
+                        lt,
+                        state=a_state,
+                        hand_card_ids=hdt,
+                        time_mask=tmt,
+                        compute_value=shared_critic,
+                        play_mask=place_kwargs["placement_mask"],
+                        play_slots=place_kwargs["placement_slots"],
+                    )
+                )
+            else:
+                logp, values, next_a = actor.forward_state(
+                    ht,
+                    et,
+                    emt,
+                    lt,
+                    state=a_state,
+                    hand_card_ids=hdt,
+                    time_mask=tmt,
+                    compute_value=shared_critic,
+                    **place_kwargs,
+                )
         next_a_det = raw_actor.detach_state(next_a)
         del next_a
 
         ref_logp_selected = None
+        ref_compact_selected = None
         if b_state is not None:
             with torch.no_grad(), _amp_context(device, cfg.precision):
                 ref_full, _, next_b = behavior.forward_state(
-                    ht, et, emt, lt, state=b_state, hand_card_ids=hdt, time_mask=tmt, compute_value=False
+                    ht, et, emt, lt, state=b_state, hand_card_ids=hdt, time_mask=tmt, compute_value=False,
+                    **place_kwargs,
                 )
             b_state = behavior.detach_state(next_b)
             del next_b
@@ -936,18 +1455,68 @@ def _actor_run_items(
                 ref_logp_selected = ref_full[torch.as_tensor(actor_mask_np, device=device)].float()
             del ref_full
         elif ref_slices:
-            ref_logp_selected = torch.cat(ref_slices, dim=0).to(device=device, dtype=torch.float32)
+            if compact_ref_mode:
+                rc_c = torch.cat(ref_slices, dim=0).to(device=device, dtype=torch.float32)
+                rc_t = (
+                    torch.cat(ref_tile_slices, dim=0).to(device=device, dtype=torch.float32)
+                    if ref_tile_slices
+                    else rc_c.new_zeros((0, 576))
+                )
+                ref_compact_selected = (rc_c, rc_t)
+            else:
+                ref_logp_selected = torch.cat(ref_slices, dim=0).to(device=device, dtype=torch.float32)
 
-        chunk_loss = logp.new_zeros(())
+        chunk_loss = (c_card_lp if use_compact else logp).new_zeros(())
         c_actor = int(actor_mask_np.sum())
         if c_actor > 0:
             sel_t = torch.as_tensor(actor_mask_np, device=device)
-            sel_logp = logp[sel_t].float()
             sel_actions = torch.as_tensor(actions_np[actor_mask_np], dtype=torch.long, device=device)
             sel_old_lp = torch.as_tensor(old_lp_np[actor_mask_np], dtype=torch.float32, device=device)
             sel_adv = torch.as_tensor(adv_np[actor_mask_np], dtype=torch.float32, device=device)
+            separate_entropy = cfg.card_entropy_coef is not None and cfg.tile_entropy_coef is not None
+            train_entropy = (cfg.card_entropy_coef or cfg.tile_entropy_coef) if separate_entropy else cfg.entropy_coef
 
-            new_chosen_lp = sel_logp.gather(-1, sel_actions[:, None]).squeeze(-1)
+            if use_compact:
+                anc_compact_selected = None
+                if anchor_slices:
+                    ac_c = torch.cat(anchor_slices, dim=0).to(device=device, dtype=torch.float32)
+                    ac_t = (
+                        torch.cat(anchor_tile_slices, dim=0).to(device=device, dtype=torch.float32)
+                        if anchor_tile_slices
+                        else ac_c.new_zeros((0, 576))
+                    )
+                    anc_compact_selected = (ac_c, ac_t)
+                fm = factorized_metrics_compact(
+                    c_card_lp[sel_t],
+                    c_card_leg[sel_t],
+                    c_play_tile_lp,
+                    c_play_tile_leg,
+                    sel_actions,
+                    ref_compact_selected,
+                    anc_compact_selected,
+                    anchor_card_forward_weight=float(getattr(cfg, "anchor_card_forward_weight", 0.5)),
+                    detach_entropy=not bool(train_entropy),
+                )
+                new_chosen_lp = fm["new_chosen_lp"]
+                has_ref = ref_compact_selected is not None
+                has_anc = anc_compact_selected is not None
+            else:
+                sel_logp = logp[sel_t].float()
+                new_chosen_lp = sel_logp.gather(-1, sel_actions[:, None]).squeeze(-1)
+                anchor_logp_selected = (
+                    torch.cat(anchor_slices, dim=0).to(device=device, dtype=torch.float32) if anchor_slices else None
+                )
+                fm = factorized_metrics_single_pass(
+                    sel_logp,
+                    ref_logp_selected,
+                    anchor_logp_selected,
+                    anchor_card_forward_weight=float(getattr(cfg, "anchor_card_forward_weight", 0.5)),
+                    detach_entropy=not bool(train_entropy),
+                    play_only_actions=sel_actions if use_play_only else None,
+                )
+                has_ref = ref_logp_selected is not None
+                has_anc = anchor_logp_selected is not None
+
             if check_init_logp:
                 init_err = float((new_chosen_lp - sel_old_lp).abs().max().detach().cpu())
                 init_errs.append(init_err)
@@ -970,44 +1539,115 @@ def _actor_run_items(
                     )
 
             log_ratio = new_chosen_lp - sel_old_lp
-            ratio = log_ratio.exp()
-            unclipped = ratio * sel_adv
-            clipped = ratio.clamp(1.0 - cfg.clip_coef, 1.0 + cfg.clip_coef) * sel_adv
-            policy_loss = -torch.minimum(unclipped, clipped).mean()
+            ratio = log_ratio.clamp(-20.0, 20.0).exp()
+            clip_low = float(cfg.clip_coef)
+            clip_high = float(cfg.clip_coef if getattr(cfg, "clip_coef_high", None) is None else cfg.clip_coef_high)
+            dual_c = getattr(cfg, "dual_clip_coef", None)
 
-            separate_entropy = cfg.card_entropy_coef is not None and cfg.tile_entropy_coef is not None
-            train_entropy = (cfg.card_entropy_coef or cfg.tile_entropy_coef) if separate_entropy else cfg.entropy_coef
-            # Keep both entropy diagnostics when their loss weights are zero.
-            card_h, tile_h = factorized_entropy(sel_logp if train_entropy else sel_logp.detach())
-            card_h_mean = card_h.mean()
-            tile_h_mean = tile_h.mean()
+            if getattr(cfg, "decoupled_action_clip", False) and has_ref:
+                if use_compact:
+                    macro_log_ratio = fm["new_macro_chosen"] - fm["ref_macro_chosen"]
+                    surr_macro = _dual_asymmetric_surrogate(
+                        macro_log_ratio, sel_adv, clip_low, clip_high, dual_c
+                    )
+                    play_idx = fm["play_idx"]
+                    if play_idx.numel() > 0:
+                        tile_log_ratio = fm["new_tile_chosen"] - fm["ref_tile_chosen"]
+                        surr_tile = _dual_asymmetric_surrogate(
+                            tile_log_ratio, sel_adv[play_idx], clip_low, clip_high, dual_c
+                        )
+                        policy_loss = -(surr_macro.sum() + surr_tile.sum()) / float(c_actor)
+                    else:
+                        policy_loss = -surr_macro.mean()
+                else:
+                    new_norm_lp, new_macro_lp = fm["new_norm"], fm["new_card"]
+                    old_norm_lp, old_macro_lp = fm["ref_norm"], fm["ref_card"]
+                    macro_idx = torch.where(
+                        sel_actions == 0,
+                        torch.zeros_like(sel_actions),
+                        torch.where(
+                            sel_actions < 2305,
+                            1 + torch.div(sel_actions - 1, 576, rounding_mode="floor"),
+                            5 + (sel_actions - 2305),
+                        ),
+                    )
+                    new_macro_chosen = new_macro_lp.gather(-1, macro_idx[:, None]).squeeze(-1)
+                    old_macro_chosen = old_macro_lp.gather(-1, macro_idx[:, None]).squeeze(-1)
+                    macro_log_ratio = new_macro_chosen - old_macro_chosen
+                    surr_macro = _dual_asymmetric_surrogate(
+                        macro_log_ratio, sel_adv, clip_low, clip_high, dual_c
+                    )
+                    play_idx = torch.nonzero((sel_actions >= 1) & (sel_actions < 2305), as_tuple=False).squeeze(-1)
+                    if play_idx.numel() > 0:
+                        new_play_joint = new_norm_lp[play_idx].gather(-1, sel_actions[play_idx, None]).squeeze(-1)
+                        old_play_joint = old_norm_lp[play_idx].gather(-1, sel_actions[play_idx, None]).squeeze(-1)
+                        tile_log_ratio = (new_play_joint - new_macro_chosen[play_idx]) - (
+                            old_play_joint - old_macro_chosen[play_idx]
+                        )
+                        surr_tile = _dual_asymmetric_surrogate(
+                            tile_log_ratio, sel_adv[play_idx], clip_low, clip_high, dual_c
+                        )
+                        policy_loss = -(surr_macro.sum() + surr_tile.sum()) / float(c_actor)
+                    else:
+                        policy_loss = -surr_macro.mean()
+            else:
+                surr = _dual_asymmetric_surrogate(log_ratio, sel_adv, clip_low, clip_high, dual_c)
+                policy_loss = -surr.mean()
+
+            card_h_mean = fm["card_h"].mean()
+            tile_h_mean = fm["tile_h"].mean()
             entropy_mean = card_h_mean + tile_h_mean
             if separate_entropy:
                 entropy_term = cfg.card_entropy_coef * card_h_mean + cfg.tile_entropy_coef * tile_h_mean
             else:
                 entropy_term = cfg.entropy_coef * entropy_mean
+            play_slot_ent_c = float(getattr(cfg, "play_slot_entropy_coef", 0.0) or 0.0)
+            if play_slot_ent_c > 0.0:
+                if use_compact:
+                    slot_lp_raw = c_card_lp[sel_t][:, 1:5].float()
+                    slot_leg_b = c_card_leg[sel_t][:, 1:5].bool()
+                else:
+                    slot_lp_raw = fm["new_card"][:, 1:5].float()
+                    slot_leg_b = torch.isfinite(slot_lp_raw) & (slot_lp_raw > -1e8)
+                multi_s = slot_leg_b.sum(dim=-1) >= 2
+                if multi_s.any():
+                    s_masked = slot_lp_raw[multi_s].masked_fill(~slot_leg_b[multi_s], -1e9)
+                    s_cond_lp = torch.log_softmax(s_masked, dim=-1)
+                    s_cond_p = torch.where(slot_leg_b[multi_s], s_cond_lp.exp(), torch.zeros_like(s_cond_lp))
+                    s_cond_h = -(
+                        s_cond_p * torch.where(slot_leg_b[multi_s], s_cond_lp, torch.zeros_like(s_cond_lp))
+                    ).sum(dim=-1).mean()
+                    entropy_term = entropy_term + play_slot_ent_c * s_cond_h
 
             with torch.no_grad():
                 approx_kl = ((ratio - 1.0) - log_ratio).mean()
-                clip_frac = ((ratio - 1.0).abs() > cfg.clip_coef).float().mean()
+                clipped_mask = (ratio < (1.0 - clip_low)) | (ratio > (1.0 + clip_high))
+                clip_frac = clipped_mask.float().mean()
                 ratio_mean = ratio.mean()
 
-            if ref_logp_selected is not None:
-                card_kl_t, tile_kl_t = factorized_reverse_kl(sel_logp, ref_logp_selected)
-                card_kl_mean = card_kl_t.mean()
-                tile_kl_mean = tile_kl_t.mean()
+            if has_ref:
+                card_kl_mean = fm["ref_card_kl"].mean()
+                tile_kl_mean = fm["ref_tile_kl"].mean()
                 ref_kl = card_kl_mean + tile_kl_mean
             else:
                 card_kl_mean = torch.zeros_like(approx_kl)
                 tile_kl_mean = torch.zeros_like(approx_kl)
                 ref_kl = torch.zeros_like(approx_kl)
 
-            if anchor_slices:
-                anchor_logp_selected = torch.cat(anchor_slices, dim=0).to(device=device, dtype=torch.float32)
-                anc_card_kl_t, anc_tile_kl_t = factorized_anchor_kl(sel_logp, anchor_logp_selected)
+            if has_anc:
+                anc_card_kl_t = fm["anc_card_kl"]
+                anc_tile_kl_t = fm["anc_tile_kl"]
                 anc_card_kl_mean = anc_card_kl_t.mean()
                 anc_tile_kl_mean = anc_tile_kl_t.mean()
                 anchor_kl = anc_card_kl_mean + anc_tile_kl_mean
+                wait_tile_w = float(getattr(cfg, "anchor_wait_tile_kl_weight", 1.0))
+                if wait_tile_w != 1.0 and not use_play_only:
+                    is_tile_play = (sel_actions >= 1) & (sel_actions < 2305)
+                    eff_anc_tile_kl_t = torch.where(
+                        is_tile_play, anc_tile_kl_t, anc_tile_kl_t * wait_tile_w
+                    )
+                else:
+                    eff_anc_tile_kl_t = anc_tile_kl_t
             else:
                 if cfg.anchor_kl_coef > 0 and actor_enabled:
                     raise NonRetryableTrainingError(
@@ -1016,30 +1656,36 @@ def _actor_run_items(
                 anc_card_kl_mean = torch.zeros_like(approx_kl)
                 anc_tile_kl_mean = torch.zeros_like(approx_kl)
                 anchor_kl = torch.zeros_like(approx_kl)
+                eff_anc_tile_kl_t = None
 
             actor_chunk_loss = policy_loss - entropy_term
-            if cfg.reference_kl_coef > 0 and ref_logp_selected is not None:
+            if cfg.reference_kl_coef > 0 and has_ref:
                 actor_chunk_loss = actor_chunk_loss + cfg.reference_kl_coef * ref_kl
-            if cfg.anchor_kl_coef > 0 and anchor_slices:
+            if cfg.anchor_kl_coef > 0 and anchor_slices and eff_anc_tile_kl_t is not None:
                 dz = float(getattr(cfg, "anchor_kl_deadzone", 0.0) or 0.0)
-                eff_anchor_kl = torch.clamp_min(anchor_kl - dz, 0.0) if dz > 0.0 else anchor_kl
+                if getattr(cfg, "anchor_per_frame_deadzone", False):
+                    per_frame_anc = anc_card_kl_t + eff_anc_tile_kl_t
+                    eff_anchor_kl = (
+                        torch.clamp_min(per_frame_anc - dz, 0.0).mean()
+                        if dz > 0.0
+                        else per_frame_anc.mean()
+                    )
+                else:
+                    raw_eff_anc = anc_card_kl_mean + eff_anc_tile_kl_t.mean()
+                    eff_anchor_kl = torch.clamp_min(raw_eff_anc - dz, 0.0) if dz > 0.0 else raw_eff_anc
                 actor_chunk_loss = actor_chunk_loss + cfg.anchor_kl_coef * eff_anchor_kl
             chunk_loss = chunk_loss + actor_chunk_loss * float(c_actor)
 
             grp_samples += c_actor
-            grp_policy_loss += float(policy_loss.detach()) * c_actor
-            grp_entropy += float(entropy_mean.detach()) * c_actor
-            grp_card_entropy += float(card_h_mean.detach()) * c_actor
-            grp_tile_entropy += float(tile_h_mean.detach()) * c_actor
-            grp_approx_kl += float(approx_kl.detach()) * c_actor
-            grp_card_kl += float(card_kl_mean.detach()) * c_actor
-            grp_tile_kl += float(tile_kl_mean.detach()) * c_actor
-            grp_ref_kl += float(ref_kl.detach()) * c_actor
-            grp_anchor_kl += float(anchor_kl.detach()) * c_actor
-            grp_anchor_card_kl += float(anc_card_kl_mean.detach()) * c_actor
-            grp_anchor_tile_kl += float(anc_tile_kl_mean.detach()) * c_actor
-            grp_clip_frac += float(clip_frac.detach()) * c_actor
-            grp_ratio += float(ratio_mean.detach()) * c_actor
+            with torch.no_grad():
+                step_vec = torch.stack((
+                    policy_loss.detach(), entropy_mean.detach(), card_h_mean.detach(),
+                    tile_h_mean.detach(), approx_kl.detach(), card_kl_mean.detach(),
+                    tile_kl_mean.detach(), ref_kl.detach(), anchor_kl.detach(),
+                    anc_card_kl_mean.detach(), anc_tile_kl_mean.detach(),
+                    clip_frac.detach(), ratio_mean.detach(),
+                )).to(torch.float64) * float(c_actor)
+                acc_gpu[:13].add_(step_vec)
 
         c_val = int(critic_mask_np.sum()) if shared_critic else 0
         if shared_critic and c_val > 0:
@@ -1048,14 +1694,14 @@ def _actor_run_items(
             v_ret = torch.as_tensor(ret_np[critic_mask_np], dtype=torch.float32, device=device)
             v_loss = 0.5 * (v_pred - v_ret).square().mean()
             chunk_loss = chunk_loss + cfg.value_coef * v_loss * float(c_val) * val_weight
-            grp_value_loss += float(v_loss.detach()) * c_val
+            acc_gpu[13].add_(v_loss.detach().to(torch.float64) * float(c_val))
             grp_val_samples += c_val
 
         if optimizer is not None:
             backward_loss(chunk_loss, optimizer)
         else:
             (chunk_loss * float(loss_scale)).backward()
-        del chunk_loss, logp, values
+        del chunk_loss, logp, c_card_lp, c_play_tile_lp, values
 
         # Slice next recurrent states only after backward frees forward activations.
         for pos, seg in enumerate(batch_segs):
@@ -1070,23 +1716,24 @@ def _actor_run_items(
                 seg_states.pop(id(seg), None)
         del next_a_det, b_state
 
+    vals_cpu = acc_gpu.tolist()
     return {
         "samples": grp_samples,
         "val_samples": grp_val_samples,
-        "policy_loss": grp_policy_loss,
-        "value_loss": grp_value_loss,
-        "entropy": grp_entropy,
-        "card_entropy": grp_card_entropy,
-        "tile_entropy": grp_tile_entropy,
-        "approx_kl": grp_approx_kl,
-        "card_kl": grp_card_kl,
-        "tile_kl": grp_tile_kl,
-        "ref_kl": grp_ref_kl,
-        "anchor_kl": grp_anchor_kl,
-        "anchor_card_kl": grp_anchor_card_kl,
-        "anchor_tile_kl": grp_anchor_tile_kl,
-        "clip_frac": grp_clip_frac,
-        "ratio": grp_ratio,
+        "policy_loss": vals_cpu[0],
+        "value_loss": vals_cpu[13],
+        "entropy": vals_cpu[1],
+        "card_entropy": vals_cpu[2],
+        "tile_entropy": vals_cpu[3],
+        "approx_kl": vals_cpu[4],
+        "card_kl": vals_cpu[5],
+        "tile_kl": vals_cpu[6],
+        "ref_kl": vals_cpu[7],
+        "anchor_kl": vals_cpu[8],
+        "anchor_card_kl": vals_cpu[9],
+        "anchor_tile_kl": vals_cpu[10],
+        "clip_frac": vals_cpu[11],
+        "ratio": vals_cpu[12],
         "init_errs": init_errs,
     }
 
@@ -1117,10 +1764,20 @@ def _build_actor_logp_cache(
     errors = []
     try:
         with ctx, torch.inference_mode():
+            use_play_only_cache = bool(getattr(cfg, "play_only_placement", False)) and hasattr(raw_model, "learned_placement")
+            use_compact_cache = use_play_only_cache and hasattr(raw_model, "forward_state_compact")
             cache_batch = (
-                max(16, int(cfg.critic_batch_size or 16))
-                if (rollout_check is None and model_device.type == "cuda")
+                max(128, int(cfg.critic_batch_size or 32))
+                if ((rollout_check is None or use_play_only_cache) and model_device.type == "cuda")
                 else max(1, cfg.actor_batch_size)
+            )
+            cache_chunk = max(512, int(cfg.tbptt_chunk)) if model_device.type == "cuda" else max(1, cfg.tbptt_chunk)
+            use_fp32_cache = (
+                use_compact_cache
+                or (
+                    store_device.type == "cuda"
+                    and torch.cuda.mem_get_info(store_device)[0] > 8 * 1024**3
+                )
             )
             for left in range(0, len(order), cache_batch):
                 batch_segs = order[left : left + cache_batch]
@@ -1133,55 +1790,154 @@ def _build_actor_logp_cache(
                 state = rebind_memory(stack_memories(h0s, device=model_device), raw_model)
                 last_needed = max(int(np.flatnonzero(s["actor_mask"])[-1]) + 1 for s in batch_segs)
                 seg_chunks = [[] for _ in batch_segs]
-                for start in range(0, last_needed, max(1, cfg.tbptt_chunk)):
-                    end = min(last_needed, start + max(1, cfg.tbptt_chunk))
+                seg_tile_chunks = [[] for _ in batch_segs] if use_compact_cache else None
+                for start in range(0, last_needed, cache_chunk):
+                    end = min(last_needed, start + cache_chunk)
                     ht, et, emt, tmt, hdt, _ = _adapt_segment_batch(
                         batch_segs, adapter, start=start, end=end, device=model_device, hand_indices=hand_indices
                     )
-                    legal_np = np.zeros((len(batch_segs), end - start, action_count), dtype=bool)
-                    legal_np[..., 0] = True
+                    lt_c = _gpu_legal_batch(batch_segs, start, end, model_device, action_count)
+                    legal_np = None if lt_c is not None else np.zeros((len(batch_segs), end - start, action_count), dtype=bool)
+                    if legal_np is not None:
+                        legal_np[..., 0] = True
+                    non_act_np = np.zeros((len(batch_segs), end - start), dtype=bool)
+                    play_mask_np = np.zeros((len(batch_segs), end - start), dtype=bool) if use_play_only_cache else None
+                    play_slots_np = np.zeros((len(batch_segs), end - start), dtype=np.int64) if use_play_only_cache else None
+                    seg_play_counts = [0] * len(batch_segs)
                     for pos, seg in enumerate(batch_segs):
                         if start < len(seg["legal_masks"]):
                             seg_end = min(len(seg["legal_masks"]), end)
                             span = seg_end - start
-                            seg_legal = seg["legal_masks"][start:seg_end].copy()
-                            skip_tile = ~seg["actor_mask"][start:seg_end]
-                            if skip_tile.any():
-                                seg_legal[skip_tile, 1:] = False
-                                seg_legal[skip_tile, 0] = True
-                            legal_np[pos, :span] = seg_legal
-                    lt = torch.as_tensor(legal_np, device=model_device)
-                    with _amp_context(model_device, cfg.precision):
-                        logp, _, state = model.forward_state(
-                            ht, et, emt, lt, state=state, hand_card_ids=hdt, time_mask=tmt, compute_value=False
-                        )
-                    state = raw_model.detach_state(state)
-                    for pos, seg in enumerate(batch_segs):
-                        if start < len(seg["raw_obs"]):
-                            seg_end = min(len(seg["raw_obs"]), end)
-                            m_slice = seg["actor_mask"][start:seg_end]
-                            if m_slice.any():
-                                ref_t = logp[pos, : seg_end - start][
-                                    torch.as_tensor(m_slice, device=model_device)
-                                ]
-                                if rollout_check is not None:
-                                    selected = torch.as_tensor(seg["actions"][start:seg_end][m_slice],
-                                                               device=model_device, dtype=torch.long)
-                                    old = torch.as_tensor(seg["old_log_probs"][start:seg_end][m_slice],
-                                                          device=model_device, dtype=torch.float32)
-                                    errors.append((ref_t.gather(1, selected[:, None]).squeeze(1) - old).abs().amax())
-                                use_fp32_cache = (
-                                    store_device.type == "cuda"
-                                    and torch.cuda.mem_get_info(store_device)[0] > 4 * 1024**3
-                                )
-                                ref_t = ref_t.float() if use_fp32_cache else ref_t.to(torch.float16)
-                                if store_device.type == "cuda":
-                                    seg_chunks[pos].append(ref_t.to(device=store_device, non_blocking=True))
-                                else:
-                                    seg_chunks[pos].append(ref_t.cpu())
+                            m_act = seg["actor_mask"][start:seg_end]
+                            skip_tile = ~m_act
+                            non_act_np[pos, :span] = skip_tile
+                            if legal_np is not None:
+                                seg_legal = seg["legal_masks"][start:seg_end].copy()
+                                if skip_tile.any():
+                                    seg_legal[skip_tile, 1:] = False
+                                    seg_legal[skip_tile, 0] = True
+                                legal_np[pos, :span] = seg_legal
+                            if use_play_only_cache:
+                                act_sl = seg["actions"][start:seg_end]
+                                pm = m_act & (act_sl >= 1) & (act_sl < 2305)
+                                play_mask_np[pos, :span] = pm
+                                p_cnt = int(pm.sum())
+                                seg_play_counts[pos] = p_cnt
+                                if p_cnt > 0:
+                                    play_slots_np[pos, :span] = np.where(pm, (act_sl - 1) // 576, 0)
+                    if lt_c is not None:
+                        lt = lt_c
+                        if non_act_np.any():
+                            lt = lt.clone()
+                            na_t = torch.as_tensor(non_act_np, device=model_device)
+                            lt[na_t, 1:] = False
+                            lt[na_t, 0] = True
+                    else:
+                        lt = torch.as_tensor(legal_np, device=model_device)
+                    if use_compact_cache:
+                        pm_t = torch.as_tensor(play_mask_np, device=model_device)
+                        ps_t = torch.as_tensor(play_slots_np, dtype=torch.long, device=model_device)
+                        with _amp_context(model_device, cfg.precision):
+                            c_lp, _, p_tile_lp, _, _, state = raw_model.forward_state_compact(
+                                ht, et, emt, lt, state=state, hand_card_ids=hdt, time_mask=tmt,
+                                compute_value=False, play_mask=pm_t, play_slots=ps_t,
+                            )
+                        state = raw_model.detach_state(state)
+                        p_cursor = 0
+                        for pos, seg in enumerate(batch_segs):
+                            if start < len(seg["raw_obs"]):
+                                seg_end = min(len(seg["raw_obs"]), end)
+                                m_slice = seg["actor_mask"][start:seg_end]
+                                p_cnt = seg_play_counts[pos]
+                                tile_sl = p_tile_lp[p_cursor : p_cursor + p_cnt]
+                                p_cursor += p_cnt
+                                if m_slice.any():
+                                    card_sl = c_lp[pos, : seg_end - start][
+                                        torch.as_tensor(m_slice, device=model_device)
+                                    ]
+                                    if rollout_check is not None:
+                                        selected = torch.as_tensor(
+                                            seg["actions"][start:seg_end][m_slice],
+                                            device=model_device, dtype=torch.long,
+                                        )
+                                        old = torch.as_tensor(
+                                            seg["old_log_probs"][start:seg_end][m_slice],
+                                            device=model_device, dtype=torch.float32,
+                                        )
+                                        macro_i = torch.where(
+                                            selected == 0,
+                                            torch.zeros_like(selected),
+                                            torch.where(
+                                                selected < 2305,
+                                                1 + torch.div(selected - 1, 576, rounding_mode="floor"),
+                                                5 + (selected - 2305),
+                                            ),
+                                        )
+                                        chosen_lp = card_sl.gather(-1, macro_i[:, None]).squeeze(-1)
+                                        if p_cnt > 0:
+                                            p_idx = torch.nonzero(
+                                                (selected >= 1) & (selected < 2305), as_tuple=False
+                                            ).squeeze(-1)
+                                            t_idx = (selected[p_idx] - 1) % 576
+                                            chosen_lp = chosen_lp.index_add(
+                                                0, p_idx, tile_sl.gather(-1, t_idx[:, None]).squeeze(-1)
+                                            )
+                                        errors.append((chosen_lp - old).abs().amax())
+                                    card_out = card_sl.float() if use_fp32_cache else card_sl.to(torch.float16)
+                                    tile_out = tile_sl.float() if use_fp32_cache else tile_sl.to(torch.float16)
+                                    if store_device.type == "cuda":
+                                        seg_chunks[pos].append(card_out.to(device=store_device, non_blocking=True))
+                                        if p_cnt > 0:
+                                            seg_tile_chunks[pos].append(tile_out.to(device=store_device, non_blocking=True))
+                                    else:
+                                        seg_chunks[pos].append(card_out.cpu())
+                                        if p_cnt > 0:
+                                            seg_tile_chunks[pos].append(tile_out.cpu())
+                    else:
+                        c_place_kwargs: dict[str, Any] = {}
+                        if use_play_only_cache:
+                            c_place_kwargs = {
+                                "placement_mask": torch.as_tensor(play_mask_np, device=model_device),
+                                "placement_slots": torch.as_tensor(play_slots_np, dtype=torch.long, device=model_device),
+                                "allow_selective_placement": True,
+                            }
+                        with _amp_context(model_device, cfg.precision):
+                            logp, _, state = model.forward_state(
+                                ht, et, emt, lt, state=state, hand_card_ids=hdt, time_mask=tmt, compute_value=False,
+                                **c_place_kwargs,
+                            )
+                        state = raw_model.detach_state(state)
+                        for pos, seg in enumerate(batch_segs):
+                            if start < len(seg["raw_obs"]):
+                                seg_end = min(len(seg["raw_obs"]), end)
+                                m_slice = seg["actor_mask"][start:seg_end]
+                                if m_slice.any():
+                                    ref_t = logp[pos, : seg_end - start][
+                                        torch.as_tensor(m_slice, device=model_device)
+                                    ]
+                                    if rollout_check is not None:
+                                        selected = torch.as_tensor(seg["actions"][start:seg_end][m_slice],
+                                                                   device=model_device, dtype=torch.long)
+                                        old = torch.as_tensor(seg["old_log_probs"][start:seg_end][m_slice],
+                                                              device=model_device, dtype=torch.float32)
+                                        errors.append((ref_t.gather(1, selected[:, None]).squeeze(1) - old).abs().amax())
+                                    ref_t = ref_t.float() if use_fp32_cache else ref_t.to(torch.float16)
+                                    if store_device.type == "cuda":
+                                        seg_chunks[pos].append(ref_t.to(device=store_device, non_blocking=True))
+                                    else:
+                                        seg_chunks[pos].append(ref_t.cpu())
                 for pos, seg in enumerate(batch_segs):
                     if seg_chunks[pos]:
-                        cache_per_seg[id(seg)] = torch.cat(seg_chunks[pos], dim=0)
+                        if use_compact_cache:
+                            c_cat = torch.cat(seg_chunks[pos], dim=0)
+                            t_cat = (
+                                torch.cat(seg_tile_chunks[pos], dim=0)
+                                if seg_tile_chunks[pos]
+                                else c_cat.new_zeros((0, 576))
+                            )
+                            cache_per_seg[id(seg)] = (c_cat, t_cat)
+                        else:
+                            cache_per_seg[id(seg)] = torch.cat(seg_chunks[pos], dim=0)
             if errors:
                 max_error = float(torch.stack(errors).amax())
                 rollout_check.append(max_error)
@@ -1235,7 +1991,8 @@ def _run_actor_optimization(
     ref_cache_per_seg: dict[int, torch.Tensor] | None = None
     ref_time = 0.0
     initial_logp_errors: list[float] = []
-    if actor_enabled and cfg.cache_reference and cfg.reference_kl_coef > 0:
+    need_ref_dist = _cfg_needs_reference_dist(cfg, lr_controller)
+    if actor_enabled and cfg.cache_reference and need_ref_dist and behavior is not None:
         t0 = time.perf_counter()
         ref_cache_per_seg = _build_actor_logp_cache(
             behavior,
@@ -1281,8 +2038,12 @@ def _run_actor_optimization(
     grad_norms: list[float] = []
 
     seg_actor_prefix: dict[int, np.ndarray] = {}
+    seg_play_prefix: dict[int, np.ndarray] = {}
     for seg in segments:
-        seg_actor_prefix[id(seg)] = np.cumsum(seg["actor_mask"].astype(np.int64))
+        am = seg["actor_mask"]
+        acts = seg["actions"]
+        seg_actor_prefix[id(seg)] = np.cumsum(am.astype(np.int64))
+        seg_play_prefix[id(seg)] = np.cumsum((am & (acts >= 1) & (acts < 2305)).astype(np.int64))
 
     mask_key = "actor_mask" if actor_enabled else "critic_mask"
     seg_last = {
@@ -1295,7 +2056,7 @@ def _run_actor_optimization(
         for s in segments
     }
     need_inline_behavior = (
-        actor_enabled and ref_cache_per_seg is None and cfg.reference_kl_coef > 0 and behavior is not None
+        actor_enabled and ref_cache_per_seg is None and need_ref_dist and behavior is not None
     )
     peer_capable = (
         peer_actor is not None
@@ -1313,6 +2074,7 @@ def _run_actor_optimization(
             tbptt_chunk=0 if cfg.full_episode_bptt else cfg.tbptt_chunk,
             effective_batch_samples=cfg.actor_effective_batch_size,
             rng=rng,
+            merge_small_tail_group=bool(getattr(cfg, "merge_small_tail_group", False)),
         )
         if not groups:
             break
@@ -1391,6 +2153,7 @@ def _run_actor_optimization(
                                     hand_indices=hand_indices,
                                     ref_cache_per_seg=ref_cache_per_seg,
                                     anchor_cache_per_seg=anchor_cache_per_seg,
+                                    seg_play_prefix=seg_play_prefix,
                                     shared_critic=shared_critic,
                                     actor_enabled=actor_enabled,
                                     val_weight=val_weight,
@@ -1403,28 +2166,32 @@ def _run_actor_optimization(
 
                 thread = threading.Thread(target=run_peer)
                 thread.start()
-                m_ctx = torch.cuda.device(device) if device.type == "cuda" else nullcontext()
-                with m_ctx:
-                    main_out = _actor_run_items(
-                        actor,
-                        behavior,
-                        actor_optimizer,
-                        adapter,
-                        primary_items,
-                        primary_states,
-                        seg_last,
-                        seg_actor_prefix,
-                        cfg,
-                        device=device,
-                        hand_indices=hand_indices,
-                        ref_cache_per_seg=ref_cache_per_seg,
-                        anchor_cache_per_seg=anchor_cache_per_seg,
-                        shared_critic=shared_critic,
-                        actor_enabled=actor_enabled,
-                        val_weight=val_weight,
-                        check_init_logp=check_init_logp,
-                    )
-                thread.join()
+                try:
+                    m_ctx = torch.cuda.device(device) if device.type == "cuda" else nullcontext()
+                    with m_ctx:
+                        main_out = _actor_run_items(
+                            actor,
+                            behavior,
+                            actor_optimizer,
+                            adapter,
+                            primary_items,
+                            primary_states,
+                            seg_last,
+                            seg_actor_prefix,
+                            cfg,
+                            device=device,
+                            hand_indices=hand_indices,
+                            ref_cache_per_seg=ref_cache_per_seg,
+                            anchor_cache_per_seg=anchor_cache_per_seg,
+                            seg_play_prefix=seg_play_prefix,
+                            shared_critic=shared_critic,
+                            actor_enabled=actor_enabled,
+                            val_weight=val_weight,
+                            check_init_logp=check_init_logp,
+                            force_need_ref=need_ref_dist,
+                        )
+                finally:
+                    thread.join()
                 if peer_err:
                     raise peer_err[0]
                 _reduce_peer_grads(raw_actor, raw_peer, device, peer_device)
@@ -1462,10 +2229,12 @@ def _run_actor_optimization(
                     hand_indices=hand_indices,
                     ref_cache_per_seg=ref_cache_per_seg,
                     anchor_cache_per_seg=anchor_cache_per_seg,
+                    seg_play_prefix=seg_play_prefix,
                     shared_critic=shared_critic,
                     actor_enabled=actor_enabled,
                     val_weight=val_weight,
                     check_init_logp=check_init_logp,
+                    force_need_ref=need_ref_dist,
                 )
                 grp_samples = main_out["samples"]
                 grp_val_samples = main_out["val_samples"]
@@ -1627,11 +2396,20 @@ def _critic_run_items(
     precision: str,
     loss_scale: float = 1.0,
     hand_indices: np.ndarray | None = None,
-) -> tuple[int, float]:
+    use_hl_gauss: bool = True,
+    short_coef: float = 0.25,
+) -> tuple[int, float, float]:
     """Run forward/backward on a list of `(segs, start, end, eff_max)` items on `device`."""
     samples = 0
-    sum_loss = 0.0
+    sum_mse_t = torch.zeros((), dtype=torch.float64, device=device)
+    sum_obj_t = torch.zeros((), dtype=torch.float64, device=device)
     raw_model = model.module if hasattr(model, "module") else model
+    dev_key = str(device)
+    can_dual_hl = (
+        bool(use_hl_gauss)
+        and bool(getattr(raw_model, "use_dual_distributional_head", False))
+        and hasattr(raw_model, "critic_dual_head")
+    )
     for batch_segs, start, end, eff_max in items:
         b_key = tuple(id(s) for s in batch_segs)
         if b_key not in batch_states:
@@ -1655,10 +2433,13 @@ def _critic_run_items(
         span_max = end - start
         mask_np = np.zeros((len(batch_segs), span_max), dtype=bool)
         ret_np = np.zeros((len(batch_segs), span_max), dtype=np.float32)
+        short_np = np.zeros((len(batch_segs), span_max), dtype=np.float32) if can_dual_hl else None
         use_priv = bool(batch_segs) and all(s.get("enemy_priv") is not None for s in batch_segs)
+        ep_rows = [s.get("_enemy_priv_cache", {}).get(dev_key) for s in batch_segs] if use_priv else []
+        ep_from_gpu = use_priv and all(r is not None for r in ep_rows)
         priv_np = (
             np.zeros((len(batch_segs), span_max, batch_segs[0]["enemy_priv"].shape[-1]), dtype=np.int32)
-            if use_priv
+            if (use_priv and not ep_from_gpu)
             else None
         )
         for pos, seg in enumerate(batch_segs):
@@ -1667,41 +2448,93 @@ def _critic_run_items(
                 span = seg_end - start
                 mask_np[pos, :span] = seg["critic_mask"][start:seg_end]
                 ret_np[pos, :span] = seg["returns"][start:seg_end]
+                if short_np is not None:
+                    s_arr = seg.get("short_returns")
+                    short_np[pos, :span] = (s_arr if s_arr is not None else seg["returns"])[start:seg_end]
                 if priv_np is not None:
                     priv_np[pos, :span] = seg["enemy_priv"][start:seg_end]
 
+        opp_ctx_t = torch.as_tensor(
+            np.stack([_segment_opp_context(s) for s in batch_segs]),
+            dtype=torch.float32,
+            device=device,
+        )
         c_cnt = int(mask_np.sum())
         if c_cnt == 0:
             with torch.no_grad(), _amp_context(device, precision):
-                _, next_c = model.forward_state(ht, et, emt, state=c_state, time_mask=tmt)
+                _, next_c = model.forward_state(ht, et, emt, state=c_state, time_mask=tmt, opp_context=opp_ctx_t)
             if end >= eff_max:
                 batch_states.pop(b_key, None)
             else:
                 batch_states[b_key] = raw_model.detach_state(next_c)
             continue
 
-        ep_t = torch.as_tensor(priv_np, device=device) if priv_np is not None else None
-        with _amp_context(device, precision):
-            values, next_c = model.forward_state(
-                ht, et, emt, state=c_state, time_mask=tmt, enemy_priv=ep_t
-            )
-        if end >= eff_max:
-            batch_states.pop(b_key, None)
+        if ep_from_gpu:
+            lengths = [max(0, min(end, int(r.shape[0])) - start) for r in ep_rows]
+            if min(lengths) == span_max:
+                ep_t = torch.stack([r[start:end] for r in ep_rows], dim=0)
+            else:
+                ep_t = torch.zeros((len(ep_rows), span_max, ep_rows[0].shape[-1]), dtype=torch.int32, device=device)
+                for pos, (r, ln) in enumerate(zip(ep_rows, lengths, strict=True)):
+                    if ln > 0:
+                        ep_t[pos, :ln] = r[start : start + ln]
         else:
-            batch_states[b_key] = raw_model.detach_state(next_c)
+            ep_t = torch.as_tensor(priv_np, device=device) if priv_np is not None else None
 
         val_mask = torch.as_tensor(mask_np, device=device)
-        v_pred = values[val_mask].float()
         v_ret = torch.as_tensor(ret_np[mask_np], dtype=torch.float32, device=device)
-        v_loss = 0.5 * (v_pred - v_ret).square().mean()
-        loss_scaled = v_loss * float(c_cnt)
+        if can_dual_hl:
+            with _amp_context(device, precision):
+                (values, logits_l, phi_t, v_short), next_c = model.forward_state(
+                    ht,
+                    et,
+                    emt,
+                    state=c_state,
+                    time_mask=tmt,
+                    enemy_priv=ep_t,
+                    opp_context=opp_ctx_t,
+                    return_aux=True,
+                )
+            if end >= eff_max:
+                batch_states.pop(b_key, None)
+            else:
+                batch_states[b_key] = raw_model.detach_state(next_c)
+            v_short_ret = (
+                torch.as_tensor(short_np[mask_np], dtype=torch.float32, device=device)
+                if short_np is not None
+                else None
+            )
+            v_obj, v_mse = raw_model.critic_dual_head.compute_loss(
+                values[val_mask],
+                logits_l[val_mask],
+                phi_t[val_mask],
+                v_short[val_mask],
+                v_ret,
+                v_short_ret,
+                short_coef=float(short_coef),
+            )
+        else:
+            with _amp_context(device, precision):
+                values, next_c = model.forward_state(
+                    ht, et, emt, state=c_state, time_mask=tmt, enemy_priv=ep_t, opp_context=opp_ctx_t
+                )
+            if end >= eff_max:
+                batch_states.pop(b_key, None)
+            else:
+                batch_states[b_key] = raw_model.detach_state(next_c)
+            v_pred = values[val_mask].float()
+            v_mse = 0.5 * (v_pred - v_ret).square().mean()
+            v_obj = v_mse
+
+        loss_scaled = v_obj * float(c_cnt)
         if optimizer is not None:
             backward_loss(loss_scaled, optimizer)
         else:
             (loss_scaled * float(loss_scale)).backward()
         samples += c_cnt
-        sum_loss += float(v_loss.detach()) * c_cnt
-    return samples, sum_loss
+        sum_mse_t = sum_mse_t + v_mse.detach().to(torch.float64) * float(c_cnt)
+        sum_obj_t = sum_obj_t + v_obj.detach().to(torch.float64) * float(c_cnt)
+    return samples, float(sum_mse_t.item()), float(sum_obj_t.item())
 
 
 def _run_critic_optimization(
@@ -1735,8 +2568,11 @@ def _run_critic_optimization(
     overflow_steps = 0
     critic_samples = 0
     sum_value_loss = 0.0
+    sum_critic_obj = 0.0
     grad_norms: list[float] = []
     scaler = getattr(critic_optimizer, "amp_scaler", None)
+    use_hl_gauss = bool(getattr(cfg, "critic_hl_gauss", True))
+    short_coef = float(getattr(cfg, "critic_short_coef", 0.25) or 0.0)
 
     for _epoch in range(cfg.critic_epochs):
         groups = _build_microbatch_groups(
@@ -1763,7 +2599,7 @@ def _run_critic_optimization(
 
             if peer_critic is not None and peer_device is not None and peer_items:
                 peer_critic.zero_grad(set_to_none=True)
-                peer_out: dict[str, float | int] = {"samples": 0, "loss": 0.0}
+                peer_out: dict[str, float | int] = {"samples": 0, "loss": 0.0, "obj": 0.0}
                 peer_err: list[BaseException] = []
                 peer_scale = float(scaler.get_scale()) if scaler is not None and scaler.is_enabled() else 1.0
 
@@ -1776,7 +2612,7 @@ def _run_critic_optimization(
                     try:
                         p_ctx = torch.cuda.device(peer_device) if peer_device.type == "cuda" else nullcontext()
                         with p_ctx:
-                            s_p, l_p = _critic_run_items(
+                            s_p, l_p, o_p = _critic_run_items(
                                 peer_critic,
                                 None,
                                 adapter,
@@ -1786,9 +2622,12 @@ def _run_critic_optimization(
                                 precision=cfg.precision,
                                 loss_scale=p_scale,
                                 hand_indices=hand_indices,
+                                use_hl_gauss=use_hl_gauss,
+                                short_coef=short_coef,
                             )
                         out_buf["samples"] = s_p
                         out_buf["loss"] = l_p
+                        out_buf["obj"] = o_p
                     except BaseException as exc:  # pragma: no cover - re-raised on main thread
                         err_buf.append(exc)
 
@@ -1796,7 +2635,7 @@ def _run_critic_optimization(
                 thread.start()
                 m_ctx = torch.cuda.device(device) if device.type == "cuda" else nullcontext()
                 with m_ctx:
-                    grp_s_main, grp_loss_main = _critic_run_items(
+                    grp_s_main, grp_loss_main, grp_obj_main = _critic_run_items(
                         critic,
                         critic_optimizer,
                         adapter,
@@ -1805,6 +2644,8 @@ def _run_critic_optimization(
                         device=device,
                         precision=cfg.precision,
                         hand_indices=hand_indices,
+                        use_hl_gauss=use_hl_gauss,
+                        short_coef=short_coef,
                     )
                 thread.join()
                 if peer_err:
@@ -1812,8 +2653,9 @@ def _run_critic_optimization(
                 _reduce_peer_grads(raw_critic, raw_peer, device, peer_device)
                 grp_samples = grp_s_main + int(peer_out["samples"])
                 grp_loss = grp_loss_main + float(peer_out["loss"])
+                grp_obj = grp_obj_main + float(peer_out["obj"])
             else:
-                grp_samples, grp_loss = _critic_run_items(
+                grp_samples, grp_loss, grp_obj = _critic_run_items(
                     critic,
                     critic_optimizer,
                     adapter,
@@ -1822,6 +2664,8 @@ def _run_critic_optimization(
                     device=device,
                     precision=cfg.precision,
                     hand_indices=hand_indices,
+                    use_hl_gauss=use_hl_gauss,
+                    short_coef=short_coef,
                 )
 
             if grp_samples == 0:
@@ -1841,6 +2685,7 @@ def _run_critic_optimization(
             critic_steps += 1
             critic_samples += grp_samples
             sum_value_loss += grp_loss
+            sum_critic_obj += grp_obj
             grad_norms.append(float(grad_norm))
 
     return {
@@ -1850,6 +2695,7 @@ def _run_critic_optimization(
         "critic_update_seconds": time.perf_counter() - began,
         "metrics": {
             "value_loss": sum_value_loss / float(max(1, critic_samples)) if critic_samples else 0.0,
+            "critic_dist_loss": sum_critic_obj / float(max(1, critic_samples)) if critic_samples else 0.0,
             "critic_grad_norm": float(np.mean(grad_norms)) if grad_norms else 0.0,
         },
     }
@@ -1877,6 +2723,7 @@ def optimize_state_separate(
     anchor_device: torch.device | str | None = None,
     actor_enabled: bool = True,
     lr_controller=None,
+    critic_extra_segments: list[dict] | None = None,
 ) -> dict:
     """Run full v3 PPO optimization with separate/concurrent Actor and Critic updates."""
     actor_device = torch.device(actor_device)
@@ -1904,6 +2751,10 @@ def optimize_state_separate(
         critic_gae_lambda=cfg.critic_gae_lambda,
         choice_only=cfg.actor_choice_only,
         critic_warmup=not actor_enabled,
+        per_role_advantage_norm=bool(getattr(cfg, "per_role_advantage_norm", False)),
+        upgo_coef=float(getattr(cfg, "upgo_coef", 0.0) or 0.0),
+        critic_mc_mix=float(getattr(cfg, "critic_mc_mix", 0.0) or 0.0),
+        critic_short_gamma=float(getattr(cfg, "critic_short_gamma", 0.975) or 0.975),
     )
 
     anchor_cache_per_seg: dict[int, torch.Tensor] | None = None
@@ -1929,7 +2780,14 @@ def optimize_state_separate(
                 expected_rows = int(seg["actor_mask"].sum())
                 if expected_rows > 0:
                     cached_t = anchor_cache_per_seg.get(id(seg))
-                    if cached_t is None or cached_t.shape != (expected_rows, 2307):
+                    if isinstance(cached_t, tuple):
+                        expected_plays = int((seg["actor_mask"] & (seg["actions"] >= 1) & (seg["actions"] < 2305)).sum())
+                        if cached_t[0].shape != (expected_rows, 7) or cached_t[1].shape != (expected_plays, 576):
+                            raise NonRetryableTrainingError(
+                                f"Compact anchor cache mismatch: expected ({expected_rows}, 7)/({expected_plays}, 576), "
+                                f"got {tuple(cached_t[0].shape)}/{tuple(cached_t[1].shape)}"
+                            )
+                    elif cached_t is None or cached_t.shape != (expected_rows, 2307):
                         raise NonRetryableTrainingError(
                             f"Anchor cache coverage mismatch: expected ({expected_rows}, 2307), "
                             f"got {None if cached_t is None else tuple(cached_t.shape)}"
@@ -1958,6 +2816,7 @@ def optimize_state_separate(
             "value_loss": actor_result["metrics"].get("shared_value_loss", 0.0),
             "critic_grad_norm": actor_result["metrics"]["actor_grad_norm"],
             "explained_variance": targets_info["explained_variance"],
+            "ev_mc": targets_info.get("ev_mc", float("nan")),
             "advantage_std": targets_info["advantage_std"],
         }
         metrics["loss"] = (
@@ -1982,6 +2841,8 @@ def optimize_state_separate(
     concurrent = critic_device != actor_device
     critic_done_event = threading.Event() if concurrent else None
 
+    critic_train_segments = list(segments) + list(critic_extra_segments) if critic_extra_segments else segments
+
     def run_critic():
         try:
             c_ctx = torch.cuda.device(critic_device) if critic_device.type == "cuda" else nullcontext()
@@ -1991,7 +2852,7 @@ def optimize_state_separate(
                         critic,
                         critic_optimizer,
                         adapter,
-                        segments,
+                        critic_train_segments,
                         cfg,
                         device=critic_device,
                         rng=critic_rng,
@@ -2086,6 +2947,13 @@ def optimize_state_separate(
         **actor_result["metrics"],
         **critic_out["metrics"],
         "explained_variance": targets_info["explained_variance"],
+        "ev_mc": targets_info.get("ev_mc", float("nan")),
+        "role_explained_variance": targets_info.get("role_explained_variance", {}),
+        "role_ev_mc": targets_info.get("role_ev_mc", {}),
+        "role_mc_bias": targets_info.get("role_mc_bias", {}),
+        "role_mc_bias_span": targets_info.get("role_mc_bias_span", 0.0),
+        "phase_ev_mc": targets_info.get("phase_ev_mc", {}),
+        "critic_replay_segments": len(critic_extra_segments) if critic_extra_segments else 0,
         "advantage_std": targets_info["advantage_std"],
     }
     combined_metrics["loss"] = (

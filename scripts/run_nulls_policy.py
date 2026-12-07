@@ -22,7 +22,7 @@ import numpy as np
 import torch
 
 from run_nulls_dryrun import build_policy_inference
-from cr_rl.client.adb_actions import ActionObservation,AdbActionBridge,mumu_900x1600_calibration
+from cr_rl.client.adb_actions import ActionObservation,AdbActionBridge,mumu_scaled_calibration
 from cr_rl.client.nulls_reader import (NullsMemoryReader, NotInBattleError, ReadBudgetExceededError,
                                        resolve_pid_and_libg_base)
 from cr_rl.client.persistent_memory import PersistentAdbMemReader,UnmappedGamePageError
@@ -37,6 +37,7 @@ from cr_rl.client.runtime import prepare_private_device
 from cr_rl.client.menu_navigation import guarded_tap, ensure_lobby
 from cr_rl.client.rl_recording import (CONTRACT, actor_fingerprint, atomic_json,
                                        record_terminal, set_result, export_episode, sha256_file)
+from cr_rl.checkpoint_io import load_checkpoint, resolve_checkpoint_path, save_safetensors_checkpoint
 from cr_rl.training.awbc_inbox import exclusive_lock
 
 
@@ -45,13 +46,12 @@ from cr_rl.training.awbc_inbox import exclusive_lock
 # All 16 trained CrForge Heroes (GiantHero, WizardHero, MiniPekkaHero, DarkPrinceHero, KnightHero, etc.),
 # trained Evolutions, and trained Towers (ChefTower, TowerCannoneer, TowerKnifeThrower) keep exact IDs!
 NULLS_OOD_ALIASES: dict[str, str] = {
-    'CannoneerTower': 'TowerCannoneer',
-    'DaggerDuchessTower': 'TowerKnifeThrower',
+    'CannoneerTower': 'Cannoneer',
+    'DaggerDuchessTower': 'DaggerDuchess',
     'GoblinQueenTower': 'KingTower',
     'GoblinQueenTowerTopCharacter': 'KingTower',
     'GoblinQueenSecondaryTower': 'PrincessTower',
     'GoblinQueenSecondaryTowerProjectile': 'TowerPrincessProjectile',
-    'Ronin': 'Prince',
     'MinionGiant': 'MegaMinion',
     'ElectroWizardHero': 'ElectroWizard',
     'IceWizardHero': 'IceWizard',
@@ -61,8 +61,6 @@ NULLS_OOD_ALIASES: dict[str, str] = {
     'Princess_EV1': 'Princess',
     'Princess_EV1_Projectile': 'PrincessProjectile',
     'Princess_EV1_FreezeProjectile': 'PrincessProjectile',
-    'MinionHorde_EV1': 'Minion',
-    'Giant_EV1': 'Giant',
 }
 
 
@@ -91,6 +89,10 @@ def parse_args(argv=None):
     p.add_argument('--play-threshold',type=float,default=.45)
     p.add_argument('--slot-threshold',type=float,default=.28)
     p.add_argument('--tile-temperature',type=float,default=0.0)
+    p.add_argument('--head-temperature',type=float,default=1.0,
+                   help='Pure model logit temperature for [WAIT, slot0..3, abil0..1] in pure_factorized_sample (default 1.0)')
+    p.add_argument('--min-slot-prob',type=float,default=0.0,
+                   help='Fold < min_slot_prob non-wait macro probabilities into WAIT below 9.5 elixir (default 0.0)')
     p.add_argument('--enable-abilities', action=argparse.BooleanOptionalAction, default=None,
                    help='Enable skill actions (automatic for a matching calibrated device)')
     p.add_argument('--ood-aliases',dest='ood_aliases',action='store_true',default=True,
@@ -119,8 +121,11 @@ def parse_args(argv=None):
         p.error('Specify --out or --out-root')
     if a.auto_battle and not a.execute:
         p.error('--auto-battle requires --execute')
-    if not (0 <= a.play_threshold <= 1 and 0 <= a.slot_threshold <= 1 and np.isfinite(a.tile_temperature) and a.tile_temperature >= 0):
-        p.error('Invalid confidence threshold or tile temperature')
+    if not (0 <= a.play_threshold <= 1 and 0 <= a.slot_threshold <= 1
+            and np.isfinite(a.tile_temperature) and a.tile_temperature >= 0
+            and np.isfinite(a.head_temperature) and a.head_temperature >= 0
+            and np.isfinite(a.min_slot_prob) and 0 <= a.min_slot_prob < 0.5):
+        p.error('Invalid confidence threshold or temperature')
     if not 0<a.seconds<=600 or not 0<a.max_plays<=100 or not 0<a.max_state_age<=.4:
         p.error('Use 0..600 seconds, 1..100 plays, and freshness <=400ms')
     return a
@@ -130,7 +135,8 @@ class PolicyRuntime:
     """Model and static tables for a frozen Actor. Match state is reset for each run."""
 
     def __init__(self, args, checkpoint_sha=None):
-        self.checkpoint = args.checkpoint.resolve(strict=True)
+        self.checkpoint = resolve_checkpoint_path(args.checkpoint).resolve(strict=True)
+        args.checkpoint = self.checkpoint
         self.checkpoint_stat = self.checkpoint.stat()
         self.checkpoint_sha = checkpoint_sha or sha256_file(self.checkpoint)
         self.source_archive = None
@@ -151,12 +157,13 @@ class PolicyRuntime:
             return
 
         torch.set_num_threads(2)
-        checkpoint = torch.load(self.checkpoint, map_location='cpu', weights_only=False, mmap=True)
+        checkpoint = load_checkpoint(self.checkpoint, map_location='cpu', mmap=True)
         self.fingerprint = actor_fingerprint(checkpoint)
         is_cuda = str(args.device).startswith('cuda')
         model, infer, ticks = build_policy_inference(
             checkpoint, str(args.device), compute_value=False,
-            precision='fp16' if is_cuda else 'fp32')
+            precision='fp16' if is_cuda else 'fp32',
+            use_cuda_graph=is_cuda)
         rtw_override = getattr(args, 'reserve_to_wait', None)
         if rtw_override is not None and bool(rtw_override) != bool(model.cfg.reserve_to_wait):
             from dataclasses import replace
@@ -175,7 +182,7 @@ class PolicyRuntime:
         warm_mask[:, 1:SchemaV4.FIRST_ABILITY] = True
         infer.evaluate(warm_obs, warm_mask, compute_value=False)
         rows = warm_obs[0, SchemaV4.HEADER_INTS:].reshape(SchemaV4.MAX_ENTITIES, SchemaV4.ENTITY_INTS)
-        for count in (6, 32, 96, 200):
+        for count in (6, 16, 32, 48, 64, 96):
             warm_obs[:, SchemaV4.H_ENTITY_COUNT] = count
             rows[:count, SchemaV4.E_ROW] = 1
             rows[:count, SchemaV4.E_KIND] = SchemaV4.KIND_CHARACTER
@@ -233,9 +240,13 @@ def run_battle(a, runtime, resources):
         recorder.submit(write_event, {'event':event, 'unix':time.time(), **data})
 
     emit('device_ready', **prepare_private_device(a.serial, adb=a.adb))
-    size = subprocess.check_output([a.adb, '-s', a.serial, 'shell', 'wm', 'size'], timeout=5).decode()
-    if '900x1600' not in size or ('Override size:' in size and not size.strip().endswith('900x1600')):
-        raise ValueError('Only the validated 900x1600 calibration is supported')
+    size_out = subprocess.check_output([a.adb, '-s', a.serial, 'shell', 'wm', 'size'], timeout=5).decode()
+    import re as _re
+    size_matches = _re.findall(r'(Override|Physical)\s+size:\s*(\d+)x(\d+)', size_out)
+    size_map = {kind: (int(w), int(h)) for kind, w, h in size_matches}
+    screen_w, screen_h = size_map.get('Override') or size_map.get('Physical') or (0, 0)
+    if screen_w < 1 or screen_h < 1 or abs((screen_w / screen_h) - (900.0 / 1600.0)) > 0.01:
+        raise ValueError(f'Only calibrated 9:16 resolutions are supported (got {size_out.strip()!r})')
     started = time.monotonic()
     if runtime is None:
         runtime = PolicyRuntime(a)
@@ -260,19 +271,25 @@ def run_battle(a, runtime, resources):
         'actor_fingerprint':runtime.fingerprint,'initial_memory_reset':True,
         'decision_ticks':8,'ms_per_tick':50,'reward_scheme':'verified_terminal_only',
         'gzip_layout':'independent_members_per_frame','memory_advances_on_all_frames':True}
-    torch.save({'cpu':torch.get_rng_state(),
-                'cuda':torch.cuda.get_rng_state_all() if str(a.device).startswith('cuda') else []},
-               a.out/'sampling_rng.pt')
-    manifest['checkpoint_metadata']=runtime.metadata
-    manifest['sampling_rng']='sampling_rng.pt'
+    save_safetensors_checkpoint(
+        {
+            'cpu': torch.get_rng_state(),
+            'cuda': torch.cuda.get_rng_state_all() if str(a.device).startswith('cuda') else [],
+        },
+        a.out / 'sampling_rng.safetensors',
+    )
+    manifest['checkpoint_metadata'] = runtime.metadata
+    manifest['sampling_rng'] = 'sampling_rng.safetensors'
     (a.out/'manifest.json').write_text(json.dumps(manifest,default=str,indent=2),encoding='utf-8')
     ability_points=None
     if a.enable_abilities:
         profile=json.loads(a.ability_calibration.read_text(encoding='utf-8'))
-        if not profile.get('validated') or profile.get('size')!=[900,1600] or profile.get('serial')!=a.serial:
+        ref_size = profile.get('size') or [900, 1600]
+        if not profile.get('validated') or len(ref_size)!=2 or profile.get('serial')!=a.serial:
             raise ValueError('Validated ability calibration for this device is required')
-        ability_points=tuple(tuple(p) if p is not None else None for p in profile['points'])
-        manifest['ability_calibration']=profile
+        ax, ay = screen_w / float(ref_size[0]), screen_h / float(ref_size[1])
+        ability_points=tuple((p[0]*ax, p[1]*ay) if p is not None else None for p in profile['points'])
+        manifest['ability_calibration']={**profile, 'active_size': [screen_w, screen_h], 'scaled_points': [list(p) if p is not None else None for p in ability_points]}
     pid,base=resolve_pid_and_libg_base(a.serial,adb=a.adb)
     # Busy battles with burst spawns and buffs can exceed the 1 MiB default.
     transports = resources.enter_context(ExitStack())
@@ -284,14 +301,14 @@ def run_battle(a, runtime, resources):
     touch=None
     if a.execute and a.touch_transport!='shell':
         try:
-            touch=PersistentAdbTouch(a.serial,adb=a.adb,gap_ms=45)
+            touch=PersistentAdbTouch(a.serial,adb=a.adb,gap_ms=45,width=screen_w,height=screen_h)
             transports.callback(touch.close)
-            emit('touch_transport',mode='persistent',gap_ms=45)
+            emit('touch_transport',mode='persistent',gap_ms=45,width=screen_w,height=screen_h)
         except Exception as error:
             if a.touch_transport=='persistent':raise
             emit('touch_transport',mode='shell',startup_fallback=str(error))
     current=None
-    bridge=AdbActionBridge(mumu_900x1600_calibration(a.serial,validated=True,ability_points=ability_points),
+    bridge=AdbActionBridge(mumu_scaled_calibration(a.serial,screen_w,screen_h,validated=True,ability_points=ability_points),
         adb=a.adb,state_source=lambda:current,max_age=a.max_state_age,tap_transport=touch)
     pending=None;last_tick=-1;epoch=0;in_battle=False;plays=0;frames=0;confirmed=0
     confirmed_late=0;late_events=0;watchdog_triggered=False
@@ -440,9 +457,12 @@ def run_battle(a, runtime, resources):
                 confirmed_late+=int(result=='confirmed_late')
                 pending=None
             if snap.tick==last_tick:
+                if last_tick>=0 and last_tick_monotonic is not None and (time.monotonic()-last_tick_monotonic)>=25.0:
+                    emit('clock_stalled_disconnect',tick=snap.tick,stalled_seconds=round(time.monotonic()-last_tick_monotonic,2))
+                    stop_reason='clock_stalled_disconnect';break
                 if time.monotonic()-last_heartbeat>5:
                     emit('clock_stalled',tick=snap.tick);last_heartbeat=time.monotonic()
-                time.sleep(.05);continue
+                time.sleep(.015);continue
             gap=None if last_tick<0 else snap.tick-last_tick
             if last_tick>=0 and last_tick_monotonic is not None and (t-last_tick_monotonic)>0.05:
                 tps=(snap.tick-last_tick)/(t-last_tick_monotonic)
@@ -482,30 +502,67 @@ def run_battle(a, runtime, resources):
             if adapted.rejected_entities:
                 emit('entities_rejected',tick=snap.tick,entities=adapted.rejected_entities)
             ability_ids=tuple(next((ab.unit_eid for ab in own.abilities or () if ab.slot==i),None) for i in range(2))
-            current=ActionObservation(match_id,t,adapted.hand_card_ids,tuple(map(bool,adapted.legal_mask)),900,1600,True,ability_ids)
+            current=ActionObservation(match_id,t,adapted.hand_card_ids,tuple(map(bool,adapted.legal_mask)),screen_w,screen_h,True,ability_ids)
             inference_t=time.monotonic()
             logits,_=infer.evaluate(adapted.obs[None],adapted.legal_mask[None],compute_value=False)
-            distribution=torch.distributions.Categorical(logits=logits)
-            probabilities=distribution.probs[0].cpu().numpy()
+            logp_np=logits[0].cpu().numpy()
+            # Numerically stable softmax on CPU (<0.03ms) avoids extra GPU kernels & syncs before touch submit!
+            lmax=float(logp_np.max())
+            exp_p=np.exp(np.clip(logp_np-lmax,-80.0,0.0))
+            exp_p[~adapted.legal_mask]=0.0
+            psum=float(exp_p.sum())
+            probabilities=(exp_p/psum) if psum>0.0 else adapted.legal_mask.astype(np.float32)
             action,selection_info=select_live_action(probabilities,adapted.legal_mask,adapted.obs,
                 adapted.hand_cards,play_threshold=a.play_threshold,slot_threshold=a.slot_threshold,
-                tile_temperature=a.tile_temperature,rng=selection_rng,selection_mode=a.selection_mode,
-                tempo_state=tempo_state)
+                tile_temperature=a.tile_temperature,head_temperature=a.head_temperature,
+                min_slot_prob=a.min_slot_prob,
+                rng=selection_rng,selection_mode=a.selection_mode,tempo_state=tempo_state)
+            inference_s=time.monotonic()-inference_t;frames+=1
+            decoded=SchemaV4.decode_action(action)
+            state_age_s=time.monotonic()-t
+            # CRITICAL PATH FIRST: submit touch to Android BEFORE computing stats/logging!
+            submitted_receipt=None;submitted_meta=None;stale_skipped=False
+            if action and pending is None and not watchdog_triggered:
+                if state_age_s>a.max_state_age:
+                    stale_skipped=True
+                elif plays<a.max_plays:
+                    slot=int(decoded['slot'])
+                    skill=decoded['kind']=='ability'
+                    ab=next((ab for ab in own.abilities or () if ab.slot==slot),None) if skill else None
+                    submitted_receipt=bridge.submit(action,match_id=match_id,
+                        expected_card_id=None if skill else adapted.hand_card_ids[slot],
+                        expected_ability_unit_id=ab.unit_eid if skill else None,execute=a.execute)
+                    submitted_meta=(slot,skill,ab)
+                    if a.execute:
+                        plays+=1
+                        if skill:
+                            pending=PendingAbility(match_id,slot,ab.deck_idx,ab.unit_eid,ab.charges,
+                                                   ab.cooldown_ms,time.monotonic(),frames)
+                        else:
+                            target=(SchemaV4.game_x(snap.own_seat,int(decoded['col'])),
+                                    SchemaV4.game_y(snap.own_seat,int(decoded['row'])))
+                            d_idx = own.hand[slot] if slot < len(own.hand) else -1
+                            exp_scid = own.deck[d_idx].scid if (0 <= d_idx < len(own.deck)) else None
+                            pending=PendingPlay(match_id,own.played_count,own.hand,slot,
+                                                time.monotonic(),frames,target,expected_scid=exp_scid)
+            # Non-critical stats & durable recording run AFTER touch is already injected
             proposal=int(selection_info.get('proposed_action',action))
-            proposal_logp=float(distribution.log_prob(torch.as_tensor([proposal],device=logits.device))[0])
+            log_z=float(np.log(psum))+lmax if psum>0.0 else 0.0
+            proposal_logp=float(logp_np[proposal]-log_z)
+            selected_logp=float(logp_np[action]-log_z)
             beh_prob=selection_info.get('behavior_action_probability')
             beh_logp=float(np.log(max(float(beh_prob),1e-30))) if beh_prob is not None else None
             play_probabilities=probabilities[1:2305].reshape(4,576)
             slot_probabilities=play_probabilities.sum(axis=1)
-            stats={**selection_info,'entropy':float(distribution.entropy()[0]),
+            nz_p=probabilities[probabilities>0]
+            entropy_val=float(-(nz_p*np.log(nz_p)).sum()) if nz_p.size else 0.0
+            stats={**selection_info,'entropy':entropy_val,
                    'max_action_probability':float(probabilities.max()),
                    'wait_probability':float(probabilities[0]),
                    'slot_probabilities':slot_probabilities.tolist(),
                    'ability_probabilities':probabilities[2305:].tolist(),
                    'selected_action_probability':float(probabilities[action]),
                    **({'behavior_log_probability':beh_logp} if beh_logp is not None else {})}
-            inference_s=time.monotonic()-inference_t;frames+=1
-            decoded=SchemaV4.decode_action(action)
             if decoded['kind']=='play':
                 slot=int(decoded['slot'])
                 stats['card']=adapted.hand_cards[slot]
@@ -515,9 +572,8 @@ def run_battle(a, runtime, resources):
             top=np.argsort(probabilities)[-5:][::-1]
             stats['top_actions']=[{'action':int(i),'probability':float(probabilities[i]),
                                   'decoded':SchemaV4.decode_action(int(i))} for i in top]
-            age=time.monotonic()-t
             reason=decision_reason(action,adapted.legal_mask,opening_gate=opening_gate,
-                                   pending=pending is not None,stale=age>a.max_state_age)
+                                   pending=(pending is not None and submitted_receipt is None),stale=state_age_s>a.max_state_age)
             stats.update(reason=reason,legal_before_gate=legal_before_gate,
                          legal_play_tiles=adapted.legal_mask[1:2305].reshape(4,576).sum(axis=1).tolist(),
                          clock_running=snap.clock_running,own_seat=snap.own_seat,
@@ -538,9 +594,9 @@ def run_battle(a, runtime, resources):
                               rejected_entities=adapted.rejected_entities,
                               match_id=match_id,observed_monotonic=t,read_finished_monotonic=t+read_s,
                               inference_finished_monotonic=inference_t+inference_s,
-                              selected_log_probability=float(distribution.log_prob(torch.as_tensor([action],device=logits.device))[0]))
+                              selected_log_probability=selected_logp)
             emit('decision',decision_id=frames,tick=snap.tick,tick_gap=gap,read_ms=read_s*1000,inference_ms=inference_s*1000,
-                 state_age_ms=(time.monotonic()-t)*1000,bytes=snap.bytes_read,
+                 state_age_ms=state_age_s*1000,bytes=snap.bytes_read,
                  read_exchanges=memory.poll_exchanges,action=action,decoded=decoded,
                  hand=adapted.hand_cards,elixir=own.elixir,played_count=own.played_count,**stats)
             if action==0:
@@ -550,32 +606,14 @@ def run_battle(a, runtime, resources):
                          elixir=own.elixir,wait_probability=stats['wait_probability'],
                          legal_play_tiles=stats['legal_play_tiles']);last_warning=time.monotonic()
             else:wait_since=None
-            if action and pending is None and not watchdog_triggered:
-                if time.monotonic()-t>a.max_state_age:
-                    emit('stale_action_skipped',action=action,decision_id=frames)
-                elif plays<a.max_plays:
-                    slot=int(decoded['slot'])
-                    skill=decoded['kind']=='ability'
-                    ab=next((ab for ab in own.abilities or () if ab.slot==slot),None) if skill else None
-                    receipt=bridge.submit(action,match_id=match_id,
-                        expected_card_id=None if skill else adapted.hand_card_ids[slot],
-                        expected_ability_unit_id=ab.unit_eid if skill else None,execute=a.execute)
-                    emit('submitted',receipt=receipt,card=ab.champion_name if skill else adapted.hand_cards[slot],
-                         kind=decoded['kind'],decision_id=frames,
-                         probability=stats['selected_action_probability'],
-                         slot_probability=float(probabilities[action] if skill else slot_probabilities[slot]))
-                    if a.execute:
-                        plays+=1
-                        if skill:
-                            pending=PendingAbility(match_id,slot,ab.deck_idx,ab.unit_eid,ab.charges,
-                                                   ab.cooldown_ms,time.monotonic(),frames)
-                        else:
-                            target=(SchemaV4.game_x(snap.own_seat,int(decoded['col'])),
-                                    SchemaV4.game_y(snap.own_seat,int(decoded['row'])))
-                            d_idx = own.hand[slot] if slot < len(own.hand) else -1
-                            exp_scid = own.deck[d_idx].scid if (0 <= d_idx < len(own.deck)) else None
-                            pending=PendingPlay(match_id,own.played_count,own.hand,slot,
-                                                time.monotonic(),frames,target,expected_scid=exp_scid)
+            if stale_skipped:
+                emit('stale_action_skipped',action=action,decision_id=frames)
+            elif submitted_receipt is not None:
+                slot,skill,ab=submitted_meta
+                emit('submitted',receipt=submitted_receipt,card=ab.champion_name if skill else adapted.hand_cards[slot],
+                     kind=decoded['kind'],decision_id=frames,
+                     probability=stats['selected_action_probability'],
+                     slot_probability=float(probabilities[action] if skill else slot_probabilities[slot]))
             if plays>=a.max_plays and pending is None:
                 stop_reason='max_plays';break
             delay=.4-(time.monotonic()-t)
@@ -679,6 +717,7 @@ def main():
     runtime = PolicyRuntime(args)
     total = int(args.matches)
     match_idx = 0
+    recoveries = 0
     while total == 0 or match_idx < total:
         match_idx += 1
         while True:
@@ -690,19 +729,81 @@ def main():
             time.sleep(0.002)
         match_args = copy(args)
         match_args.out = run_dir
-        match_args.seed = int(args.seed) + match_idx - 1
+        match_args.seed = int(args.seed) + match_idx - 1 + recoveries * 100
         tag = f'{match_idx}/{total}' if total > 0 else f'{match_idx}/unlimited'
         print(f'Match {tag} | Log directory: {run_dir}', flush=True)
-        run_logged_battle(match_args, runtime=runtime)
+        post_battle_nav_err = None
+        try:
+            run_logged_battle(match_args, runtime=runtime)
+        except RuntimeError as nav_exc:
+            if args.auto_battle and (run_dir / 'result.json').is_file() and recoveries < 4:
+                post_battle_nav_err = nav_exc
+            else:
+                raise
         manifest_path = run_dir / 'manifest.json'
-        if not manifest_path.is_file():
+        if not manifest_path.is_file() and post_battle_nav_err is None:
             break
-        mf = json.loads(manifest_path.read_text(encoding='utf-8'))
-        stop_reason = mf.get('stop_reason')
+        mf = json.loads(manifest_path.read_text(encoding='utf-8')) if manifest_path.is_file() else {}
+        stop_reason = 'post_battle_nav_failed' if post_battle_nav_err is not None else mf.get('stop_reason')
         transient_idle = total == 0 and (
             stop_reason == 'time_limit'
             or (stop_reason == 'read_transport_lost' and int(mf.get('frames', 0) or 0) == 0)
         )
+        if (
+            stop_reason != 'battle_end'
+            and not transient_idle
+            and args.auto_battle
+            and stop_reason in ('clock_stalled_disconnect', 'time_limit', 'battle_unavailable', 'read_transport_lost', 'post_battle_nav_failed')
+            and recoveries < 4
+        ):
+            recoveries += 1
+            was_completed_match = post_battle_nav_err is not None
+            print(f'[auto-recover {recoveries}/4] Recovering client after {stop_reason} ({run_dir.name})...', flush=True)
+            try:
+                mumu_mgr = Path(r'E:\Program Files\Netease\MuMu\nx_main\MuMuManager.exe')
+                st_chk = subprocess.run([args.adb, '-s', args.serial, 'get-state'], capture_output=True, text=True, timeout=6)
+                if st_chk.returncode != 0 or st_chk.stdout.strip() != 'device':
+                    subprocess.run([args.adb, 'disconnect', args.serial], capture_output=True, timeout=6)
+                    subprocess.run([args.adb, 'connect', args.serial], capture_output=True, timeout=8)
+                    st_chk = subprocess.run([args.adb, '-s', args.serial, 'get-state'], capture_output=True, text=True, timeout=6)
+                if (st_chk.returncode != 0 or st_chk.stdout.strip() != 'device') and mumu_mgr.is_file():
+                    print('[auto-recover] ADB offline; shutting down & launching MuMu VM 1 via MuMuManager...', flush=True)
+                    subprocess.run([str(mumu_mgr), 'control', '-v', '1', 'shutdown'], capture_output=True, timeout=30)
+                    time.sleep(5.0)
+                    subprocess.run([str(mumu_mgr), 'control', '-v', '1', 'launch'], capture_output=True, timeout=30)
+                    for _ in range(30):
+                        time.sleep(3.0)
+                        try:
+                            subprocess.run([args.adb, 'connect', args.serial], capture_output=True, timeout=10)
+                            s2 = subprocess.run([args.adb, '-s', args.serial, 'get-state'], capture_output=True, text=True, timeout=6)
+                            if s2.returncode == 0 and s2.stdout.strip() == 'device':
+                                break
+                        except subprocess.TimeoutExpired:
+                            continue
+                    time.sleep(8.0)
+                recovered_ok = False
+                for _net_try in range(3):
+                    if _net_try > 0:
+                        print(f'[auto-recover] Retry {_net_try + 1}/3 after {15 * _net_try}s server/network cooldown...', flush=True)
+                        time.sleep(15.0 * _net_try)
+                    prepare_private_device(args.serial, adb=args.adb)
+                    subprocess.run([args.adb, '-s', args.serial, 'shell', 'am', 'force-stop', 'nullsroyale.rel.free'], timeout=10)
+                    time.sleep(2.0)
+                    subprocess.run([args.adb, '-s', args.serial, 'shell', 'monkey', '-p', 'nullsroyale.rel.free', '-c', 'android.intent.category.LAUNCHER', '1'], capture_output=True, timeout=15)
+                    time.sleep(18.0)
+                    try:
+                        ensure_lobby(args.adb, args.serial, timeout=90, failure_dir=run_dir)
+                        recovered_ok = True
+                        break
+                    except (subprocess.TimeoutExpired, RuntimeError) as sub_err:
+                        print(f'[auto-recover] Try {_net_try + 1}/3 lobby check incomplete: {sub_err}', flush=True)
+                if not recovered_ok:
+                    raise RuntimeError('Failed to reach lobby after 3 restart/relogin cycles (~5 min)')
+                if not was_completed_match:
+                    match_idx -= 1
+                continue
+            except Exception as rec_err:
+                print(f'[auto-recover] Failed to recover lobby: {rec_err}', flush=True)
         if stop_reason != 'battle_end' and not transient_idle:
             print(f'Session ended with {stop_reason}. Stopping batch; see {run_dir}', flush=True)
             break

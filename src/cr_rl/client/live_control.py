@@ -62,11 +62,16 @@ def reconcile_ability(
     if pending is None:
         return None
     if match_id!=pending.match_id:return 'timed_out'
-    current=next((a for a in abilities or () if a.slot==pending.slot),None)
-    if current is not None and current.deck_idx==pending.deck_idx and current.unit_eid==pending.unit_eid:
-        consumed=pending.charges>=0 and 0<=current.charges<pending.charges
-        cooldown=current.cooldown_ms>pending.cooldown_ms
-        if current.state in (7,10) or consumed or cooldown:
+    current=next((a for a in abilities or () if a.slot==pending.slot and a.deck_idx==pending.deck_idx),None)
+    if current is None:
+        # Hero died or lost ability button immediately after casting ability: do not lock mask for 15s!
+        if not any(a.deck_idx == pending.deck_idx for a in abilities or ()):
+            return 'confirmed_late' if getattr(pending, 'late_logged', False) else 'confirmed'
+    else:
+        eid_changed = current.unit_eid != pending.unit_eid
+        consumed = pending.charges >= 0 and 0 <= current.charges < pending.charges
+        cooldown = current.cooldown_ms > pending.cooldown_ms
+        if current.state in (7, 10) or consumed or cooldown or eid_changed:
             return 'confirmed_late' if getattr(pending, 'late_logged', False) else 'confirmed'
     elapsed = now - pending.sent_at
     if hold_on_late:

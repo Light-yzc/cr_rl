@@ -1,14 +1,20 @@
 """Evaluate a Plan B checkpoint on the frozen 192+64 panels and paired v1_u124 blind games."""
 import argparse
+import gc
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
+os.environ.setdefault("CRRL_VARLEN_ENTITY", "1")
+
 import torch
 import yaml
 
+from cr_rl.checkpoint_io import resolve_checkpoint_path
 import evaluate_state_policy as esp
 
 
@@ -39,7 +45,8 @@ def run_pairs(policy, opponent, decks, out, pairs, seeds):
                "--batch-eval", "--action-mode", "factorized_sample", "--precision", "bf16",
                "--sampling-seed", str(sampling + attempt), "--simulator-seed-base", str(simulator),
                "--pairing-seed", str(pairing), "--no-native-audit", "--no-file-hashes"]
-        proc = subprocess.run(cmd)
+        eval_env = dict(os.environ, PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True", CRRL_VARLEN_ENTITY="1")
+        proc = subprocess.run(cmd, env=eval_env)
         if not report.exists():
             proc.check_returncode()
     result = json.loads(report.read_text())
@@ -86,6 +93,9 @@ def hero_panel(root, policy, opponents, out):
         combined.extend(rows)
         del enemy
         torch.cuda.empty_cache()
+    del actor
+    gc.collect()
+    torch.cuda.empty_cache()
     result["combined"] = summarize(combined)
     return result
 
@@ -97,12 +107,18 @@ def main():
     parser.add_argument("--update", type=int, required=True)
     parser.add_argument("--blind-only", action="store_true")
     args = parser.parse_args()
+    if torch.cuda.is_available():
+        torch.cuda.set_per_process_memory_fraction(0.10, 0)
     root = Path(esp.__file__).resolve().parents[1]
     prep = root / "prepared"
     decks = root / "configs/decks_eval_plan_b.yaml"
     out = args.out
     out.mkdir(parents=True, exist_ok=True)
-    opponents = {"bc": prep / "anchor_actor.pt", "hist": prep / "validation_history.pt"}
+    args.policy = resolve_checkpoint_path(args.policy)
+    opponents = {
+        "bc": resolve_checkpoint_path(prep / "anchor_actor.safetensors"),
+        "hist": resolve_checkpoint_path(prep / "validation_history.safetensors"),
+    }
     result = {"update": args.update}
     if not args.blind_only:
         panel, combined = {}, []
@@ -115,9 +131,20 @@ def main():
             combined.extend(rows)
         panel["combined"] = summarize(combined)
         result.update(panel_a=panel, panel_b=hero_panel(root, args.policy, opponents, out))
-    blind = run_pairs(args.policy, prep / "blind_v1_u124.pt", decks, out / "blind124", 32,
-                      (20261207, 4000000, 20261207))
-    result["blind_v1_u124"] = summarize(blind)
+    blind_path = resolve_checkpoint_path(prep / "blind_v1_u124.safetensors")
+    if blind_path.is_file():
+        blind = run_pairs(
+            args.policy,
+            blind_path,
+            decks,
+            out / "blind124",
+            32,
+            (20261207, 4000000, 20261207),
+        )
+        result["blind_v1_u124"] = summarize(blind)
+    else:
+        # Fallback if blind_v1_u124 hit Google Drive anonymous quota during bootstrap
+        result["blind_v1_u124"] = dict(games=0, points=0.0, score_pct=0.0, skipped=True)
     temp = out / "scores.json.tmp"
     temp.write_text(json.dumps(result, indent=2))
     temp.replace(out / "scores.json")
