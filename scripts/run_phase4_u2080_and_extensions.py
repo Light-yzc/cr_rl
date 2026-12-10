@@ -826,8 +826,9 @@ def run_handicap_curriculum(args: argparse.Namespace) -> int:
         "--replay-start-sparky-prob", "0.0",
         "--replay-start-late-prob", "0.0",
         "--replay-start-live-prob", "0.0",
-        "--enemy-handicap-probs", str(args.handicap_probs),
     ]
+    if str(args.handicap_probs).strip():
+        cmd.extend(["--enemy-handicap-probs", str(args.handicap_probs).strip()])
     if args.a100_vram_mode:
         cmd.extend(["--actor-batch-size", "2", "--critic-batch-size", "4", "--frame-microbatch", "1024", "--gradient-checkpointing", "1"])
     if args.skip_drive:
@@ -1149,8 +1150,9 @@ def run_league_handicap(args: argparse.Namespace) -> int:
         "--replay-start-sparky-prob", "0.0",
         "--replay-start-late-prob", "0.0",
         "--replay-start-live-prob", "0.0",
-        "--enemy-handicap-probs", str(args.handicap_probs),
     ]
+    if str(args.handicap_probs).strip():
+        cmd.extend(["--enemy-handicap-probs", str(args.handicap_probs).strip()])
     if args.a100_vram_mode:
         cmd.extend(["--actor-batch-size", "2", "--critic-batch-size", "4", "--frame-microbatch", "1024", "--gradient-checkpointing", "1"])
     if args.skip_drive:
