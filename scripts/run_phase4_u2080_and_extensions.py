@@ -43,6 +43,253 @@ import run_controlled_lambda_ppo_ablation as abl
 import run_v20_block_eval as v20e
 from run_sim2real_master_pipeline import evaluate_models_tier2
 
+E1_FAST_CYCLE_DECKS = [
+    "bc_0002_f347_princess_fc180dfe",
+    "bc_0022_f134_princess_2a8af13e",
+    "bc_0007_f181_princess_5d02cf13",
+    "bc_0016_f156_princess_55f76b0d",
+    "bc_0001_f419_princess_3e05ba9c",
+    "bc_0036_f108_princess_112a3589",
+    "meta_megaknight_wallbreakers_lp",
+    "meta_hog_exenado_valk",
+]
+
+E2_HEAVY_AIR_DECKS = [
+    "meta_lavaloon_idrag_barbs",
+    "meta_egolem_healer_edrag",
+    "meta_goblin_giant_machine_witch",
+    "meta_lumberloon_freeze_ronin",
+    "bc_0008_f177_princess_9e993a50",
+    "bc_0030_f118_chef_1d524003",
+    "bc_0035_f113_princess_24d1f33c",
+    "user_giant_sparky_pump_horde_evo_hero_giant",
+]
+
+
+def build_actor_e4_aligned_root(
+    *,
+    label: str,
+    actor_ckpt_p: Path,
+    base_u: int,
+    crrl_root: Path,
+    work_dir: Path,
+    remote_root: str,
+    a100_vram_mode: bool = False,
+    skip_drive: bool = False,
+    pure_win_loss: bool = False,
+    target_opponent_p: Path | None = None,
+) -> Path:
+    """Generic helper: graft any v3 8-tick Actor (`u2080` or `Human_BC`) onto `E4` Critic + 4 frozen-Actor warmup updates."""
+    tpl_dir = crrl_root / "runs/seed_u2396_readonly"
+    aligned_ckpt = work_dir / f"ppo_{label}_e4_aligned_u{base_u + 4}.safetensors"
+    audit_json = work_dir / f"{label}_critic_alignment_audit.json"
+    manifest_p = work_dir / "drive_manifest.json"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    if aligned_ckpt.is_file() and audit_json.is_file():
+        return aligned_ckpt
+
+    t0 = time.perf_counter()
+    ck_act = load_checkpoint(actor_ckpt_p, map_location="cpu")
+    act_sd = ck_act.get("actor") or ck_act["model"]
+    ck = load_checkpoint(tpl_dir / "ppo_u2396.safetensors", map_location="cpu")
+    ck["actor"] = {k: (v.clone() if torch.is_tensor(v) else copy.deepcopy(v)) for k, v in act_sd.items()}
+    ck["model"] = {k: (v.clone() if torch.is_tensor(v) else copy.deepcopy(v)) for k, v in act_sd.items()}
+    for stale_k in (
+        "optimizer", "actor_optimizer", "actor_amp_scaler", "scaler", "ema_model",
+        "adaptive_actor_lr", "expert_bc", "awbc_playbuffer",
+        "numpy_rng_state", "torch_rng_state", "cuda_rng_state",
+    ):
+        ck.pop(stale_k, None)
+    ck["updates"] = int(base_u)
+    if isinstance(ck.get("progress"), dict):
+        ck["progress"] = dict(ck["progress"], update=int(base_u))
+    ta = dict(ck.get("training_args") or {})
+    ta["critic_warmup_updates"] = int(base_u + 4)
+    ta["critic_warmup_games"] = 0
+    ck["training_args"] = ta
+    grafted_p = work_dir / f"_grafted_{label}_u{base_u}.safetensors"
+    save_safetensors_checkpoint(ck, grafted_p)
+    del ck
+    gc.collect()
+
+    cmd = [
+        sys.executable, "-u", str(crrl_root / "scripts/run_controlled_lambda_ppo_ablation.py"),
+        "run-arm",
+        "--work-root", str(work_dir),
+        "--remote-root", remote_root,
+        "--arm-name", f"Align_{label}_4u",
+        "--base-ckpt", str(grafted_p),
+        "--base-u", str(base_u),
+        "--target-delta", "4",
+        "--checkpoint-interval", "4",
+        "--gae-lambda", "0.995",
+        "--critic-warmup-updates", str(base_u + 4),
+        "--skip-eval",
+    ]
+    if pure_win_loss:
+        cmd.append("--pure-win-loss")
+    if target_opponent_p is not None:
+        cmd.extend(["--bc-anchor-override", str(target_opponent_p), "--exploiter-vs-anchor-only", "--anchor-kl-coef", "0.0"])
+    if skip_drive:
+        cmd.append("--skip-drive")
+    if a100_vram_mode:
+        cmd.extend(["--actor-batch-size", "2", "--critic-batch-size", "4", "--frame-microbatch", "1024", "--gradient-checkpointing", "1"])
+    subprocess.run(cmd, cwd=str(crrl_root), check=True)
+
+    raw_aligned_p = work_dir / f"Align_{label}_4u/ppo_latest.safetensors"
+    ck_al = load_checkpoint(raw_aligned_p, map_location="cpu")
+    al_sd = ck_al.get("actor") or ck_al["model"]
+    max_diff = max(
+        float((v_ref.float() - al_sd[k].float()).abs().max().item())
+        for k, v_ref in act_sd.items() if torch.is_tensor(v_ref)
+    )
+    if max_diff != 0.0:
+        raise RuntimeError(f"Actor drifted during {label} Critic alignment! max_diff={max_diff}")
+    ta_clean = dict(ck_al.get("training_args") or {})
+    ta_clean["critic_warmup_updates"] = 0
+    ta_clean["critic_warmup_games"] = 0
+    ck_al["training_args"] = ta_clean
+    for stale_k in ("optimizer", "actor_optimizer", "actor_amp_scaler", "scaler", "adaptive_actor_lr"):
+        ck_al.pop(stale_k, None)
+    save_safetensors_checkpoint(ck_al, aligned_ckpt)
+    del ck_al, ck_act
+    gc.collect()
+    if grafted_p.is_file():
+        grafted_p.unlink()
+
+    audit_json.write_text(json.dumps({
+        "label": label,
+        "actor_ckpt": str(actor_ckpt_p),
+        "aligned_ckpt": str(aligned_ckpt),
+        "max_abs_actor_diff": max_diff,
+        "actor_frozen_bit_exact": (max_diff == 0.0),
+        "wall_seconds": round(time.perf_counter() - t0, 2),
+    }, indent=2) + "\n", encoding="utf-8")
+    if not skip_drive:
+        abl.rclone_upload_verified(audit_json, f"{remote_root}/{audit_json.name}", manifest_path=manifest_p)
+        abl.rclone_upload_verified(aligned_ckpt, f"{remote_root}/{aligned_ckpt.name}", manifest_path=manifest_p, timeout=2400)
+    return aligned_ckpt
+
+
+def run_rsc_32u_g4(args: argparse.Namespace) -> int:
+    """Fast 48-vCPU G4 extension of RS_C_Human20 from u=2410 -> u=2428 (full 32 updates matching Arm A/B/C/D)."""
+    crrl_root = Path("/content/crrl_training") if Path("/content/crrl_training").is_dir() else ROOT
+    work_dir = crrl_root / "runs/phase4_u2080_20261210"
+    remote_root = str(args.remote_root).rstrip("/")
+    human_rs_ds = crrl_root / "datasets/human_replays_8tick_v1"
+    _ensure_u2396_baseline_copied(crrl_root, work_dir)
+
+    rsc_seed_p = work_dir / "_seed_RS_C_u2410.safetensors"
+    local_g4_rsc = crrl_root / "runs/sim2real_20261210/RS_C_Human20/ppo_latest.safetensors"
+    if not rsc_seed_p.is_file():
+        if local_g4_rsc.is_file():
+            shutil.copyfile(local_g4_rsc, rsc_seed_p)
+        else:
+            subprocess.run([
+                "rclone", "copyto",
+                "gdrive:cr_rl_ppo/experiments/sim2real_20261210/RS_C_Human20/ppo_u002410.safetensors",
+                str(rsc_seed_p),
+                "--drive-chunk-size", "256M", "--retries", "6",
+            ], check=True)
+    cmd = [
+        sys.executable, "-u", str(crrl_root / "scripts/run_controlled_lambda_ppo_ablation.py"),
+        "run-arm",
+        "--work-root", str(work_dir),
+        "--remote-root", remote_root,
+        "--arm-name", "RS_C_Human20_32u",
+        "--base-ckpt", str(rsc_seed_p),
+        "--base-u", "2396",
+        "--target-delta", "32",
+        "--checkpoint-interval", "6",
+        "--gae-lambda", "0.995",
+        "--replay-start-prob", "0.20",
+        "--replay-start-dataset", str(human_rs_ds),
+        "--replay-start-counter-prob", "0.60",
+        "--replay-start-sparky-prob", "0.0",
+        "--replay-start-late-prob", "0.0",
+        "--replay-start-live-prob", "0.0",
+    ]
+    if args.skip_drive:
+        cmd.append("--skip-drive")
+    subprocess.run(cmd, cwd=str(crrl_root), check=True)
+    return 0
+
+
+def run_exploiters(args: argparse.Namespace) -> int:
+    """First-Round Exploiter League (E1 / E2 / E3) + Cross-Play Payoff Matrix on unseen seeds & decks."""
+    crrl_root = Path("/content/crrl_training") if Path("/content/crrl_training").is_dir() else ROOT
+    tpl_dir = crrl_root / "runs/seed_u2396_readonly"
+    work_dir = crrl_root / "runs/phase4_u2080_20261210"
+    remote_root = str(args.remote_root).rstrip("/")
+    _ensure_u2396_baseline_copied(crrl_root, work_dir)
+
+    human_bc_p = tpl_dir / "opponents/opponent_000000.safetensors"
+    u2080_p = tpl_dir / "opponents/opponent_u2080.safetensors"
+    arm_b_p = crrl_root / "runs/exp_lambda_20261210/arm_B_lam0995_s1/actor_export.safetensors"
+    if not arm_b_p.is_file():
+        arm_b_p = work_dir / "_target_arm_B_u2428.safetensors"
+        if not arm_b_p.is_file():
+            subprocess.run([
+                "rclone", "copyto",
+                "gdrive:cr_rl_ppo/experiments/exp_lambda_20261210/arm_B_lam0995_s1/actor_u002428.safetensors",
+                str(arm_b_p), "--retries", "6",
+            ], check=True)
+
+    a100_mode = bool(args.a100_vram_mode)
+    vram_flags = ["--actor-batch-size", "2", "--critic-batch-size", "4", "--frame-microbatch", "1024", "--gradient-checkpointing", "1"] if a100_mode else []
+    delta_u = int(args.target_delta)
+    want = [x.strip() for x in str(args.arms).split(",") if x.strip()] if args.arms else ["E1_HumanBC_vs_ArmB_FastCycle", "E2_u2080_vs_ArmB_HeavyAir", "E3_HumanBC_vs_u2080_AllMeta"]
+
+    specs = {
+        "E1_HumanBC_vs_ArmB_FastCycle": dict(init_label="humanbc_vs_armb", init_actor=human_bc_p, base_u=1000, target_opp=arm_b_p, focal=E1_FAST_CYCLE_DECKS),
+        "E2_u2080_vs_ArmB_HeavyAir": dict(init_label="u2080_vs_armb", init_actor=u2080_p, base_u=2080, target_opp=arm_b_p, focal=E2_HEAVY_AIR_DECKS),
+        "E3_HumanBC_vs_u2080_AllMeta": dict(init_label="humanbc_vs_u2080", init_actor=human_bc_p, base_u=1000, target_opp=u2080_p, focal=[]),
+    }
+    for arm_name in want:
+        sp = specs[arm_name]
+        aligned_p = build_actor_e4_aligned_root(
+            label=sp["init_label"],
+            actor_ckpt_p=sp["init_actor"],
+            base_u=sp["base_u"],
+            crrl_root=crrl_root,
+            work_dir=work_dir,
+            remote_root=remote_root,
+            a100_vram_mode=a100_mode,
+            skip_drive=bool(args.skip_drive),
+            pure_win_loss=True,
+            target_opponent_p=sp["target_opp"],
+        )
+        cmd = [
+            sys.executable, "-u", str(crrl_root / "scripts/run_controlled_lambda_ppo_ablation.py"),
+            "run-arm",
+            "--work-root", str(work_dir),
+            "--remote-root", remote_root,
+            "--arm-name", arm_name,
+            "--base-ckpt", str(aligned_p),
+            "--base-u", str(sp["base_u"] + 4),
+            "--target-delta", str(delta_u),
+            "--checkpoint-interval", "4",
+            "--gae-lambda", "0.995",
+            "--critic-warmup-updates", "0",
+            "--actor-lr", "1.0e-6",
+            "--pure-win-loss",
+            "--exploiter-vs-anchor-only",
+            "--bc-anchor-override", str(sp["target_opp"]),
+            "--kl-anchor-override", str(sp["init_actor"]),
+            "--anchor-kl-coef", "0.005",
+            "--anchor-kl-deadzone", "0.0",
+            *vram_flags,
+        ]
+        if sp["focal"]:
+            cmd.extend(["--focal-decks", ",".join(sp["focal"]), "--focal-deck-prob", "1.0", "--focal-learner-only"])
+        if args.skip_drive:
+            cmd.append("--skip-drive")
+        print(f"[Phase 4 Exploiter] Launching {arm_name} (delta_u={delta_u}, a100_mode={a100_mode})...", flush=True)
+        subprocess.run(cmd, cwd=str(crrl_root), check=True)
+
+    return 0
+
+
 DEFAULT_REMOTE = "gdrive:cr_rl_ppo/experiments/phase4_u2080_20261210"
 
 
@@ -291,8 +538,8 @@ def run_a100_pipeline(args: argparse.Namespace) -> int:
     _ensure_u2396_baseline_copied(crrl_root, work_dir)
 
     vram_flags = [
-        "--actor-batch-size", "4",
-        "--critic-batch-size", "8",
+        "--actor-batch-size", "2",
+        "--critic-batch-size", "4",
         "--frame-microbatch", "1024",
         "--gradient-checkpointing", "1",
     ]
@@ -345,7 +592,7 @@ def run_a100_pipeline(args: argparse.Namespace) -> int:
             "--arm-name", "R3_u2396_PPO_Distill_u2080",
             "--gae-lambda", "0.995",
             "--target-delta", str(int(args.r3_delta)),
-            "--checkpoint-interval", "4",
+            "--checkpoint-interval", "2",
             "--kl-anchor-override", str(u2080_opp_p),
             "--anchor-kl-coef", str(float(args.distill_coef)),
             "--anchor-kl-deadzone", "0.0",
@@ -553,6 +800,17 @@ def main() -> int:
     p_ev.add_argument("--remote-root", type=str, default=DEFAULT_REMOTE)
     p_ev.add_argument("--skip-drive", action="store_true")
 
+    p_rsc = sub.add_parser("rsc-32u-g4")
+    p_rsc.add_argument("--remote-root", type=str, default=DEFAULT_REMOTE)
+    p_rsc.add_argument("--skip-drive", action="store_true")
+
+    p_exp = sub.add_parser("run-exploiters")
+    p_exp.add_argument("--arms", type=str, default="")
+    p_exp.add_argument("--target-delta", type=int, default=16)
+    p_exp.add_argument("--a100-vram-mode", action="store_true")
+    p_exp.add_argument("--remote-root", type=str, default=DEFAULT_REMOTE)
+    p_exp.add_argument("--skip-drive", action="store_true")
+
     args = ap.parse_args()
     if args.cmd == "g4-pipeline":
         return run_g4_pipeline(args)
@@ -560,6 +818,10 @@ def main() -> int:
         return run_a100_pipeline(args)
     if args.cmd == "unified-eval":
         return run_unified_eval(args)
+    if args.cmd == "rsc-32u-g4":
+        return run_rsc_32u_g4(args)
+    if args.cmd == "run-exploiters":
+        return run_exploiters(args)
     return 1
 
 

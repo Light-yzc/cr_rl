@@ -2201,8 +2201,11 @@ class PersistentStateSelfplay:
                     if opp_probs is not None
                     else int(self.rng.integers(len(self.decks)))
                 )
-                # Seat-symmetric focal assignment: 50% learner plays focal, 50% learner counters focal.
-                focal_seat = int(self.rng.integers(0, 2))
+                # Seat-symmetric focal assignment by default, or 100% learner-only focal archetype for Exploiters.
+                if bool(getattr(self.args, "focal_learner_only", False)):
+                    focal_seat = learner_seat
+                else:
+                    focal_seat = int(self.rng.integers(0, 2))
                 if focal_seat == 0:
                     d0, d1 = focal_idx, opp_idx
                 else:

@@ -419,7 +419,7 @@ def run_arm(args: argparse.Namespace) -> dict[str, Any]:
     saved = copy.deepcopy(hdr.get("training_args") or {})
     del hdr
 
-    bc_anchor_p = tpl_dir / "opponents/opponent_000000.safetensors"
+    bc_anchor_p = Path(args.bc_anchor_override) if getattr(args, "bc_anchor_override", None) else (tpl_dir / "opponents/opponent_000000.safetensors")
     if getattr(args, "kl_anchor_override", None):
         kl_anchor_p = Path(args.kl_anchor_override)
     else:
@@ -427,7 +427,7 @@ def run_arm(args: argparse.Namespace) -> dict[str, Any]:
         if "magnet_anchor" in orig_kl and (tpl_dir / "magnet_anchor.safetensors").is_file():
             kl_anchor_p = tpl_dir / "magnet_anchor.safetensors"
         else:
-            kl_anchor_p = bc_anchor_p
+            kl_anchor_p = tpl_dir / "opponents/opponent_000000.safetensors"
 
     base_seed = int(saved.get("seed", 22542698)) + int(args.seed_offset)
     ckpt_int = max(1, int(args.checkpoint_interval))
@@ -554,6 +554,19 @@ def run_arm(args: argparse.Namespace) -> dict[str, Any]:
         saved["frame_microbatch"] = int(args.frame_microbatch)
     if getattr(args, "gradient_checkpointing", None) is not None:
         saved["gradient_checkpointing"] = bool(int(args.gradient_checkpointing))
+    if getattr(args, "pure_win_loss", False):
+        saved["tower_shaping"] = False
+        if saved.get("army_reward_mode") == "elixir_potential":
+            saved["army_reward_mode"] = "uniform"
+            saved["army_reward"] = 0.0
+    if getattr(args, "exploiter_vs_anchor_only", False):
+        saved["current_opponent_fraction"] = 0.0
+        saved["historical_opponent_fraction"] = 0.0
+        saved["anchor_opponent_fraction"] = 1.0
+    if getattr(args, "focal_decks", None) is not None:
+        saved["focal_decks"] = str(args.focal_decks)
+        saved["focal_deck_prob"] = float(getattr(args, "focal_deck_prob", 1.0) or 1.0)
+        saved["focal_learner_only"] = bool(getattr(args, "focal_learner_only", False))
 
     arm_cfg_p = arm_dir / "arm_config.json"
     arm_cfg_p.write_text(json.dumps({
@@ -865,6 +878,12 @@ def main() -> None:
     p_arm.add_argument("--critic-batch-size", type=int, default=None)
     p_arm.add_argument("--frame-microbatch", type=int, default=None)
     p_arm.add_argument("--gradient-checkpointing", type=int, default=None)
+    p_arm.add_argument("--bc-anchor-override", type=str, default=None)
+    p_arm.add_argument("--pure-win-loss", action="store_true")
+    p_arm.add_argument("--exploiter-vs-anchor-only", action="store_true")
+    p_arm.add_argument("--focal-decks", type=str, default=None)
+    p_arm.add_argument("--focal-deck-prob", type=float, default=1.0)
+    p_arm.add_argument("--focal-learner-only", action="store_true")
     p_arm.add_argument("--tpl-dir", type=str, default=str(DEFAULT_TPL))
     p_arm.add_argument("--work-root", type=str, default=str(DEFAULT_WORK_ROOT))
     p_arm.add_argument("--remote-root", type=str, default=DEFAULT_REMOTE_ROOT)
