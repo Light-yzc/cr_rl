@@ -21,6 +21,7 @@ Restores in ~2 minutes:
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import shutil
@@ -134,7 +135,9 @@ def main() -> int:
     _fetch_dir(src, "phase3_bc_awbc_20261210/_bootstrap/opponents", tpl / "opponents", folder_id=fid, fid_prefix=fpref)
     _fetch(src, "phase4_u2080_20261210/_bootstrap/opponent_v7h_u000100.safetensors", tpl / "opponents/opponent_v7h_u000100.safetensors", folder_id=fid, fid_prefix=fpref)
     for bf in ("val_mc.pt", "test_mc.pt"):
-        _fetch(src, f"phase4_u2080_20261210/_bootstrap/{bf}", crrl / f"benchmarks/bench_v2/{bf}", folder_id=fid, fid_prefix=fpref)
+        dst_bf = crrl / f"benchmarks/bench_v2/{bf}"
+        if not _fetch(src, f"phase4_u2080_20261210/_bootstrap/{bf}", dst_bf, folder_id=fid, fid_prefix=fpref) and fid:
+            _fetch(src, f"benchmarks/bench_v2/{bf}", dst_bf, folder_id=fid, fid_prefix="")
 
     # 4. Restore 8-tick human replay datasets (Train/Val/Heldout v1 + Blind Holdout v2)
     ds_dir = crrl / "datasets"
@@ -150,30 +153,30 @@ def main() -> int:
                     tf.extractall(str(ds_dir))
                 tp.unlink()
 
-    # 5. Restore Phase 4 aligned u2080+E4 root, Arm B target, reference actors, & E1 Exploiter resumable checkpoint
+    # 5. Restore Phase 4 aligned u2080+E4 root, Arm B target, reference actors, & E1 Exploiter resumable checkpoint in parallel
     p4 = crrl / "runs/phase4_u2080_20261210"
     p4.mkdir(parents=True, exist_ok=True)
-    _fetch(src, "exp_lambda_20261210/u2396_baseline_eval.json", p4 / "u2396_baseline_eval.json", folder_id=fid, fid_prefix=fpref)
-    _fetch(src, "exp_lambda_20261210/arm_B_lam0995_s1/actor_u002428.safetensors", p4 / "_target_arm_B_u2428.safetensors", folder_id=fid, fid_prefix=fpref)
+    fetch_jobs = [
+        ("exp_lambda_20261210/u2396_baseline_eval.json", p4 / "u2396_baseline_eval.json"),
+        ("exp_lambda_20261210/arm_B_lam0995_s1/actor_u002428.safetensors", p4 / "_target_arm_B_u2428.safetensors"),
+        ("sim2real_20261210/RS_C_Human20/actor_u002408.safetensors", crrl / "runs/sim2real_20261210/RS_C_Human20/actor_u002408.safetensors"),
+        ("phase4_u2080_20261210/ppo_u2080_e4_aligned_u2084.safetensors", p4 / "ppo_u2080_e4_aligned_u2084.safetensors"),
+        ("phase4_u2080_20261210/u2080_critic_alignment_audit.json", p4 / "u2080_critic_alignment_audit.json"),
+        ("phase4_u2080_20261210/ppo_humanbc_vs_armb_e4_aligned_u1004.safetensors", p4 / "ppo_humanbc_vs_armb_e4_aligned_u1004.safetensors"),
+        ("phase4_u2080_20261210/humanbc_vs_armb_critic_alignment_audit.json", p4 / "humanbc_vs_armb_critic_alignment_audit.json"),
+        ("phase4_u2080_20261210/R1_u2080_PPO_lam0995/actor_u002096.safetensors", p4 / "R1_u2080_PPO_lam0995/actor_export.safetensors"),
+        ("phase4_u2080_20261210/R2_u2080_PPO_HumanRS20/actor_u002096.safetensors", p4 / "R2_u2080_PPO_HumanRS20/actor_export.safetensors"),
+        ("phase4_u2080_20261210/R2_u2080_PPO_HumanBC/actor_u002096.safetensors", p4 / "R2_u2080_PPO_HumanBC/actor_export.safetensors"),
+        ("phase4_u2080_20261210/R3_u2396_PPO_Distill_u2080/actor_u002408.safetensors", p4 / "R3_u2396_PPO_Distill_u2080/actor_export.safetensors"),
+        ("phase4_u2080_20261210/RS_C_Human20_32u/actor_u002428.safetensors", p4 / "RS_C_Human20_32u/actor_export.safetensors"),
+    ]
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        list(ex.map(lambda jb: _fetch(src, jb[0], jb[1], folder_id=fid, fid_prefix=fpref), fetch_jobs))
     if (p4 / "_target_arm_B_u2428.safetensors").is_file():
         armb_dst = crrl / "runs/exp_lambda_20261210/arm_B_lam0995_s1/actor_export.safetensors"
         if not armb_dst.is_file():
             armb_dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(p4 / "_target_arm_B_u2428.safetensors", armb_dst)
-    _fetch(src, "sim2real_20261210/RS_C_Human20/actor_u002408.safetensors", crrl / "runs/sim2real_20261210/RS_C_Human20/actor_u002408.safetensors", folder_id=fid, fid_prefix=fpref)
-    _fetch(src, "phase4_u2080_20261210/ppo_u2080_e4_aligned_u2084.safetensors", p4 / "ppo_u2080_e4_aligned_u2084.safetensors", folder_id=fid, fid_prefix=fpref)
-    _fetch(src, "phase4_u2080_20261210/u2080_critic_alignment_audit.json", p4 / "u2080_critic_alignment_audit.json", folder_id=fid, fid_prefix=fpref)
-    _fetch(src, "phase4_u2080_20261210/ppo_humanbc_vs_armb_e4_aligned_u1004.safetensors", p4 / "ppo_humanbc_vs_armb_e4_aligned_u1004.safetensors", folder_id=fid, fid_prefix=fpref)
-    _fetch(src, "phase4_u2080_20261210/humanbc_vs_armb_critic_alignment_audit.json", p4 / "humanbc_vs_armb_critic_alignment_audit.json", folder_id=fid, fid_prefix=fpref)
-
-    for ref_arm, ref_fn in [
-        ("R1_u2080_PPO_lam0995", "actor_u002096.safetensors"),
-        ("R2_u2080_PPO_HumanRS20", "actor_u002096.safetensors"),
-        ("R2_u2080_PPO_HumanBC", "actor_u002096.safetensors"),
-        ("R3_u2396_PPO_Distill_u2080", "actor_u002408.safetensors"),
-        ("RS_C_Human20_32u", "actor_u002428.safetensors"),
-    ]:
-        _fetch(src, f"phase4_u2080_20261210/{ref_arm}/{ref_fn}", p4 / ref_arm / "actor_export.safetensors", folder_id=fid, fid_prefix=fpref)
 
     # Restore latest E1 Exploiter checkpoint if present
     e1_dir = p4 / "E1_HumanBC_vs_ArmB_FastCycle"
