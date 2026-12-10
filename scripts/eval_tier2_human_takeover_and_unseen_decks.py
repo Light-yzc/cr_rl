@@ -533,28 +533,26 @@ def evaluate_models_tier2(
         env.close()
 
     comparisons = {}
-    names = [nm for nm, _ in model_specs]
-    for ref in ("Human_BC", "u2396", "arm_A_lam0975_s1", "RS_A_Normal100_u2408", "RS_B_SelfPlay20_u2408", "RS_B_SelfPlay20_u2410", "RS_B_ValSelected"):
-        if ref in models_out:
-            for nm in names:
-                if nm != ref:
-                    comparisons[f"{nm}_vs_{ref}_high_fidelity_cluster"] = _cluster_bootstrap_ci(
-                        models_out[nm]["hf_plan_scores"],
-                        models_out[nm]["hf_plan_clusters"],
-                        models_out[ref]["hf_plan_scores"],
-                        seed=20268111,
-                    )
-                    comparisons[f"{nm}_vs_{ref}_all_strata_cluster"] = _cluster_bootstrap_ci(
-                        models_out[nm]["all_plan_scores"],
-                        models_out[nm]["all_plan_clusters"],
-                        models_out[ref]["all_plan_scores"],
-                        seed=20268112,
-                    )
+    names = [nm for nm, _ in model_specs if nm in models_out]
+    for i, nm in enumerate(names):
+        for ref in names[:i]:
+            comparisons[f"{nm}_vs_{ref}_high_fidelity_cluster"] = _cluster_bootstrap_ci(
+                models_out[nm]["hf_plan_scores"],
+                models_out[nm]["hf_plan_clusters"],
+                models_out[ref]["hf_plan_scores"],
+                seed=20268111,
+            )
+            comparisons[f"{nm}_vs_{ref}_all_strata_cluster"] = _cluster_bootstrap_ci(
+                models_out[nm]["all_plan_scores"],
+                models_out[nm]["all_plan_clusters"],
+                models_out[ref]["all_plan_scores"],
+                seed=20268112,
+            )
 
     payload = {
         "benchmark": f"Tier2_{partition.capitalize()}_Human_MidGame_Takeover_v2_ClusterStratified",
         "partition": partition,
-        "scope_disclaimer": "Tier-2 evaluates CrForge simulator continuations from human-derived prefix states against frozen policy opponents (Human_BC, u2080). Confidence intervals are match-clustered across the 59 independent source held-out games and stratified by 5-tick->8-tick reconstruction fidelity at takeover. Tier-2 gains validate out-of-distribution human state generalization in simulation, NOT Tier-3 live human play.",
+        "scope_disclaimer": "Tier-2 evaluates CrForge simulator continuations from human-derived prefix states against frozen policy opponents (Human_BC, u2080). Confidence intervals are match-clustered across independent source held-out games and stratified by reconstruction fidelity at takeover. Tier-2 gains validate out-of-distribution human state generalization in simulation, NOT Tier-3 live human play.",
         "n_cutpoints": len(plans),
         "n_unique_source_matches": len({pl["csig"] for pl in plans}),
         "k_rollouts_per_opponent": k_rollouts,
@@ -569,10 +567,7 @@ def evaluate_models_tier2(
         "counter_cutpoints": sum(1 for pl in plans if pl["is_counter"]),
         "deficit_cutpoints": sum(1 for pl in plans if pl["hp_diff_at_cut"] < 0),
         "wall_seconds": round(time.perf_counter() - t0, 2),
-        "models": {
-            k: {sk: sv for sk, sv in v.items() if sk not in ("all_plan_scores", "all_plan_clusters", "hf_plan_scores", "hf_plan_clusters")}
-            for k, v in models_out.items()
-        },
+        "models": models_out,
         "paired_comparisons_match_clustered": comparisons,
     }
     if out_json is not None:
@@ -587,7 +582,7 @@ def main() -> int:
     ap.add_argument("--tpl-dir", type=Path, default=Path("/content/crrl_training/runs/seed_u2396_readonly"))
     ap.add_argument("--n-cutpoints", type=int, default=128)
     ap.add_argument("--k-rollouts", type=int, default=2)
-    ap.add_argument("--partition", type=str, default="heldout", choices=("validation", "heldout"))
+    ap.add_argument("--partition", type=str, default="heldout")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--model", action="append", required=True, help="NAME=PATH pairs")
     args = ap.parse_args()

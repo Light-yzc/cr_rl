@@ -806,6 +806,7 @@ def run_handicap_curriculum(args: argparse.Namespace) -> int:
 
     base_ckpt = Path(args.base_ckpt) if args.base_ckpt else (work_dir / "ppo_u2080_e4_aligned_u2084.safetensors")
     base_u = int(args.base_u)
+    delta_u = int(args.target_delta)
     cmd = [
         sys.executable, "-u", str(crrl_root / "scripts/run_controlled_lambda_ppo_ablation.py"),
         "run-arm",
@@ -814,8 +815,8 @@ def run_handicap_curriculum(args: argparse.Namespace) -> int:
         "--arm-name", str(args.arm_name),
         "--base-ckpt", str(base_ckpt),
         "--base-u", str(base_u),
-        "--target-delta", str(int(args.target_delta)),
-        "--checkpoint-interval", "4",
+        "--target-delta", str(delta_u),
+        "--checkpoint-interval", "2",
         "--gae-lambda", "0.995",
         "--critic-warmup-updates", "0",
         "--replay-start-prob", str(float(args.replay_start_prob)),
@@ -830,8 +831,19 @@ def run_handicap_curriculum(args: argparse.Namespace) -> int:
         cmd.extend(["--actor-batch-size", "2", "--critic-batch-size", "4", "--frame-microbatch", "1024", "--gradient-checkpointing", "1"])
     if args.skip_drive:
         cmd.append("--skip-drive")
-    print(f"[Phase 4 Handicap] Launching {args.arm_name} (probs={args.handicap_probs}, base={base_ckpt.name}, delta={args.target_delta})...", flush=True)
+    print(f"[Phase 4 Handicap] Launching {args.arm_name} (cond_normal_probs={args.handicap_probs}, rs_prob={args.replay_start_prob}, base={base_ckpt.name}, delta={delta_u})...", flush=True)
     subprocess.run(cmd, cwd=str(crrl_root), check=True)
+
+    # Export intermediate 2-update milestone actors (e.g. u=2096 equal-update & u=2098 equal-actor-samples!)
+    arm_dir = work_dir / str(args.arm_name)
+    manifest_p = arm_dir / "drive_manifest.json"
+    for m_u in range(base_u + 10, base_u + delta_u + 1, 2):
+        ck_m = arm_dir / f"checkpoints/update_{m_u:06d}.safetensors"
+        act_m = arm_dir / f"actor_u{m_u:06d}.safetensors"
+        if ck_m.is_file() and not act_m.is_file():
+            abl.export_actor_only(ck_m, act_m)
+            if not args.skip_drive:
+                abl.rclone_upload_verified(act_m, f"{remote_root}/{args.arm_name}/actor_u{m_u:06d}.safetensors", manifest_path=manifest_p)
     return 0
 
 
@@ -971,12 +983,13 @@ def main() -> int:
     p_exp.add_argument("--skip-drive", action="store_true")
 
     p_hc = sub.add_parser("run-handicap")
-    p_hc.add_argument("--arm-name", type=str, default="HC1_Handicap_60_35_05_HumanRS20")
+    p_hc.add_argument("--arm-name", type=str, default="HC1_u2080_20RS_40Eq_35P1_05P2")
     p_hc.add_argument("--base-ckpt", type=str, default="")
     p_hc.add_argument("--base-u", type=int, default=2084)
-    p_hc.add_argument("--target-delta", type=int, default=16)
+    p_hc.add_argument("--target-delta", type=int, default=14)
     p_hc.add_argument("--replay-start-prob", type=float, default=0.20)
-    p_hc.add_argument("--handicap-probs", type=str, default="0.60,0.35,0.05")
+    # Conditional on the 80% normal-opening lanes: [0.5000, 0.4375, 0.0625] * 0.80 = [40% +0, 35% +1, 5% +2] overall (+ 20% original-level human RS)!
+    p_hc.add_argument("--handicap-probs", type=str, default="0.5000,0.4375,0.0625")
     p_hc.add_argument("--a100-vram-mode", action="store_true")
     p_hc.add_argument("--remote-root", type=str, default=DEFAULT_REMOTE)
     p_hc.add_argument("--skip-drive", action="store_true")

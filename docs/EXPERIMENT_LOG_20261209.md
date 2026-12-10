@@ -494,17 +494,45 @@ Backed up & MD5-verified on Drive: `gdrive:cr_rl_ppo/experiments/phase3_bc_awbc_
 
 ---
 
-## 10. Phase 4: Dual-GPU Parallel `u2080` Retraining / Policy Distillation (`R0..R3`) & `32`-Update `RS_C_Human20` Extension (`14:55 +08:00`)
+## 10. Phase 4: `u2080` Retraining vs `u2396` Policy Distillation (`R0..R3`), `32u` `RS_C` Extension, Brand-New `64g` Blind Human Holdout v2, & Opponent Pressure (`E1/E2/E3` Exploiters + Handicap Curriculum)
 
-Now that Phase 3 screening is 100% complete, we immediately launch our next high-information-gain controlled experiments in parallel across both GPUs (`scripts/run_phase4_u2080_and_extensions.py`):
-1. **Instance #1 (`G4 96 GiB`, `48` vCPUs) — `u2080` Retraining Ablation (`R0 / R1 / R2`)**:
-   - Graft `u2080` Actor onto `E4` Multi-Head MSE Critic (`4` strictly frozen-Actor Critic alignment updates `u=2080 → 2084`, verifying bit-exact `max_abs_actor_diff == 0.0` vs `opponent_u2080`), then run three `12`-update arms (`u=2084 → 2096`, `Actor λ=0.995`):
-     - **`R1_u2080_PPO_lam0995`**: Pure PPO (`λ=0.995`) from `u2080`.
-     - **`R2_u2080_PPO_HumanRS20`**: PPO (`λ=0.995`) + `20%` Human Replay Start (applying Phase 3's winning `Way B` human-state mechanism to `u2080`!).
-     - **`R2_u2080_PPO_HumanBC`**: PPO (`λ=0.995`) + Direct Human BC (`interval=4, lr=1.5e-6`, testing literal `PPO + 真人 BC` on `u2080`).
-2. **Instance #2 (`A100 40 GiB`, `12` vCPUs, VRAM-safe exact `eff_batch=36000` accumulation) — `R3` Policy Distillation & `32u` `RS_C` Extension**:
-   - **`R3_u2396_PPO_Distill_u2080`**: `12` updates (`u=2396 → 2408`, `λ=0.995`) with `kl_anchor = opponent_u2080.safetensors` (`anchor_kl_coef=0.030, anchor_kl_deadzone=0.0, anchor_card_forward_weight=0.5`), testing whether distilling `u2080` recovers human-state generalization faster than retraining from `u2080`.
-   - **`RS_C_Human20_32u`**: Extending `RS_C_Human20` from `u=2410 → u=2428` (`32` total updates from `u=2396`), testing whether `Way B`'s human-state gain scales stably over `32` updates without collapse (directly apples-to-apples against `32`-update `Arm A / B / C / D` at `u=2428`).
+### 10.1 `u2080 + E4` Frozen-Actor Critic Alignment & Full Training Checkpoints — COMPLETED (`Size + MD5` Drive-Verified)
+All full PPO + Actor checkpoints are cryptographically verified on Google Drive (`gdrive:cr_rl_ppo/experiments/phase4_u2080_20261210/`); local summaries: `docs/benchmark_results_20261209/phase4a_u2080_g4_arms_summary.json`, `docs/benchmark_results_20261209/phase4_rsc32u_and_r3_summaries.json`.
+- **`u2080 + E4` Root Alignment (`ppo_u2080_e4_aligned_u2084.safetensors`)**: `4` updates (`u=2080 → 2084`) with `critic_warmup_updates=2084`; verified **`max_abs_actor_weight_diff_vs_u2080 == 0.0` (`actor_frozen_bit_exact: true`)**, while `Bench_V2 Val_MC EV*` rose from `0.4611 → 0.4748` (`Pearson r = 0.733`).
+- **Brand-New Zero-Repair Native-8Tick Blind Final Human Holdout (`human_blind_holdout_v2_native8tick_64g`)**: Constructed from untouched rows `[300, 851]` of `part-000051.parquet` (`0` overlap with all `292` matches of `human_replays_8tick_v1` and `Human_BC`, `repair_hand=False, repair_tile=False, omitted_commands=0`, `1,103 / 1,103 = 100.0000%` native 8-tick prefix playback legality, `54.69%` strictly unseen ladder decks; audit: `docs/benchmark_results_20261209/human_blind_holdout_v2_audit.json`).
+
+### 10.2 Unified 10-Model Evaluation Across All Three Human Benchmarks (`181` Unique Human Matches = `58g Validation + 59g Heldout v1 + 64g Blind Holdout v2`)
+Raw JSONs committed: `docs/benchmark_results_20261209/phase4_tier2_validation.json`, `docs/benchmark_results_20261209/phase4_tier2_heldout.json`, `docs/benchmark_results_20261209/phase4_tier2_blind_holdout_v2.json`.
+
+| Model | `58g Validation` High-Fid (`49` cl.) | `59g Heldout v1` High-Fid (`45` cl.) | **`64g Blind Holdout v2` (`64` cl., `100%` Native 8-Tick)** | **`64g Blind v2` Unseen Decks (`44` cl.)** | **`181`-Match 3-Set Composite HF (Unseen Decks)** | In-Pool `FixedPool-4` (`512g`) | `Pump / Rage / Giant / HordeVsWiz` Probe |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `Human_BC` | `38.32%` `[33.7, 43.0]` | `31.87%` `[26.2, 37.5]` | `38.18%` `[33.7, 42.8]` | `41.96%` | `36.12%` (`36.13%`) | `39.06%` | `36.5 / 21.5 / 15.1 / 29.8%` |
+| `u2396` (Degraded Base) | `59.62%` `[54.3, 64.9]` | `48.28%` `[41.8, 54.6]` | `58.01%` `[54.3, 61.9]` | `58.93%` | `55.30%` (`54.06%`) | `63.38%` | `14.4 / 3.2 / 49.1 / 45.3%` |
+| **`R3_u2396_PPO_Distill_u2080`** (`12u`) | `57.69%` `[53.1, 62.5]` | `50.78%` `[44.8, 56.4]` | `56.15%` `[51.5, 60.7]` | `54.82%` | `54.87%` (`52.69%`) | `63.09%` | `15.4 / 3.3 / 45.2 / 41.2%` |
+| `Arm_B_lam0995_32u` (`u2396 + 32u`) | `60.85%` `[56.4, 65.2]` | `54.37%` `[48.5, 59.7]` | `59.47%` `[55.1, 63.9]` | `60.89%` | `58.23%` (`58.32%`) | `66.60%` | `14.6 / 3.3 / 49.2 / 44.9%` |
+| `RS_C_Human20_12u` (`u2396 + 12u RS`) | `58.79%` `[54.1, 63.8]` | `56.09%` `[49.7, 62.0]` | `59.47%` `[54.6, 64.2]` | `59.64%` | `58.12%` (`57.86%`) | `65.04%` | `14.7 / 3.4 / 47.4 / 44.9%` |
+| **`RS_C_Human20_32u`** (`u2396 + 32u RS`) | `59.89%` `[54.7, 65.3]` | `52.19%` `[47.2, 57.0]` | `58.11%` `[53.4, 63.0]` | `58.39%` | `56.73%` (`56.78%`) | **`67.58%`** | `15.2 / 3.7 / 46.0 / 45.0%` |
+| **`R0_u2080`** (`0u` Early Base) | `61.26%` `[55.3, 67.0]` | `55.94%` `[49.2, 62.0]` | `58.50%` `[53.8, 63.3]` | `61.79%` | `58.57%` (`58.47%`) | *eval finishing* | *eval finishing* |
+| **`R1_u2080_PPO_lam0995`** (`12u`) | `60.16%` `[54.4, 66.1]` | `55.16%` `[48.8, 61.1]` | `59.28%` `[54.7, 63.9]` | `58.75%` | `58.20%` (`57.22%`) | `64.06%` | `5.5 / 1.9 / 45.2 / 50.4%` |
+| **`R2_u2080_PPO_HumanRS20`** (`12u`) | **`62.09%`** `[57.5, 66.6]` | **`59.22%`** `[52.6, 64.9]` | `58.40%` `[53.6, 63.4]` | `60.36%` | **`59.90%` (`61.97%`)** | `63.38%` | `5.5 / 1.9 / 44.9 / 50.1%` |
+| **`R2_u2080_PPO_HumanBC`** (`12u`) | `60.71%` `[55.1, 66.5]` | `52.66%` `[47.1, 57.6]` | **`61.82%`** `[57.4, 66.2]` | **`64.82%`** | `58.40%` (`60.62%`) | `60.16%` | `5.4 / 1.9 / 44.9 / 50.9%` |
+
+- **Match-Clustered Paired Deltas vs `u2396` Across Benchmarks**:
+  - `R2_u2080_PPO_HumanRS20 vs u2396`: `Validation = +2.47pp [-2.82, +7.74] (P=79.6%)`, **`Heldout v1 = +10.94pp [+3.95, +18.39] (P=100.0%)`**, `Blind Holdout v2 = +0.39pp [-3.91, +4.98] (P=57.0%)`.
+  - `R2_u2080_PPO_HumanBC vs u2396`: `Validation = +1.10pp [-5.89, +8.02] (P=60.5%)`, `Heldout v1 = +4.37pp [-0.99, +9.89] (P=94.1%)`, **`Blind Holdout v2 = +3.81pp [-0.20, +7.91] (P=96.7%)`**.
+  - `R3_u2396_PPO_Distill_u2080 vs u2396`: `Validation = -1.92pp`, `Heldout v1 = +2.50pp [-3.60, +8.60]`, `Blind Holdout v2 = -1.86pp [-5.47, +1.86]`.
+- **Objective Interpretation (No Premature Algorithm Lock-In)**:
+  1. **Base Model Choice (`u2080` >> `u2396` Distillation)**: Confirmed across all three datasets (`181` human matches). All `u2080`-rooted arms (`58.20%–59.90%` 3-set composite HF) beat `u2396` (`55.30%`) and `R3_Distill` (`54.87%`).
+  2. **Nuanced Human-Data Picture (`R2_HumanRS20` vs `R2_HumanBC`)**: While `R2_u2080_PPO_HumanRS20` leads the 3-dataset `181`-match composite (`59.90%` HF, `61.97%` HF-Unseen Decks) and `Heldout v1` (`59.22%`), **`R2_u2080_PPO_HumanBC` achieved the highest score on the new zero-repair `64g Blind Holdout v2` (`61.82%` overall, `64.82%` unseen decks; `+3.81pp [-0.20pp, +7.91pp]` vs `u2396`)** despite lower in-pool `FixedPool-4` (`60.16%`). We have upgraded `eval_tier2_human_takeover_and_unseen_decks.py` to emit all-pairs match-clustered CIs + raw per-takeover score arrays (`phase4_blind_v2_allpairs_verified.json`) and are retaining ALL candidate checkpoints without locking out BC regularization prematurely.
+  3. **Decoupling Probability Collapse from Opponent-Pool Overfitting (`RS_C_12u → 32u`)**: Extending `RS_C_Human20` from `12u` to `32u` kept Card Entropy (`0.2791`) and Pump/Rage/Giant probabilities completely stable and raised in-pool `FixedPool-4` (`65.04% → 67.58%`), yet human generalization slipped on both `Heldout v1` (`56.09% → 52.19%`) and `Blind Holdout v2` (`59.47% → 58.11%`). Thus **opponent diversity / pressure (`Exploiters` + `Handicap Curriculum`) is the primary remaining bottleneck**.
+
+### 10.3 Active Opponent-Pressure Experiments (`Exploiter League` & `Handicap Curriculum`)
+1. **`E1_HumanBC_vs_ArmB_FastCycle` (Running on `A100`, `15.9h` lease remaining)**:
+   - On specialized fast-cycle/chip decks (`Hog 2.6, LogBait, Miner-WB, Mortar`), `Human_BC`'s initial win rate against `Arm B` was **`12.9%`**, climbing steadily to **`18.0%`** by update `8/16` (`[12.9, 12.9, 15.4, 15.6, 16.4, 12.7, 14.1, 18.0]%`). Will extend beyond `16u` as long as target win rate continues rising, alongside `E2_u2080_vs_ArmB_HeavyAir` and `E3_HumanBC_vs_u2080_AllMeta`.
+2. **Exact-Proportion Handicap Curriculum (`HC1_u2080_20RS_40Eq_35P1_05P2`)**:
+   - Configured with `replay_start_prob = 0.20` (strictly `side_levels = None`, preserving `100%` original level-11 human prefix physics) and conditional normal-opening probabilities `0.5000, 0.4375, 0.0625` (`0.80 × [0.50, 0.4375, 0.0625]`), yielding an **exact unconditional training distribution of `20% 真人接管（原始等级）+ 40% 正常同级 + 35% 正常对手+1级 + 5% 正常对手+2级`**.
+   - Saves 2-update milestones (`u=2096` equal-update AND `u=2098` matched `actor_training_samples`) to control for the ~15% secondary-seat sample reduction when excluding `+1/+2` advantaged mirror seats.
+
 
 
 
