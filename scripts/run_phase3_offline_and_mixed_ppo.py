@@ -50,7 +50,7 @@ for p in (ROOT / "src", ROOT / "scripts", ROOT / ".cache/vendor/crforge/python")
 import numpy as np
 import torch
 
-import run_actor_audit as raa
+import run_actor_anticollapse_ablation as raa
 import run_controlled_lambda_ppo_ablation as abl
 from cr_rl.checkpoint_io import load_checkpoint, save_safetensors_checkpoint
 from cr_rl.data.observations import CrForgeObservationAdapter
