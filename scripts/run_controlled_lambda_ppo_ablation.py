@@ -548,6 +548,9 @@ def run_arm(args: argparse.Namespace) -> dict[str, Any]:
     if getattr(args, "actor_batch_size", None) is not None:
         saved["actor_batch_size"] = int(args.actor_batch_size)
         saved["batch_size"] = int(args.actor_batch_size)
+        if int(args.actor_batch_size) <= 2:
+            saved["cache_state_frames"] = False
+            saved["rollout_opponent_cache_size"] = 2
     if getattr(args, "critic_batch_size", None) is not None:
         saved["critic_batch_size"] = int(args.critic_batch_size)
     if getattr(args, "frame_microbatch", None) is not None:
