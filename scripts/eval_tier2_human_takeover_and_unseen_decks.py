@@ -534,7 +534,7 @@ def evaluate_models_tier2(
 
     comparisons = {}
     names = [nm for nm, _ in model_specs]
-    for ref in ("Human_BC", "u2396", "RS_A_Normal100_u2408", "RS_B_SelfPlay20_u2408", "RS_B_SelfPlay20_u2410", "RS_B_ValSelected"):
+    for ref in ("Human_BC", "u2396", "arm_A_lam0975_s1", "RS_A_Normal100_u2408", "RS_B_SelfPlay20_u2408", "RS_B_SelfPlay20_u2410", "RS_B_ValSelected"):
         if ref in models_out:
             for nm in names:
                 if nm != ref:
