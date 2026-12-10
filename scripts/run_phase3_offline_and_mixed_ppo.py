@@ -795,8 +795,6 @@ def run_offline_screen(args: argparse.Namespace) -> int:
         )
         out_p = offline_dir / f"{arm_name}_ep{epochs}.safetensors"
         _save_modified_actor(u2396_actor, res["actor_final"], out_p)
-        if not args.skip_drive:
-            abl.rclone_upload_verified(out_p, f"{remote_root}/offline_arms/{out_p.name}", manifest_path=manifest_p)
         ep2_ckpts.append((f"{arm_name}_ep{epochs}", out_p))
         trained_arms[arm_name] = res
 
@@ -899,12 +897,14 @@ def run_offline_screen(args: argparse.Namespace) -> int:
     }
     sum_p = work_dir / "phase3_1_offline_5arm_summary.json"
     sum_p.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    print("[Phase 3.1] Pure Offline 5-Arm Screening COMPLETE! Written to:", sum_p, flush=True)
     if not args.skip_drive:
         abl.rclone_upload_verified(work_dir / "phase3_1_tier2_validation.json", f"{remote_root}/phase3_1_tier2_validation.json", manifest_path=manifest_p)
         abl.rclone_upload_verified(sum_p, f"{remote_root}/phase3_1_offline_5arm_summary.json", manifest_path=manifest_p)
+        for _, out_p in (*ep2_ckpts, *kl_matched_ckpts):
+            abl.rclone_upload_verified(out_p, f"{remote_root}/offline_arms/{out_p.name}", manifest_path=manifest_p)
         abl.rclone_upload_verified(manifest_p, f"{remote_root}/drive_manifest.json")
 
-    print("[Phase 3.1] Pure Offline 5-Arm Screening COMPLETE! Written to:", sum_p, flush=True)
     return 0
 
 

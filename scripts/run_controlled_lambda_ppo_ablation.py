@@ -93,16 +93,35 @@ def rclone_upload_verified(local_path: Path, remote_path: str, *, manifest_path:
     info = compute_file_hashes(local_path)
     cmd_cp = [
         "rclone", "copyto", str(local_path), remote_path,
-        "--drive-chunk-size", "256M", "--tpslimit", "2", "--retries", "6", "--retries-sleep", "10s", "--low-level-retries", "10",
+        "--drive-chunk-size", "256M", "--retries", "8", "--retries-sleep", "8s", "--low-level-retries", "10",
     ]
-    res = subprocess.run(cmd_cp, capture_output=True, text=True, timeout=timeout)
-    if res.returncode != 0:
-        raise RuntimeError(f"rclone copyto failed ({local_path} -> {remote_path}): {res.stderr[-400:]}")
+    last_err = ""
+    for attempt in range(3):
+        try:
+            res = subprocess.run(cmd_cp, capture_output=True, text=True, timeout=max(300, timeout))
+            if res.returncode == 0:
+                break
+            last_err = res.stderr[-400:]
+        except subprocess.TimeoutExpired as exc:
+            last_err = f"copyto timeout: {exc}"
+        time.sleep(8 * (attempt + 1))
+    else:
+        raise RuntimeError(f"rclone copyto failed ({local_path} -> {remote_path}): {last_err}")
 
-    cmd_ls = ["rclone", "lsjson", "--hash", "--tpslimit", "2", "--retries", "5", "--retries-sleep", "5s", remote_path]
-    ls_res = subprocess.run(cmd_ls, capture_output=True, text=True, timeout=60)
-    if ls_res.returncode != 0:
-        raise RuntimeError(f"rclone lsjson verification failed ({remote_path}): {ls_res.stderr[-400:]}")
+    cmd_ls = ["rclone", "lsjson", "--hash", "--retries", "6", "--retries-sleep", "5s", remote_path]
+    ls_res = None
+    for attempt in range(3):
+        try:
+            r_try = subprocess.run(cmd_ls, capture_output=True, text=True, timeout=240)
+            if r_try.returncode == 0 and r_try.stdout.strip():
+                ls_res = r_try
+                break
+            last_err = r_try.stderr[-400:]
+        except subprocess.TimeoutExpired as exc:
+            last_err = f"lsjson timeout: {exc}"
+        time.sleep(6 * (attempt + 1))
+    if ls_res is None:
+        raise RuntimeError(f"rclone lsjson verification failed ({remote_path}): {last_err}")
     items = json.loads(ls_res.stdout)
     if not items:
         raise RuntimeError(f"Remote file missing after upload: {remote_path}")
