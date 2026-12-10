@@ -109,6 +109,24 @@ def main() -> int:
         subprocess.run(["git", "fetch", "origin", "codex/training-game-budget"], cwd=str(crrl), check=True)
         subprocess.run(["git", "reset", "--hard", "origin/codex/training-game-budget"], cwd=str(crrl), check=True)
 
+    # 0b. Ensure lightweight Python runtime dependencies (jpype1 for CrForge JVM bridge, msgpack, zstandard, pettingzoo)
+    missing_pkgs = []
+    for mod_name, pip_spec in [
+        ("jpype", "jpype1>=1.5,<2"),
+        ("msgpack", "msgpack>=1.0"),
+        ("zstandard", "zstandard>=0.23,<1"),
+        ("pettingzoo", "pettingzoo>=1.24,<2"),
+        ("gymnasium", "gymnasium>=1.0,<2"),
+        ("safetensors", "safetensors>=0.4"),
+    ]:
+        try:
+            __import__(mod_name)
+        except ImportError:
+            missing_pkgs.append(pip_spec)
+    if missing_pkgs:
+        print(f"[Bootstrap] Installing missing Python packages: {missing_pkgs}", flush=True)
+        subprocess.run(["python3", "-m", "pip", "install", "-q", *missing_pkgs], check=True)
+
     tmp = Path("/tmp/_crrl_bootstrap")
     tmp.mkdir(parents=True, exist_ok=True)
 
