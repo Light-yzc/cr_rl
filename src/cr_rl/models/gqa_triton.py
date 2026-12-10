@@ -53,13 +53,14 @@ if TRITON_AVAILABLE:
         b = tl.program_id(0)
         kvh = tl.program_id(1)
         HEADS: tl.constexpr = KV_HEADS * GROUP_H
-        offs_g = tl.arange(0, GROUP_H)
+        offs_m16 = tl.arange(0, 16)
         offs_d = tl.arange(0, 64)
-        out_base = b * (HEADS * 64) + (kvh * GROUP_H + offs_g[:, None]) * 64 + offs_d[None, :]
+        m_valid = offs_m16 < GROUP_H
+        out16_ptrs = b * (HEADS * 64) + (kvh * GROUP_H + offs_m16[:, None]) * 64 + offs_d[None, :]
 
         valid = tl.load(Mask_ptr + b)
         if not valid:
-            tl.store(Out_ptr + out_base, tl.zeros((GROUP_H, 64), dtype=tl.float32))
+            tl.store(Out_ptr + out16_ptrs, tl.zeros((16, 64), dtype=tl.float32), mask=m_valid[:, None])
             return
 
         pos = tl.load(Pos_ptr + b)
@@ -131,8 +132,6 @@ if TRITON_AVAILABLE:
             m_i = m_ij
 
         out16 = acc / l_i[:, None]
-        m_valid = offs_m16 < GROUP_H
-        out16_ptrs = b * (HEADS * 64) + (kvh * GROUP_H + offs_m16[:, None]) * 64 + offs_d[None, :]
         tl.store(Out_ptr + out16_ptrs, out16, mask=m_valid[:, None])
 
 
