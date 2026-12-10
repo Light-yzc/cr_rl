@@ -1,0 +1,243 @@
+{
+  "phase": "Phase_3_0_Compatibility_and_Data_Audit",
+  "wall_seconds": 1112.32,
+  "nulls_live_client_inventory": {
+    "sessions_found_on_mac": 0,
+    "sessions_found_on_cloud_g4": 0,
+    "sessions_found_on_gdrive": 0,
+    "sessions_found_in_gdrive_trash": 0,
+    "status": "DATA_ABSENT_ON_CLOUD_AND_MAC",
+    "disclosure": "Historical Android/Null's Royale rl_recording sessions (result.json + frames_*.jsonl.gz) resided only on the pre-Dec-8 Windows machine and were not archived to Google Drive. Per experimental redlines, zero synthetic Android client logs are fabricated. O2 vs O3 tests the exact PlayBuffer + live_awbc episode-disjoint 3-fold cross-fitted V_mu weighting mechanism on transparently labeled frozen historical behavior-policy rollouts (hist_u2396_v20, hist_u2080_champ, hist_v7l_u112) AND separately audits terminal-verified human trajectories (human_verified_awbc_8tick_v1)."
+  },
+  "module_audit": {
+    "expert_bc_py": "Compatible after unpacking packed_masks -> bool[N,2307] and gating flags=0 to step <= hf_max_cut_step.",
+    "awbc_playbuffer_py": "Fixed E4 incompatibility: legacy code copied untrained critic.critic on 512-dim context alone, dropping E4's 73-dim causal physics/clock/tower scoreboard and pretrained MultiHeadDecomposedValueHead. Upgraded cleanly via E4ShadowValueHead ([context_512 || causal_sb73], enemy_priv=None, live PPO Critic frozen).",
+    "state_selfplay_py_4434": "Fixed mutual-exclusion skip (`if actor_enabled and not awbc_result.get('ran')`) by adding explicit `expert_bc_offset` / `awbc_offset` staggered scheduling and `allow_joint_aux_bc`."
+  },
+  "human_expert_data_inventory": {
+    "expert_bc_snapshot_id": "human_expert_bc_8tick_v1_263g",
+    "expert_bc_train_seat_sequences": 324,
+    "expert_bc_validation_seat_sequences": 106,
+    "heldout_sequences_in_bc_train_or_val": 0,
+    "sample_train_loaded_ok": 4,
+    "sample_val_loaded_ok": 4,
+    "split_stats": {
+      "train": {
+        "matches": 175,
+        "hf_gated_matches": 162,
+        "terminal_verified_matches": 85,
+        "seats_total": 350,
+        "seats_unseen_deck": 200,
+        "bc_usable_seats": 324,
+        "total_frames": 166564,
+        "hf_choice_frames": 81193,
+        "hf_wait_frames": 76542,
+        "hf_deploy_frames": 4442,
+        "hf_ability_frames": 209,
+        "seat0_outcomes_8tick": {
+          "win": 89,
+          "loss": 86,
+          "draw": 0
+        }
+      },
+      "validation": {
+        "matches": 58,
+        "hf_gated_matches": 53,
+        "terminal_verified_matches": 26,
+        "seats_total": 116,
+        "seats_unseen_deck": 53,
+        "bc_usable_seats": 106,
+        "total_frames": 57854,
+        "hf_choice_frames": 25974,
+        "hf_wait_frames": 24415,
+        "hf_deploy_frames": 1506,
+        "hf_ability_frames": 53,
+        "seat0_outcomes_8tick": {
+          "win": 30,
+          "loss": 28,
+          "draw": 0
+        }
+      },
+      "heldout": {
+        "matches": 59,
+        "hf_gated_matches": 48,
+        "terminal_verified_matches": 28,
+        "seats_total": 118,
+        "seats_unseen_deck": 60,
+        "bc_usable_seats": 96,
+        "total_frames": 57338,
+        "hf_choice_frames": 22712,
+        "hf_wait_frames": 21434,
+        "hf_deploy_frames": 1228,
+        "hf_ability_frames": 50,
+        "seat0_outcomes_8tick": {
+          "win": 30,
+          "loss": 29,
+          "draw": 0
+        }
+      }
+    },
+    "human_terminal_verified_awbc_pool": {
+      "train_or_val_matches": 111,
+      "seat_episodes_written": 222
+    }
+  },
+  "frozen_historical_policy_pool_inventory": {
+    "pool_dir": "/content/crrl_training/datasets/frozen_historical_awbc_8tick_v1",
+    "source_type": "frozen_historical_policy_rollouts_not_android_client",
+    "cohorts": {
+      "hist_u2396_v20": {
+        "episodes": 60,
+        "outcomes": {
+          "win": 43,
+          "loss": 17,
+          "draw": 0
+        },
+        "choice_frames": 15397
+      },
+      "hist_u2080_champ": {
+        "episodes": 60,
+        "outcomes": {
+          "win": 32,
+          "loss": 28,
+          "draw": 0
+        },
+        "choice_frames": 12091
+      },
+      "hist_v7l_u112": {
+        "episodes": 60,
+        "outcomes": {
+          "win": 27,
+          "loss": 33,
+          "draw": 0
+        },
+        "choice_frames": 15044
+      }
+    },
+    "playbuffer_refresh": {
+      "added_games": 180,
+      "known_games": 180,
+      "excluded": []
+    },
+    "playbuffer_partition_counts": {
+      "hist_v7l_u112:train": 51,
+      "hist_v7l_u112:validation": 9,
+      "hist_u2080_champ:train": 48,
+      "hist_u2080_champ:validation": 12,
+      "hist_u2396_v20:train": 50,
+      "hist_u2396_v20:validation": 10
+    }
+  },
+  "shadow_value_interface_benchmark_on_historical_policy_pool": {
+    "legacy_512_dead_critic_head": {
+      "wall_seconds": 147.85,
+      "overall_value_gate_passed": true,
+      "weighted_train_games": 149,
+      "weighted_holdout_games": 31,
+      "ppo_critic_updated": false,
+      "cohorts": {
+        "hist_u2080_champ": {
+          "train_games": 48,
+          "holdout_games": 12,
+          "oof_mse": 0.58393,
+          "constant_oof_mse": 1.15772,
+          "oof_rel_reduction_pct": 49.56,
+          "value_gate_passed": true,
+          "reason": null
+        },
+        "hist_u2396_v20": {
+          "train_games": 50,
+          "holdout_games": 10,
+          "oof_mse": 0.61848,
+          "constant_oof_mse": 0.84962,
+          "oof_rel_reduction_pct": 27.2,
+          "value_gate_passed": true,
+          "reason": null
+        },
+        "hist_v7l_u112": {
+          "train_games": 51,
+          "holdout_games": 9,
+          "oof_mse": 0.66279,
+          "constant_oof_mse": 0.81734,
+          "oof_rel_reduction_pct": 18.91,
+          "value_gate_passed": true,
+          "reason": null
+        }
+      }
+    },
+    "e4_585_multi_head_causal_sb73": {
+      "wall_seconds": 179.4,
+      "overall_value_gate_passed": true,
+      "weighted_train_games": 149,
+      "weighted_holdout_games": 31,
+      "ppo_critic_updated": false,
+      "cohorts": {
+        "hist_u2080_champ": {
+          "train_games": 48,
+          "holdout_games": 12,
+          "oof_mse": 0.51444,
+          "constant_oof_mse": 1.15772,
+          "oof_rel_reduction_pct": 55.56,
+          "value_gate_passed": true,
+          "reason": null
+        },
+        "hist_u2396_v20": {
+          "train_games": 50,
+          "holdout_games": 10,
+          "oof_mse": 0.49809,
+          "constant_oof_mse": 0.84962,
+          "oof_rel_reduction_pct": 41.37,
+          "value_gate_passed": true,
+          "reason": null
+        },
+        "hist_v7l_u112": {
+          "train_games": 51,
+          "holdout_games": 9,
+          "oof_mse": 0.62826,
+          "constant_oof_mse": 0.81734,
+          "oof_rel_reduction_pct": 23.13,
+          "value_gate_passed": true,
+          "reason": null
+        }
+      }
+    }
+  },
+  "shadow_value_interface_benchmark_on_human_verified_pool": {
+    "legacy_512_dead_critic_head": {
+      "wall_seconds": 179.84,
+      "overall_value_gate_passed": true,
+      "weighted_train_games": 172,
+      "weighted_holdout_games": 50,
+      "ppo_critic_updated": false,
+      "cohorts": {
+        "human_ladder_verified_8tick": {
+          "train_games": 172,
+          "holdout_games": 50,
+          "oof_mse": 0.7465,
+          "constant_oof_mse": 1.06677,
+          "oof_rel_reduction_pct": 30.02,
+          "value_gate_passed": true,
+          "reason": null
+        }
+      }
+    },
+    "e4_585_multi_head_causal_sb73": {
+      "wall_seconds": 248.67,
+      "overall_value_gate_passed": true,
+      "weighted_train_games": 172,
+      "weighted_holdout_games": 50,
+      "ppo_critic_updated": false,
+      "cohorts": {
+        "human_ladder_verified_8tick": {
+          "train_games": 172,
+          "holdout_games": 50,
+          "oof_mse": 0.65147,
+          "constant_oof_mse": 1.06677,
+          "oof_rel_reduction_pct": 38.93,
+          "value_gate_passed": true,
+          "reason": null
+        }
+      }
+    }
+  }
+}

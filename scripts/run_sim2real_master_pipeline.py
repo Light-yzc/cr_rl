@@ -208,11 +208,15 @@ def step4_and_5_run_replay_start_ablation(manifest_p: Path) -> None:
         ("RS_C_Human20_u2410", S2R_WORK / "RS_C_Human20/actor_export.safetensors"),
     ]
     val_specs = [(nm, p) for nm, p in val_specs if p.is_file()]
-    tier2_val_res = evaluate_models_tier2(
-        val_specs, dataset_dir=HUMAN_DS, tpl_dir=TPL, n_cutpoints=128, k_rollouts=2,
-        partition="validation", out_json=S2R_WORK / "tier2_validation_replay_start_arms.json"
-    )
-    abl.rclone_upload_verified(S2R_WORK / "tier2_validation_replay_start_arms.json", f"{S2R_REMOTE}/tier2_validation_replay_start_arms.json", manifest_path=manifest_p)
+    val_json = S2R_WORK / "tier2_validation_replay_start_arms.json"
+    if val_json.is_file():
+        tier2_val_res = json.loads(val_json.read_text(encoding="utf-8"))
+    else:
+        tier2_val_res = evaluate_models_tier2(
+            val_specs, dataset_dir=HUMAN_DS, tpl_dir=TPL, n_cutpoints=128, k_rollouts=2,
+            partition="validation", out_json=val_json
+        )
+    abl.rclone_upload_verified(val_json, f"{S2R_REMOTE}/tier2_validation_replay_start_arms.json", manifest_path=manifest_p)
 
     # 2. Pick exact empirically closest-effective-sample checkpoint per arm strictly from `budget_accounting` (ZERO Heldout peeking!)
     def _pick_closest_sample_ckpt(arm_prefix: str) -> tuple[str, Path]:
@@ -244,10 +248,15 @@ def step4_and_5_run_replay_start_ablation(manifest_p: Path) -> None:
             holdout_specs.append((enm, ep))
     holdout_specs = [(nm, p) for nm, p in holdout_specs if p.is_file()]
 
-    tier2_res = evaluate_models_tier2(
-        holdout_specs, dataset_dir=HUMAN_DS, tpl_dir=TPL, n_cutpoints=128, k_rollouts=2,
-        partition="heldout", out_json=S2R_WORK / "tier2_replay_start_arms.json"
-    )
+    ho_json = S2R_WORK / "tier2_replay_start_arms.json"
+    if ho_json.is_file():
+        tier2_res = json.loads(ho_json.read_text(encoding="utf-8"))
+    else:
+        tier2_res = evaluate_models_tier2(
+            holdout_specs, dataset_dir=HUMAN_DS, tpl_dir=TPL, n_cutpoints=128, k_rollouts=2,
+            partition="heldout", out_json=ho_json
+        )
+    abl.rclone_upload_verified(ho_json, f"{S2R_REMOTE}/tier2_replay_start_arms.json", manifest_path=manifest_p)
     eval_specs = [(nm, p) for nm, p in holdout_specs if nm != "Human_BC"]
 
     eval_view = S2R_WORK / "_eval_env_view"
@@ -259,7 +268,7 @@ def step4_and_5_run_replay_start_ablation(manifest_p: Path) -> None:
 
     fixed4_1024 = {}
     for nm, p in eval_specs:
-        f_s1 = eval_actor_vs_fixed_pool(p, run_dir=eval_view, n_pairs_per_opp=64, seed=abl.SELECTION_SEED)
+        f_s1 = eval_actor_vs_fixed_pool(p, run_dir=eval_view, n_pairs_per_opp=64, seed=abl.SEL_SEED)
         f_s2 = eval_actor_vs_fixed_pool(p, run_dir=eval_view, n_pairs_per_opp=64, seed=abl.HOLDOUT_SEED)
         comb = list(f_s1["all_pair_scores"]) + list(f_s2["all_pair_scores"])
         fixed4_1024[nm] = {
