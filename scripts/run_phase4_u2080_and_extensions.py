@@ -1376,6 +1376,8 @@ def eval_exploiter_payoff_matrix(args: argparse.Namespace) -> int:
         ("HC1_u2080_Handicap", work_dir / "HC1_u2080_20RS_40Eq_35P1_05P2/actor_export.safetensors"),
         ("LEAGUE_u2080_Exploiters_12u", work_dir / "LEAGUE_u2080_Exploiters_RS20_32u/actor_u002096.safetensors"),
         ("LEAGUE_u2080_Exploiters_32u", work_dir / "LEAGUE_u2080_Exploiters_RS20_32u/actor_u002116.safetensors"),
+        ("LEAGUE_DB_u2080_Exploiters_12u", work_dir / "LEAGUE_DB_u2080_Exploiters_RS20_32u/actor_u002096.safetensors"),
+        ("LEAGUE_DB_u2080_Exploiters_32u", work_dir / "LEAGUE_DB_u2080_Exploiters_RS20_32u/actor_u002116.safetensors"),
     ]
     only_set = {s.strip() for s in str(getattr(args, "only_targets", "")).split(",") if s.strip()}
     indexed_targets = [
