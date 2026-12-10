@@ -83,7 +83,10 @@ SEL_SEED = 20261209
 
 def _save_modified_actor(base_actor_ckpt_path: Path, actor: torch.nn.Module, out_path: Path) -> Path:
     ck = load_checkpoint(base_actor_ckpt_path, map_location="cpu")
-    sd_cpu = {k: v.detach().cpu() for k, v in actor.state_dict().items()}
+    base_sd = dict(ck.get("actor") or ck.get("model"))
+    for k, v in actor.state_dict().items():
+        if torch.is_tensor(v) and k in base_sd:
+            base_sd[k] = v.detach().cpu().clone()
     payload = {
         "format": ck.get("format", "cr_rl_safetensors_v1"),
         "model_architecture_version": ck.get("model_architecture_version"),
@@ -91,8 +94,8 @@ def _save_modified_actor(base_actor_ckpt_path: Path, actor: torch.nn.Module, out
         "config": ck["config"],
         "temporal_config": ck.get("temporal_config"),
         "learned_placement_definition": ck.get("learned_placement_definition"),
-        "model": sd_cpu,
-        "actor": sd_cpu,
+        "model": base_sd,
+        "actor": base_sd,
         "updates": int(ck.get("updates", 2396)),
     }
     out_path.parent.mkdir(parents=True, exist_ok=True)
