@@ -216,15 +216,15 @@ def build_human_expert_bc_and_verified_awbc(
         st = split_stats[part]
         st["matches"] += 1
 
-        max_cut = shard.get("max_cut_step", rec.get("max_cut_step"))
+        max_cut = shard.get("max_cut_step", rec.get("hf_max_cut_step", rec.get("max_cut_step")))
         hf_ok = max_cut is not None and int(max_cut) >= 35
         if hf_ok:
             st["hf_gated_matches"] += 1
 
         fid = rec.get("fidelity", {})
         term_verified = bool(
-            fid.get("winner_agree", rec.get("winner_agree", False))
-            and fid.get("crowns_agree", rec.get("crowns_agree", False))
+            (rec.get("winner_match", False) and rec.get("crowns_8tick") == rec.get("crowns_5tick"))
+            or (fid.get("winner_agree", False) and fid.get("crowns_agree", False))
         )
         if term_verified:
             st["terminal_verified_matches"] += 1
