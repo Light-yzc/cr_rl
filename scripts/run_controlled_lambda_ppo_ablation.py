@@ -87,7 +87,7 @@ def compute_file_hashes(path: Path) -> dict[str, Any]:
     return {"size": sz, "md5": md5.hexdigest(), "sha256": sha256.hexdigest()}
 
 
-def rclone_upload_verified(local_path: Path, remote_path: str, *, manifest_path: Path | None = None, timeout: int = 600) -> dict[str, Any]:
+def rclone_upload_verified(local_path: Path, remote_path: str, *, manifest_path: Path | None = None, timeout: int = 2400) -> dict[str, Any]:
     if not local_path.is_file():
         raise FileNotFoundError(f"Cannot upload missing file: {local_path}")
     info = compute_file_hashes(local_path)

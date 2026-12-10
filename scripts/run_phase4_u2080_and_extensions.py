@@ -837,17 +837,45 @@ def run_handicap_curriculum(args: argparse.Namespace) -> int:
 
     # Export intermediate 2-update milestone actors (e.g. u=2096 equal-update & u=2098 equal-actor-samples!)
     arm_dir = work_dir / str(args.arm_name)
-    manifest_p = arm_dir / "drive_manifest.json"
-    for m_u in range(base_u + 10, base_u + delta_u + 1, 2):
+    _export_and_bg_upload_milestones(
+        arm_dir, remote_root, str(args.arm_name),
+        list(range(base_u + 10, base_u + delta_u + 1, 2)),
+        skip_drive=bool(args.skip_drive),
+    )
+    return 0
+
+
+def _export_and_bg_upload_milestones(
+    arm_dir: Path,
+    remote_root: str,
+    arm_name: str,
+    milestones: list[int],
+    *,
+    skip_drive: bool = False,
+) -> None:
+    """Export all milestone actor_uXXXXXX.safetensors synchronously on SSD (<3s), then upload sequentially in background."""
+    to_upload: list[tuple[Path, str]] = []
+    for m_u in milestones:
         ck_m = arm_dir / f"checkpoints/update_{m_u:06d}.safetensors"
         act_m = arm_dir / f"actor_u{m_u:06d}.safetensors"
         if ck_m.is_file() and not act_m.is_file():
             abl.export_actor_only(ck_m, act_m)
-            if not args.skip_drive:
-                abl.rclone_upload_verified(act_m, f"{remote_root}/{args.arm_name}/actor_u{m_u:06d}.safetensors", manifest_path=manifest_p)
-    return 0
-
-
+        if act_m.is_file():
+            to_upload.append((act_m, f"{remote_root.rstrip('/')}/{arm_name}/actor_u{m_u:06d}.safetensors"))
+    if skip_drive or not to_upload:
+        return
+    manifest_p = arm_dir / "drive_manifest.json"
+    code = (
+        "import sys; from pathlib import Path; "
+        f"sys.path.insert(0, {str(ROOT / 'scripts')!r}); sys.path.insert(0, {str(ROOT / 'src')!r}); "
+        "import run_controlled_lambda_ppo_ablation as abl; "
+        f"mp = Path({str(manifest_p)!r}); "
+        f"jobs = {[(str(lp), rp) for lp, rp in to_upload]!r}; "
+        "[abl.rclone_upload_verified(Path(lp), rp, manifest_path=mp, timeout=2400) for lp, rp in jobs]; "
+        f"abl.rclone_upload_verified(mp, {f'{remote_root.rstrip(chr(47))}/{arm_name}/drive_manifest.json'!r}, timeout=300)"
+    )
+    bg_log = arm_dir / "bg_milestones_upload.log"
+    subprocess.Popen([sys.executable, "-u", "-c", code], stdout=bg_log.open("w"), stderr=subprocess.STDOUT, start_new_session=True)
 def _pull_latest_remote_actor(remote_root: str, arm_name: str, local_dst: Path) -> bool:
     if local_dst.is_file() and local_dst.stat().st_size > 0:
         return True
@@ -1129,14 +1157,11 @@ def run_league_handicap(args: argparse.Namespace) -> int:
         cmd.append("--skip-drive")
     subprocess.run(cmd, cwd=str(crrl_root), check=True)
 
-    manifest_p = arm_dir / "drive_manifest.json"
-    for m_u in range(base_u + 12, base_u + delta_u + 1, 4):
-        ck_m = arm_dir / f"checkpoints/update_{m_u:06d}.safetensors"
-        act_m = arm_dir / f"actor_u{m_u:06d}.safetensors"
-        if ck_m.is_file() and not act_m.is_file():
-            abl.export_actor_only(ck_m, act_m)
-            if not args.skip_drive:
-                abl.rclone_upload_verified(act_m, f"{remote_root}/{arm_name}/actor_u{m_u:06d}.safetensors", manifest_path=manifest_p)
+    _export_and_bg_upload_milestones(
+        arm_dir, remote_root, arm_name,
+        list(range(base_u + 12, base_u + delta_u + 1, 4)),
+        skip_drive=bool(args.skip_drive),
+    )
     return 0
 
 
@@ -1193,14 +1218,11 @@ def run_rnd_ablation(args: argparse.Namespace) -> int:
         subprocess.run(cmd, cwd=str(crrl_root), check=True)
 
         arm_dir = work_dir / arm_name
-        manifest_p = arm_dir / "drive_manifest.json"
-        for m_u in range(base_u + 12, base_u + delta_u + 1, 4):
-            ck_m = arm_dir / f"checkpoints/update_{m_u:06d}.safetensors"
-            act_m = arm_dir / f"actor_u{m_u:06d}.safetensors"
-            if ck_m.is_file() and not act_m.is_file():
-                abl.export_actor_only(ck_m, act_m)
-                if not args.skip_drive:
-                    abl.rclone_upload_verified(act_m, f"{remote_root}/{arm_name}/actor_u{m_u:06d}.safetensors", manifest_path=manifest_p)
+        _export_and_bg_upload_milestones(
+            arm_dir, remote_root, arm_name,
+            list(range(base_u + 12, base_u + delta_u + 1, 4)),
+            skip_drive=bool(args.skip_drive),
+        )
     return 0
 
 
