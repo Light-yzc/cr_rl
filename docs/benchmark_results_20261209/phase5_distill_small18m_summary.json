@@ -1,0 +1,267 @@
+{
+  "out_name": "DISTILL_Small18M_FastCycle_Exploiter",
+  "tier": "small_17m",
+  "teacher_ckpt": "/content/crrl_training/runs/phase4_u2080_20261210/E1_HumanBC_vs_ArmB_FastCycle/actor_export.safetensors",
+  "architecture_stats": {
+    "tier": "small_17m",
+    "total_params": 18287161,
+    "entity_params": 1035904,
+    "temporal_params": 12941456,
+    "readout_params": 4309801,
+    "transplanted_tensors": 66,
+    "transplanted_params": 1947353
+  },
+  "valid_frames_distilled": 44642,
+  "rounds": 30,
+  "final_joint_kl": 0.0367,
+  "final_top1_action_agree": 1.0,
+  "wall_seconds": 212.97,
+  "probe": {
+    "empty_8": {
+      "Wizard": 23.7,
+      "DarkPrince": 28.4,
+      "MiniPekka": 17.0,
+      "MinionHorde": 30.9,
+      "Elixir Collector": 31.4,
+      "ZapMachine": 28.5,
+      "Giant": 28.6,
+      "Rage": 11.5
+    },
+    "horde_vs_wiz": 28.7,
+    "vs_wiz": {
+      "Wizard": 23.4,
+      "DarkPrince": 29.7,
+      "MiniPekka": 18.2,
+      "MinionHorde": 28.7
+    },
+    "vs_bal": {
+      "Wizard": 23.2,
+      "DarkPrince": 30.5,
+      "MiniPekka": 18.8,
+      "MinionHorde": 27.5
+    },
+    "wait_5e": 94.3
+  },
+  "history": [
+    {
+      "round": 1,
+      "valid_frames_cumulative": 1536,
+      "joint_kl": 0.05012,
+      "top1_action_agree": 0.9997,
+      "round_seconds": 8.48
+    },
+    {
+      "round": 2,
+      "valid_frames_cumulative": 3072,
+      "joint_kl": 0.05378,
+      "top1_action_agree": 1.0,
+      "round_seconds": 6.97
+    },
+    {
+      "round": 3,
+      "valid_frames_cumulative": 4608,
+      "joint_kl": 0.04665,
+      "top1_action_agree": 1.0,
+      "round_seconds": 7.43
+    },
+    {
+      "round": 4,
+      "valid_frames_cumulative": 6144,
+      "joint_kl": 0.03278,
+      "top1_action_agree": 1.0,
+      "round_seconds": 7.09
+    },
+    {
+      "round": 5,
+      "valid_frames_cumulative": 7661,
+      "joint_kl": 0.02885,
+      "top1_action_agree": 1.0,
+      "round_seconds": 7.21
+    },
+    {
+      "round": 6,
+      "valid_frames_cumulative": 9197,
+      "joint_kl": 0.02907,
+      "top1_action_agree": 1.0,
+      "round_seconds": 7.02
+    },
+    {
+      "round": 7,
+      "valid_frames_cumulative": 10733,
+      "joint_kl": 0.03203,
+      "top1_action_agree": 1.0,
+      "round_seconds": 6.88
+    },
+    {
+      "round": 8,
+      "valid_frames_cumulative": 12261,
+      "joint_kl": 0.02029,
+      "top1_action_agree": 1.0,
+      "round_seconds": 6.52
+    },
+    {
+      "round": 9,
+      "valid_frames_cumulative": 13772,
+      "joint_kl": 0.02651,
+      "top1_action_agree": 1.0,
+      "round_seconds": 6.35
+    },
+    {
+      "round": 10,
+      "valid_frames_cumulative": 15296,
+      "joint_kl": 0.0389,
+      "top1_action_agree": 1.0,
+      "round_seconds": 6.67
+    },
+    {
+      "round": 11,
+      "valid_frames_cumulative": 16830,
+      "joint_kl": 0.04022,
+      "top1_action_agree": 1.0,
+      "round_seconds": 7.02
+    },
+    {
+      "round": 12,
+      "valid_frames_cumulative": 18314,
+      "joint_kl": 0.0368,
+      "top1_action_agree": 1.0,
+      "round_seconds": 6.86
+    },
+    {
+      "round": 13,
+      "valid_frames_cumulative": 19774,
+      "joint_kl": 0.02479,
+      "top1_action_agree": 1.0,
+      "round_seconds": 6.46
+    },
+    {
+      "round": 14,
+      "valid_frames_cumulative": 21271,
+      "joint_kl": 0.02786,
+      "top1_action_agree": 1.0,
+      "round_seconds": 6.79
+    },
+    {
+      "round": 15,
+      "valid_frames_cumulative": 22383,
+      "joint_kl": 0.01777,
+      "top1_action_agree": 1.0,
+      "round_seconds": 5.99
+    },
+    {
+      "round": 16,
+      "valid_frames_cumulative": 23888,
+      "joint_kl": 0.03946,
+      "top1_action_agree": 1.0,
+      "round_seconds": 7.27
+    },
+    {
+      "round": 17,
+      "valid_frames_cumulative": 25409,
+      "joint_kl": 0.03123,
+      "top1_action_agree": 1.0,
+      "round_seconds": 6.86
+    },
+    {
+      "round": 18,
+      "valid_frames_cumulative": 26935,
+      "joint_kl": 0.0244,
+      "top1_action_agree": 1.0,
+      "round_seconds": 6.8
+    },
+    {
+      "round": 19,
+      "valid_frames_cumulative": 28441,
+      "joint_kl": 0.02552,
+      "top1_action_agree": 1.0,
+      "round_seconds": 6.61
+    },
+    {
+      "round": 20,
+      "valid_frames_cumulative": 29936,
+      "joint_kl": 0.0313,
+      "top1_action_agree": 1.0,
+      "round_seconds": 6.9
+    },
+    {
+      "round": 21,
+      "valid_frames_cumulative": 31422,
+      "joint_kl": 0.03598,
+      "top1_action_agree": 1.0,
+      "round_seconds": 7.06
+    },
+    {
+      "round": 22,
+      "valid_frames_cumulative": 32929,
+      "joint_kl": 0.03341,
+      "top1_action_agree": 1.0,
+      "round_seconds": 6.85
+    },
+    {
+      "round": 23,
+      "valid_frames_cumulative": 34404,
+      "joint_kl": 0.0243,
+      "top1_action_agree": 1.0,
+      "round_seconds": 6.51
+    },
+    {
+      "round": 24,
+      "valid_frames_cumulative": 35886,
+      "joint_kl": 0.02534,
+      "top1_action_agree": 1.0,
+      "round_seconds": 6.71
+    },
+    {
+      "round": 25,
+      "valid_frames_cumulative": 37374,
+      "joint_kl": 0.03486,
+      "top1_action_agree": 1.0,
+      "round_seconds": 6.61
+    },
+    {
+      "round": 26,
+      "valid_frames_cumulative": 38862,
+      "joint_kl": 0.02489,
+      "top1_action_agree": 1.0,
+      "round_seconds": 6.71
+    },
+    {
+      "round": 27,
+      "valid_frames_cumulative": 40344,
+      "joint_kl": 0.0329,
+      "top1_action_agree": 1.0,
+      "round_seconds": 6.71
+    },
+    {
+      "round": 28,
+      "valid_frames_cumulative": 41779,
+      "joint_kl": 0.06383,
+      "top1_action_agree": 1.0,
+      "round_seconds": 6.65
+    },
+    {
+      "round": 29,
+      "valid_frames_cumulative": 43228,
+      "joint_kl": 0.02425,
+      "top1_action_agree": 1.0,
+      "round_seconds": 6.43
+    },
+    {
+      "round": 30,
+      "valid_frames_cumulative": 44642,
+      "joint_kl": 0.0367,
+      "top1_action_agree": 1.0,
+      "round_seconds": 7.24
+    }
+  ],
+  "actor_hashes": {
+    "size": 73500572,
+    "md5": "b55732a052c584c4984134cd2c6a5b0d",
+    "sha256": "4c27ca60c2fac6045681d09c9640bc8f567dfceb6a4698f50033bb4877e5f181"
+  },
+  "ppo_grafted_hashes": {
+    "size": 1635054948,
+    "md5": "94c70f8e826bcc51c557b782a1ed828e",
+    "sha256": "be8eb097a100b8ec367d1923a1af83af29282b6af0f6d6607a205c516d4ae092"
+  }
+}
