@@ -342,6 +342,64 @@ Backed up & MD5-verified on Drive: `gdrive:cr_rl_ppo/experiments/sim2real_202612
 - **Key Scientific Finding (Reversal of In-Pool `PFSP-6` Ranking on OOD Human States)**:
   - Whereas `Arm A (λ=0.975)` beat `Arm B` and `Arm C` by `+6.51pp` on **in-pool training nemeses (`PFSP-6`)**, on **true out-of-distribution High-Fidelity held-out human mid-game states** the ranking reversed: **`Arm B (λ=0.995)` achieved `54.37%` (`+6.09pp [+0.16, +12.21]` over `u=2396`, `P(Δ>0)=97.5%`)** and **`Arm C (λ=1.000)` achieved `54.22%` (`59.67%` all-strata, `+5.47pp [+1.23, +9.47]` over `u=2396`, `P(Δ>0)=99.4%`)**, leading `Arm A` (`50.78%`) by `+3.59pp` and `+3.44pp` (though direct `B - A` / `C - A` cluster CIs overlap at `45` clusters). This is consistent with lower-bias $\lambda \in \{0.995, 1.0\}$ preserving broader tactical competence when transferred off the self-play opening manifold onto real human mid-game boards.
 
+### 8.6 Step 2b Result: Direct Paired `Human_BC` & Historical Champion `u2080_hist` Reference on Unseen Human States — COMPLETED (`10:01 +08:00`)
+Backed up & MD5-verified on Drive: `gdrive:cr_rl_ppo/experiments/sim2real_20261210/tier2_holdout_human_bc_and_lambda_arms.json` (local copy: `docs/benchmark_results_20261209/tier2_holdout_human_bc_and_lambda_arms.json`).
+- Evaluated **`Human_BC` (`opponent_000000`)** and **`u2080_hist` (`opponent_u2080`)** as candidate Actors on the **exact same `128` cutpoints (`512` CRN-paired takeovers across `59` unseen human matches)** alongside `u=2396` and `Arm A / B / C / D`:
+
+| Candidate Actor | **`High-Fidelity Primary` (`45` clusters)** | **Cluster-Paired $\Delta$ vs `Human_BC` (`High-Fid`)** | **Cluster-Paired $\Delta$ vs `Arm A` (`High-Fid`)** | `All-Strata` (`59` clusters) | **`High-Fid Unseen Decks` (`28` clusters)** | `vs Human_BC` / `vs u2080` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`Human_BC`** | `31.87%` `[26.2, 37.5]` | — | `-18.91pp` `[-24.70, -13.27]` | `37.60%` `[33.3, 42.0]` | `27.50%` `[19.3, 35.9]` | `48.63%` / `26.56%` |
+| **`u2080_hist`** (`u=2080`) | **`55.94%`** `[49.2, 62.0]` | **`+24.06pp` `[+18.02, +29.82]`** | `+5.16pp` `[-1.23, +11.32]` | **`59.57%`** `[55.2, 63.7]` | **`54.69%`** `[46.6, 62.2]` | `69.34%` / `49.80%` |
+| `u=2396` (Start) | `48.28%` `[41.8, 54.6]` | `+16.41pp` `[+9.26, +23.99]` | `-2.50pp` `[-7.91, +2.72]` | `54.20%` `[49.5, 58.9]` | `44.69%` `[34.9, 54.1]` | `62.70%` / `45.70%` |
+| `Arm A` (`λ=.975, 2e-7`) | `50.78%` `[44.8, 56.8]` | `+18.91pp` `[+13.27, +24.70]` | — | `57.71%` `[53.0, 62.2]` | `49.38%` `[40.6, 57.8]` | `68.55%` / `46.88%` |
+| `Arm D` (`λ=.975, 1.4e-7`) | `52.81%` `[46.4, 58.8]` | `+20.94pp` `[+14.24, +28.04]` | `+2.03pp` `[-3.77, +8.03]` | `57.32%` `[52.4, 62.3]` | `53.12%` `[43.9, 61.1]` | `68.75%` / `45.90%` |
+| **`Arm B` (`λ=.995, 2e-7`)** | **`54.37%`** `[48.5, 59.7]` | **`+22.50pp` `[+16.45, +28.64]`** | `+3.59pp` `[-1.81, +9.04]` (`P=89.6%`) | `57.81%` `[53.6, 62.0]` | `51.56%` `[44.1, 59.3]` | `68.75%` / `46.88%` |
+| **`Arm C` (`λ=1.00, 2e-7`)** | **`54.22%`** `[48.1, 59.9]` | **`+22.34pp` `[+15.66, +29.06]`** | `+3.44pp` `[-2.70, +9.69]` (`P=85.7%`) | **`59.67%`** `[55.5, 63.9]` | `48.44%` `[39.8, 57.4]` | **`69.92%` / `49.41%`** |
+
+- **Two Crucial Empirical Findings from Step 2b**:
+  1. **`PPO >> Human_BC` Across All Unseen Human Simulator Continuations (`+16.41pp` to `+24.06pp`, `P(Δ > 0) = 100.0%`)**: Even on strictly unseen human ladder decks (`28` high-fidelity match clusters), `Human_BC` scores `27.50%` while PPO models score `44.69%–54.69%`. Thus, within the simulator physics, PPO did **not** fall below `Human_BC`.
+  2. **Statistically Significant Proof of Long-Horizon Self-Play Human-State Regression (`u2080_hist` vs `u2396`)**: Earlier historical champion **`u2080_hist` beats `u2396` by `+7.66pp` (`95% cluster CI [+0.90pp, +14.58pp]`, `P(u2080 > u2396) = 98.6%`) on High-Fidelity Unseen Human States, and by `+10.00pp` (`54.69%` vs `44.69%`) on High-Fidelity Unseen Ladder Decks!** Over `316` updates of pure self-play under $\lambda=0.975$ (`u2080 → u2396`), the policy learned to beat `u2080` head-to-head in `FixedPool-4`, **while regressing significantly on real human mid-game states and unseen ladder decks**. Raising $\lambda \to 0.995 / 1.000$ for `32` updates (`Arm B / C`) recovered `+6.09pp / +5.94pp` of that `-7.66pp` human-distribution loss!
+
+### 8.7 Step 3 Result: 4-Bug-Fixed Zero-Training Omniscient Counterfactual Search Benchmark (`64` High-Fidelity Human Roots × `K_eval = 16`) — COMPLETED (`09:51 +08:00`)
+Backed up & MD5-verified on Drive: `gdrive:cr_rl_ppo/experiments/sim2real_20261210/zero_train_search_64roots.json` (local copy: `docs/benchmark_results_20261209/zero_train_search_64roots.json`).
+- **Protocol**: `64` strictly `High-Fidelity` (`100%` `hp_mae <= 120` & exact crowns) held-out human contested/macro root states across **`37` unique unseen human matches** (`Arm B` Actor + `E4` Critic vs `u2080`), with all 4 historical search bugs fixed (`critic.use_multi_head_critic=True` + `tower_phi_weights=(0.15, 0.20, 0.15)`, exact `enemy_priv` during prefix & leaf evaluation, `GAMMA=0.9997` exact potential cancellation, and **strictly independent RNG seed `K_eval = 16` full-to-terminal rollouts** = `1,024` full evaluation games per search variant).
+
+| Search Variant | **`K_eval=16` Terminal Win/Score Rate (`37` clusters)** | **Cluster-Paired $\Delta$ vs `S0_RawActor`** | $P(\Delta > 0)$ | Root Action Override Rate vs `S0` | Extra Latency / Root |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **`S0_RawActor`** (`Arm B` 1-pass) | `41.55%` `[35.94%, 46.88%]` | — | — | `0 / 64` (`0.0%`) | `0.0 ms` |
+| **`S1_H20_8s`** (`8.0s` + `E4` leaf, `k=2`) | **`44.34%`** `[38.39%, 49.68%]` | **`+2.78pp` `[-0.31pp, +6.20pp]`** | `95.87%` | `46 / 64` (`71.9%`) | `168.9 ms` |
+| **`S2_H60_24s`** (`24.0s` + `E4` leaf, `k=2`) | `42.82%` `[37.15%, 48.52%]` | `+1.27pp` `[-1.11pp, +3.81pp]` | `84.25%` | `41 / 64` (`64.1%`) | `577.7 ms` |
+| **`S2_BlindPriv`** (ablating Bug #2 fix) | `42.48%` `[37.10%, 47.71%]` | `+0.93pp` (`S2 - Blind = +0.34pp [-1.09, +1.76]`) | `67.75%` vs Blind | `44 / 64` (`68.8%`) | `577.7 ms` |
+| **`S3_Macro2Card_H60`** (`2`-card macro, `24.0s`) | `41.46%` `[36.37%, 46.20%]` | `-0.10pp` `[-1.80pp, +1.69pp]` | `43.85%` | `36 / 64` (`56.2%`) | `770.2 ms` |
+
+- **Diagnostic Verdict on Search ROI**:
+  - Fixing the 4 historical bugs eliminated the severe `-5.21pp` degradation seen in December's `v3e` search distillation, yielding a modest positive trend for `8.0s` 1-step lookahead (`+2.78pp`, `95% cluster CI [-0.31pp, +6.20pp]`, `P(Δ>0)=95.9%`).
+  - However, extending horizon to `24.0s` (`S2_H60_24s`, `+1.27pp` at `578 ms/root`) or `2`-card macro search (`S3_Macro2Card_H60`, `-0.10pp` at `770 ms/root`) degraded or zeroed out gains due to `k_search=2` multi-step rollout variance, at high compute cost.
+  - **Actionable Decision**: Do **not** enable MCTS or Macro-Search distillation in training; allocate remaining G4 GPU hours strictly to **Step 4/5 (`RS_A / RS_B / RS_C` Replay Start PPO, currently running since `10:02 +08:00`)** and **Phase 3 (Offline & Mixed Human BC / Cross-Fitted AWBC)**.
+
+---
+
+## 9. Phase 3: Offline Data Mixing / BC / Cross-Fitted AWBC Audit & Pre-Registered Protocol (`2026-12-10 10:03 +08:00`)
+
+### 9.1 Phase 3.0 Module Compatibility & Authoritative Data Inventory Audit
+1. **Authoritative Historical Live-Client Session Inventory (`artifacts/nulls_live` / `live_sessions.zip`)**:
+   - Full scans of Mac workspace, Cloud G4 SSD (`/content`), Google Drive (`gdrive:cr_rl_ppo/`), and Google Drive Trash (`rclone lsf --drive-trashed-only -R gdrive:`) confirm **`0` (`zero`) historical Null's Royale Android client `rl_recording` session directories (`result.json + manifest.json + frames_*.jsonl.gz`) exist on Cloud/Drive/Mac** (they resided only on the pre-Dec-8 Windows host).
+   - **Strict Redline Compliance**: We explicitly report `nulls_live_client_sessions = 0` (`DATA_ABSENT_ON_CLOUD_AND_MAC`) and **refuse to fabricate Android client recordings**. To still rigorously test `O2 (Uniform BC)` vs `O3 (Episode-Disjoint 3-Fold Cross-Fitted Shadow-V_mu AWBC)` on identical complete-return trajectories, `scripts/prepare_phase3_bc_and_awbc_datasets.py` builds two transparently labeled frozen pools (`0` `heldout` human leakage):
+     - **`frozen_historical_awbc_8tick_v1`** (`source_type = "frozen_historical_policy_rollouts_not_android_client"`): `180` complete 8-tick matches across 3 historical policy cohorts (`hist_u2396_v20`, `hist_u2080_champ`, `hist_v7l_u112`, `60` games/cohort $\approx 48$ train / $12$ val per cohort) with exact causal observations and exact terminal outcomes `{-1, 0, +1}`.
+     - **`human_verified_awbc_8tick_v1`** (`source_type = "human_replay_8tick_terminal_verified_not_android_client"`): the strict subset of `train` + `validation` human replays whose 8-tick terminal winner & crowns match the true RoyaleAPI 5-tick outcome (`winner_agree && crowns_agree`), directly auditing whether human trajectories pass the `oof_mse < 0.98 * constant_oof_mse` shadow value gate (recall unfiltered 8-tick human replays have `38.7%` late-game terminal winner drift and therefore fail the raw full-return credibility gate!).
+2. **`E4 Multi-Head Critic` vs `awbc_playbuffer.py` Shadow-$V_\mu$ Interface Fix (`src/cr_rl/training/awbc_playbuffer.py`)**:
+   - **Incompatibility Identified**: Legacy `awbc_playbuffer.py:166, 183` extracted only `512`-dim `context` and initialized shadow $V_\mu$ from `copy.deepcopy(critic.critic)` (`Linear(512,256)->GELU->Linear(256,1)`), which was **untrained/dead in v18–v20** and omitted `E4`'s `73`-dim single-seat causal physics/clock/tower scoreboard (`sb73`).
+   - **Fix**: Added backward-compatible `E4ShadowValueHead` wrapping `copy.deepcopy(critic.critic_multi_head)` (`V_win + V_tower`) over `[context_512 || causal_sb73]` (`585` dims, `ep_flat=None` strictly single-seat causal, live PPO Critic $V_\pi$ 100% frozen & untouched). Both legacy `512`-dim and `E4` `585`-dim shadow heads are benchmarked side-by-side on the 3-fold OOF MSE gate in `prepare_phase3_bc_and_awbc_datasets.py`.
+3. **Auxiliary Scheduling Mutual-Exclusion & Resume State Fixes (`src/cr_rl/training/state_selfplay.py`, `scripts/run_controlled_lambda_ppo_ablation.py`)**:
+   - Fixed `state_selfplay.py:4434` (`if actor_enabled and not awbc_result.get('ran')`) so mixed arm `M3` never silently skips `ExpertBC`: added explicit `expert_bc_offset` / `awbc_offset` staggered boundary scheduling (`AWBC` at `Δu % 4 == 0`, `ExpertBC` at `Δu % 4 == 2`) plus `allow_joint_aux_bc`, and added `reset_expert_bc_state` / `reset_awbc_buffer_state` for clean fresh ablations from `u=2396`.
+
+### 9.2 Queued Execution Right After Step 4/5 (`RS_A / RS_B / RS_C`, ETA `~11:45 +08:00`)
+- **Phase 3.1 (`scripts/run_phase3_offline_and_mixed_ppo.py offline-screen`, `0` PPO rollouts, `~15 min`)**:
+  - Runs `O0 (u2396)`, `O1 (Human Expert BC)`, `O2 (Frozen Historical Uniform BC)`, `O3 (Identical Frozen Historical Cross-Fitted AWBC)`, and `O4 (Equal-Budget 50/50 Human BC + Historical AWBC)` with identical readout-only parameters (`wait_actor, slot_actor, ability_actor, wait_hand_gate`), identical `N_common` episode exposures/epoch, **both Fixed-Epoch (`2` epochs) and Matched-Reference-KL snapshots**, plus exact **`PPO (λ=0.995)` vs `BC` vs `AWBC` readout gradient L2 norm & cosine similarity diagnostics**, evaluated strictly on the **`58`-game `Validation` split**.
+- **Phase 3.2 & 3.3 (`scripts/run_phase3_offline_and_mixed_ppo.py online-mixed`, `12` updates `u=2396 → 2408`)**:
+  - Reuses `RS_A_Normal100` / `RS_C_Human20` baselines (`0` redundant GPU spend), calibrates auxiliary KL budgets, runs promising online mixed arms (`M1 / M2 / M3`) and compares **Way A (Normal PPO + Direct Human BC)** vs **Way B (Human Replay Start PPO)** vs **Way C (Human Replay Start PPO + Direct Human BC)** on identical `Train_Human_Starts` (`162` games) with full data-reuse & GPU-hour efficiency accounting.
+
+
 
 
 

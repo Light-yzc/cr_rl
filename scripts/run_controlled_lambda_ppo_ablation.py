@@ -458,6 +458,56 @@ def run_arm(args: argparse.Namespace) -> dict[str, Any]:
     if getattr(args, "replay_start_counter_prob", None) is not None:
         saved["replay_start_counter_prob"] = float(args.replay_start_counter_prob)
 
+    # Optional Phase 3 Auxiliary Expert BC / AWBC single-variable flags (default untouched)
+    has_aux_bc = bool(getattr(args, "expert_bc_dataset", None) or getattr(args, "awbc_sessions", None))
+    if has_aux_bc:
+        saved["ppo_only"] = False
+    if getattr(args, "expert_bc_dataset", None) is not None:
+        saved["expert_bc_dataset"] = str(args.expert_bc_dataset)
+        saved["expert_bc_plan_b"] = bool(getattr(args, "expert_bc_plan_b", False))
+        saved["expert_bc_experimental"] = True
+        saved["reset_expert_bc_state"] = True
+        if getattr(args, "expert_bc_interval", None) is not None:
+            saved["expert_bc_interval"] = int(args.expert_bc_interval)
+        if getattr(args, "expert_bc_offset", None) is not None:
+            saved["expert_bc_offset"] = int(args.expert_bc_offset)
+        if getattr(args, "expert_bc_sequences", None) is not None:
+            saved["expert_bc_sequences"] = int(args.expert_bc_sequences)
+        if getattr(args, "expert_bc_lr", None) is not None:
+            saved["expert_bc_learning_rate"] = float(args.expert_bc_lr)
+        if getattr(args, "expert_bc_max_kl", None) is not None:
+            saved["expert_bc_max_kl"] = float(args.expert_bc_max_kl)
+    else:
+        saved["expert_bc_dataset"] = None
+        saved["expert_bc_plan_b"] = False
+
+    if getattr(args, "awbc_sessions", None) is not None:
+        saved["awbc_sessions"] = str(args.awbc_sessions)
+        saved["reset_awbc_buffer_state"] = True
+        if getattr(args, "awbc_interval", None) is not None:
+            saved["awbc_interval"] = int(args.awbc_interval)
+        if getattr(args, "awbc_offset", None) is not None:
+            saved["awbc_offset"] = int(args.awbc_offset)
+        if getattr(args, "awbc_min_new_games", None) is not None:
+            saved["awbc_min_new_games"] = int(args.awbc_min_new_games)
+        if getattr(args, "awbc_batch_games", None) is not None:
+            saved["awbc_batch_games"] = int(args.awbc_batch_games)
+        if getattr(args, "awbc_max_reuse", None) is not None:
+            saved["awbc_max_reuse"] = int(args.awbc_max_reuse)
+        if getattr(args, "awbc_epochs", None) is not None:
+            saved["awbc_epochs"] = int(args.awbc_epochs)
+        if getattr(args, "awbc_value_epochs", None) is not None:
+            saved["awbc_value_epochs"] = int(args.awbc_value_epochs)
+        if getattr(args, "awbc_lr", None) is not None:
+            saved["awbc_learning_rate"] = float(args.awbc_lr)
+        if getattr(args, "awbc_max_kl", None) is not None:
+            saved["awbc_max_kl"] = float(args.awbc_max_kl)
+    else:
+        saved["awbc_sessions"] = None
+
+    if getattr(args, "allow_joint_aux_bc", False):
+        saved["allow_joint_aux_bc"] = True
+
     arm_cfg_p = arm_dir / "arm_config.json"
     arm_cfg_p.write_text(json.dumps({
         "arm_name": arm_name,
@@ -739,6 +789,24 @@ def main() -> None:
     p_arm.add_argument("--replay-start-live-prob", type=float, default=None)
     p_arm.add_argument("--replay-start-sparky-prob", type=float, default=None)
     p_arm.add_argument("--replay-start-counter-prob", type=float, default=None)
+    p_arm.add_argument("--expert-bc-dataset", type=str, default=None)
+    p_arm.add_argument("--expert-bc-plan-b", action="store_true")
+    p_arm.add_argument("--expert-bc-interval", type=int, default=None)
+    p_arm.add_argument("--expert-bc-offset", type=int, default=None)
+    p_arm.add_argument("--expert-bc-sequences", type=int, default=None)
+    p_arm.add_argument("--expert-bc-lr", type=float, default=None)
+    p_arm.add_argument("--expert-bc-max-kl", type=float, default=None)
+    p_arm.add_argument("--awbc-sessions", type=str, default=None)
+    p_arm.add_argument("--awbc-interval", type=int, default=None)
+    p_arm.add_argument("--awbc-offset", type=int, default=None)
+    p_arm.add_argument("--awbc-min-new-games", type=int, default=None)
+    p_arm.add_argument("--awbc-batch-games", type=int, default=None)
+    p_arm.add_argument("--awbc-max-reuse", type=int, default=None)
+    p_arm.add_argument("--awbc-epochs", type=int, default=None)
+    p_arm.add_argument("--awbc-value-epochs", type=int, default=None)
+    p_arm.add_argument("--awbc-lr", type=float, default=None)
+    p_arm.add_argument("--awbc-max-kl", type=float, default=None)
+    p_arm.add_argument("--allow-joint-aux-bc", action="store_true")
     p_arm.add_argument("--tpl-dir", type=str, default=str(DEFAULT_TPL))
     p_arm.add_argument("--work-root", type=str, default=str(DEFAULT_WORK_ROOT))
     p_arm.add_argument("--remote-root", type=str, default=DEFAULT_REMOTE_ROOT)

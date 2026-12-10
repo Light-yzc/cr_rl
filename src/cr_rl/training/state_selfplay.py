@@ -1207,7 +1207,8 @@ class PersistentStateSelfplay:
         if getattr(args, 'awbc_sessions', None):
             if self.world_size != 1 or self.critic is None:
                 raise ValueError('AWBC playbuffer requires one PPO process and an independent Critic; dual GPU is supported')
-            self.awbc_buffer = PlayBuffer(args.awbc_sessions, checkpoint.get('awbc_playbuffer'),
+            awbc_state = None if getattr(args, 'reset_awbc_buffer_state', False) else checkpoint.get('awbc_playbuffer')
+            self.awbc_buffer = PlayBuffer(args.awbc_sessions, awbc_state,
                                           max_reuse=getattr(args, 'awbc_max_reuse', 2))
 
         self.expert_bc = None
@@ -1218,8 +1219,10 @@ class PersistentStateSelfplay:
                 from cr_rl.training.expert_bc_plan_b import PlanBExpertBC as expert_bc_type
             else:
                 from cr_rl.training.expert_bc import ExpertBC as expert_bc_type
-            bc_state = checkpoint.get('expert_bc')
+            bc_state = None if getattr(args, 'reset_expert_bc_state', False) else checkpoint.get('expert_bc')
             if getattr(args, 'expert_bc_plan_b', False) and (bc_state or {}).get('bc_plan') != 'sparky_b':
+                bc_state = None
+            if not getattr(args, 'expert_bc_plan_b', False) and (bc_state or {}).get('bc_plan') == 'sparky_b':
                 bc_state = None
             self.expert_bc = expert_bc_type(args.expert_bc_dataset, self.actor,
                 seed=args.seed, state=bc_state,
@@ -3975,7 +3978,8 @@ class PersistentStateSelfplay:
 
     def _maybe_expert_bc_phase(self, segments) -> dict:
         bc = getattr(self, 'expert_bc', None)
-        if bc is None or self.update % self.args.expert_bc_interval:
+        bc_offset = int(getattr(self.args, 'expert_bc_offset', 0) or 0)
+        if bc is None or (self.update - bc_offset) % self.args.expert_bc_interval:
             return {'ran': False}
         health = None
         if getattr(bc, 'bc_plan', None) == 'sparky_b':
@@ -4156,7 +4160,8 @@ class PersistentStateSelfplay:
         if (getattr(self.args, 'require_awbc_smoke', False)
                 and getattr(self, '_awbc_smoke_report', {}).get('actor_attempt_update') is not None):
             return {'ran': False, 'reason': 'smoke_followup_ppo_and_bc'}
-        if (buffer is None or self.update % self.args.awbc_interval
+        awbc_offset = int(getattr(self.args, 'awbc_offset', 0) or 0)
+        if (buffer is None or (self.update - awbc_offset) % self.args.awbc_interval
                 or buffer.state['last_update'] >= self.update):
             return {'ran': False}
         refresh = buffer.refresh()
@@ -4429,10 +4434,11 @@ class PersistentStateSelfplay:
         vine_result = {**vine_eval_result, **vine_pg_result}
 
         awbc_result = self._maybe_awbc_phase(segments) if actor_enabled else {'ran':False}
-        # Give each auxiliary phase a separate PPO boundary and KL budget.
+        # Give each auxiliary phase a separate PPO boundary and KL budget (unless explicit joint aux mode is enabled).
+        allow_joint_aux = bool(getattr(self.args, 'allow_joint_aux_bc', False))
         expert_bc_started = time.perf_counter()
         expert_bc_result = (self._maybe_expert_bc_phase(segments)
-            if actor_enabled and not awbc_result.get('ran') else {'ran': False})
+            if actor_enabled and (allow_joint_aux or not awbc_result.get('ran')) else {'ran': False})
         expert_bc_seconds = time.perf_counter() - expert_bc_started
         macro_search_started = time.perf_counter()
         macro_search_result = (self._maybe_macro_search_phase(segments)

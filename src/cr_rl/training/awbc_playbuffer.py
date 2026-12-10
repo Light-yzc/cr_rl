@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+import torch.nn as nn
 
 from cr_rl.client.rl_recording import load_episode, sha256_file
 from cr_rl.training.live_awbc import (amp, behavior_value_weights, freeze_actor_readouts,
@@ -31,8 +32,38 @@ def restore_options(args, previous, argv):
 
 
 def read_game(run):
-    episode=load_episode(run,purpose='awbc')
-    if not episode['actor_keep'].any():raise ValueError('No usable choice labels')
+    run_p = Path(run)
+    frozen_npz = run_p / 'frozen_episode.npz'
+    if frozen_npz.is_file() and (run_p / 'manifest.json').is_file() and (run_p / 'result.json').is_file():
+        manifest = json.loads((run_p / 'manifest.json').read_text(encoding='utf-8'))
+        if not manifest.get('frozen_offline_pool') or not manifest.get('outcome_verified'):
+            raise ValueError('Frozen offline episode missing verified pool contract')
+        with np.load(frozen_npz, allow_pickle=False) as z:
+            raw_obs = z['raw_obs'].astype(np.int32)
+            packed = z['packed_masks']
+            legal_masks = np.unpackbits(packed, axis=-1)[:, :2307].astype(bool)
+            actions = z['actions'].astype(np.int64)
+            actor_keep = z['actor_keep'].astype(bool)
+            rewards = z['rewards'].astype(np.float32)
+            step_ticks = z['step_ticks'].astype(np.float32)
+            terminated = z['terminated'].astype(bool)
+        if not legal_masks[np.arange(len(actions)), actions].all():
+            raise ValueError('Illegal action in frozen offline episode')
+        episode = {
+            'raw_obs': raw_obs,
+            'legal_masks': legal_masks,
+            'actions': actions,
+            'actor_keep': actor_keep,
+            'rewards': rewards,
+            'step_ticks': step_ticks,
+            'terminated': terminated,
+            'behavior_version': str(manifest['behavior_version']),
+            'source_type': str(manifest.get('source_type', 'frozen_offline_pool')),
+        }
+    else:
+        episode = load_episode(run_p, purpose='awbc')
+    if not episode['actor_keep'].any():
+        raise ValueError('No usable choice labels')
     return episode
 
 
@@ -149,8 +180,41 @@ class PlayBuffer:
         self.state['last_update']=update;self.state['phases']+=1
 
 
-def _extract_features(critic, adapter, episodes, work, device, precision, gamma):
+class E4ShadowValueHead(nn.Module):
+    """Drop-in single-tensor shadow V_mu wrapper around E4 MultiHeadDecomposedValueHead.
+
+    Consumes `[context_512 || causal_sb73]` (`enemy_priv=None` strictly single-seat causal)
+    and outputs `(V_win + V_tower).unsqueeze(-1)` so `live_awbc.crossfit` fits cohort V_mu
+    without ever modifying the live PPO Critic V_pi.
+    """
+
+    def __init__(self, multi_head: nn.Module, temporal_dim: int, scoreboard_dim: int = 73) -> None:
+        super().__init__()
+        self.temporal_dim = int(temporal_dim)
+        self.scoreboard_dim = int(scoreboard_dim)
+        self.multi_head = copy.deepcopy(multi_head)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        ctx = x[..., : self.temporal_dim]
+        sb73 = x[..., self.temporal_dim : self.temporal_dim + self.scoreboard_dim]
+        ch = self.multi_head(ctx, sb73)
+        return (ch['win'] + ch['tower']).unsqueeze(-1)
+
+
+def _use_e4_shadow_head(critic) -> bool:
+    return bool(
+        getattr(critic, 'use_multi_head_critic', False)
+        and hasattr(critic, 'critic_multi_head')
+        and hasattr(critic, 'critic_dual_head')
+    )
+
+
+def _extract_features(critic, adapter, episodes, work, device, precision, gamma, *, force_legacy_512: bool = False):
     work.mkdir(parents=True,exist_ok=True);features=[];targets=[]
+    use_e4 = _use_e4_shadow_head(critic) and not force_legacy_512
+    sb_dim = 73 if use_e4 else 0
+    feat_dim = int(critic.cfg.temporal_dim) + sb_dim
+    phi_w = getattr(critic, 'tower_phi_weights', (0.0, 0.0, 0.0))
     mode=critic.training
     critic.eval()
     try:
@@ -158,14 +222,34 @@ def _extract_features(critic, adapter, episodes, work, device, precision, gamma)
             for idx,ep in enumerate(episodes):
                 path=work/f'{idx:04d}.npy'
                 array=np.lib.format.open_memmap(path,mode='w+',dtype=np.float32,
-                    shape=(len(ep['actions']),critic.cfg.temporal_dim))
+                    shape=(len(ep['actions']),feat_dim))
                 state=None
                 for start in range(0,len(ep['actions']),32):
                     end=min(start+32,len(ep['actions']));h,e,m=adapter(ep['raw_obs'][None,start:end])
+                    h_t = torch.as_tensor(h, device=device)
+                    e_t = torch.as_tensor(e, device=device)
+                    m_t = torch.as_tensor(m, device=device)
                     with amp(device,precision):
-                        result=critic._encode_state_sequence(torch.as_tensor(h,device=device),
-                            torch.as_tensor(e,device=device),torch.as_tensor(m,device=device),state=state)
-                    state=critic.detach_state(result[4]);array[start:end]=result[0].float().cpu().numpy()
+                        result=critic._encode_state_sequence(h_t, e_t, m_t, state=state)
+                    state=critic.detach_state(result[4])
+                    ctx_np = result[0].float().cpu().numpy()
+                    if use_e4:
+                        n_chunk = end - start
+                        flat_h = h_t.reshape(n_chunk, -1)
+                        flat_e = e_t.reshape(n_chunk, e_t.shape[-2], e_t.shape[-1])
+                        flat_m = m_t.reshape(n_chunk, m_t.shape[-1])
+                        cmh_zero = torch.zeros((n_chunk,), dtype=torch.float32, device=device)
+                        sb_m, mid_m, _, _ = critic.critic_dual_head.extract_all_features(
+                            flat_h, None, None, None,
+                            tower_phi_weights=phi_w,
+                            flat_entities=flat_e,
+                            flat_entity_mask=flat_m,
+                            cmh_val_delta=cmh_zero,
+                        )
+                        sb73_np = torch.cat((sb_m, mid_m), dim=-1).float().cpu().numpy()
+                        array[start:end] = np.concatenate((ctx_np, sb73_np), axis=-1)
+                    else:
+                        array[start:end] = ctx_np
                 array.flush();del array
                 features.append(np.load(path,mmap_mode='r'))
                 targets.append(mc_returns(ep['rewards'],ep['step_ticks'],gamma=gamma))
@@ -173,14 +257,21 @@ def _extract_features(critic, adapter, episodes, work, device, precision, gamma)
     return features,targets
 
 
+def build_shadow_value_head(critic, *, force_legacy_512: bool = False) -> nn.Module:
+    if _use_e4_shadow_head(critic) and not force_legacy_512:
+        return E4ShadowValueHead(critic.critic_multi_head, temporal_dim=int(critic.cfg.temporal_dim)).cpu()
+    return copy.deepcopy(critic.critic).cpu()
+
+
 def run_phase(actor, critic, adapter, episodes, split, work, *, actor_device='cpu',
               critic_device='cpu', precision='fp32', epochs=2, value_epochs=20,
               lr=1e-6, max_kl=.01, seed=1, probes=None, gamma=.9995,
-              fresh_indices=None, min_new_games=0):
+              fresh_indices=None, min_new_games=0, force_legacy_512: bool = False):
     """Transactional readout-only AWBC. Restore best accepted weights or baseline."""
-    features,targets=_extract_features(critic,adapter,episodes,Path(work),critic_device,precision,gamma)
+    features,targets=_extract_features(critic,adapter,episodes,Path(work),critic_device,precision,gamma,
+                                       force_legacy_512=force_legacy_512)
     groups=[(ep['behavior_version'],tuple(sorted(map(int,ep['raw_obs'][0,20:28])))) for ep in episodes]
-    initial=copy.deepcopy(critic.critic).cpu()
+    initial=build_shadow_value_head(critic, force_legacy_512=force_legacy_512)
     try:
         weights,report=behavior_value_weights(initial,features,targets,split,
             [ep['behavior_version'] for ep in episodes],groups,device='cpu',epochs=value_epochs)
