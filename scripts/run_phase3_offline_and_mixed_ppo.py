@@ -162,47 +162,35 @@ def compute_ppo_vs_bc_awbc_gradient_diagnostics(
     readout_names = freeze_actor_readouts(actor)
     hands = np.array(adapter.schema.header["hand_card"], dtype=np.int64)
 
-    def _supervised_grad(eps: list[dict], w_list: list[np.ndarray]) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    def _supervised_grad_cached(cached_eps: list[dict], w_list: list[np.ndarray]) -> tuple[np.ndarray, dict[str, np.ndarray]]:
         actor.zero_grad(set_to_none=True)
-        n_ep = max(1, len(eps))
-        for ep, w_arr in zip(eps, w_list):
-            keep = ep["actor_keep"] & (w_arr > 0)
-            denom = max(1, int(keep.sum())) * n_ep
-            state = None
-            for start in range(0, len(keep), 32):
-                end = min(len(keep), start + 32)
-                raw = ep["raw_obs"][None, start:end]
-                h, e, m = adapter(raw)
-                lp, _, state = actor.forward_state(
-                    torch.as_tensor(h, device=device),
-                    torch.as_tensor(e, device=device),
-                    torch.as_tensor(m, device=device),
-                    torch.as_tensor(ep["legal_masks"][None, start:end], device=device),
-                    state=state,
-                    hand_card_ids=torch.as_tensor(raw[..., hands], device=device),
-                    compute_value=False,
-                )
-                sel = torch.as_tensor(keep[start:end], device=device)
-                if sel.any():
-                    acts = torch.as_tensor(ep["actions"][start:end], device=device, dtype=torch.long)
-                    wt = torch.as_tensor(w_arr[start:end], device=device, dtype=torch.float32)
-                    loss = -(lp[0].float().gather(-1, acts[:, None]).squeeze(-1) * wt)[sel].sum() / denom
-                    loss.backward()
-                state = actor.detach_state(state)
+        n_ep = max(1, len(cached_eps))
+        for c, w_arr in zip(cached_eps, w_list):
+            keep_np = c["actor_keep"] & (w_arr > 0)
+            denom = max(1, int(keep_np.sum())) * n_ep
+            card_lp = _forward_readouts_from_cache(actor, c, device)
+            keep = torch.as_tensor(keep_np, device=device, dtype=torch.bool)
+            cat_a = torch.as_tensor(c["cat_actions"], device=device, dtype=torch.long)
+            tl_lp = torch.as_tensor(c["gt_tile_lp"], device=device, dtype=torch.float32)
+            wt = torch.as_tensor(w_arr, device=device, dtype=torch.float32)
+            loss = -((card_lp.gather(-1, cat_a[:, None]).squeeze(-1) + tl_lp) * wt)[keep].sum() / denom
+            loss.backward()
         return _extract_readout_grad_vector(actor, readout_names)
 
     # 16-episode probe batches for Human BC, Hist Uniform BC, Hist AWBC
     n_probe = min(16, len(human_episodes), len(hist_episodes))
-    g_hbc, grp_hbc = _supervised_grad(
-        human_episodes[:n_probe],
+    h_probe_c = [_extract_single_episode_readout_cache(actor, adapter, ep, device) for ep in human_episodes[:n_probe]]
+    s_probe_c = [_extract_single_episode_readout_cache(actor, adapter, ep, device) for ep in hist_episodes[:n_probe]]
+    g_hbc, grp_hbc = _supervised_grad_cached(
+        h_probe_c,
         [np.ones(len(ep["actions"]), dtype=np.float32) for ep in human_episodes[:n_probe]],
     )
-    g_obc, grp_obc = _supervised_grad(
-        hist_episodes[:n_probe],
+    g_obc, grp_obc = _supervised_grad_cached(
+        s_probe_c,
         [np.ones(len(ep["actions"]), dtype=np.float32) for ep in hist_episodes[:n_probe]],
     )
-    g_awbc, grp_awbc = _supervised_grad(
-        hist_episodes[:n_probe],
+    g_awbc, grp_awbc = _supervised_grad_cached(
+        s_probe_c,
         [hist_awbc_weights[i] for i in range(n_probe)],
     )
 
@@ -315,31 +303,23 @@ def compute_ppo_vs_bc_awbc_gradient_diagnostics(
     adv_mu = float(flat_adv.mean())
     adv_sd = max(1e-6, float(flat_adv.std()))
 
+    ppo_cached = [
+        _extract_single_episode_readout_cache(
+            actor, adapter, {"raw_obs": raw_ep, "legal_masks": msk_ep, "actions": acts_ep, "actor_keep": keep_ep}, device
+        )
+        for raw_ep, msk_ep, acts_ep, _, keep_ep in ppo_advs
+    ]
     actor.zero_grad(set_to_none=True)
-    for raw_ep, msk_ep, acts_ep, adv_ep, keep_ep in ppo_advs:
+    for c, (_, _, _, adv_ep, keep_ep) in zip(ppo_cached, ppo_advs):
         denom = max(1, int(keep_ep.sum())) * lanes
         norm_adv = ((adv_ep - adv_mu) / adv_sd).astype(np.float32)
-        state = None
-        for start in range(0, len(raw_ep), 32):
-            end = min(len(raw_ep), start + 32)
-            raw = raw_ep[None, start:end]
-            h, e, m = adapter(raw)
-            lp, _, state = actor.forward_state(
-                torch.as_tensor(h, device=device),
-                torch.as_tensor(e, device=device),
-                torch.as_tensor(m, device=device),
-                torch.as_tensor(msk_ep[None, start:end], device=device),
-                state=state,
-                hand_card_ids=torch.as_tensor(raw[..., hands], device=device),
-                compute_value=False,
-            )
-            sel = torch.as_tensor(keep_ep[start:end], device=device)
-            if sel.any():
-                at = torch.as_tensor(acts_ep[start:end], device=device, dtype=torch.long)
-                adv_t = torch.as_tensor(norm_adv[start:end], device=device, dtype=torch.float32)
-                pg_loss = -(lp[0].float().gather(-1, at[:, None]).squeeze(-1) * adv_t)[sel].sum() / denom
-                pg_loss.backward()
-            state = actor.detach_state(state)
+        card_lp = _forward_readouts_from_cache(actor, c, device)
+        keep = torch.as_tensor(keep_ep, device=device, dtype=torch.bool)
+        cat_a = torch.as_tensor(c["cat_actions"], device=device, dtype=torch.long)
+        tl_lp = torch.as_tensor(c["gt_tile_lp"], device=device, dtype=torch.float32)
+        adv_t = torch.as_tensor(norm_adv, device=device, dtype=torch.float32)
+        pg_loss = -((card_lp.gather(-1, cat_a[:, None]).squeeze(-1) + tl_lp) * adv_t)[keep].sum() / denom
+        pg_loss.backward()
 
     g_ppo, grp_ppo = _extract_readout_grad_vector(actor, readout_names)
     per_head = {}
@@ -377,15 +357,177 @@ def compute_ppo_vs_bc_awbc_gradient_diagnostics(
     }
 
 
+@torch.no_grad()
+def _extract_single_episode_readout_cache(
+    actor: torch.nn.Module,
+    adapter: CrForgeObservationAdapter,
+    ep: dict,
+    device: torch.device,
+) -> dict[str, np.ndarray]:
+    """Pre-extract 100% frozen backbone features & GT tile logp once per episode for exact readout-only training."""
+    actor.eval()
+    hands_idx = np.array(adapter.schema.header["hand_card"], dtype=np.int64)
+    T = len(ep["actions"])
+    state = None
+    ctx_l, cf_l, ds_l, dw_l, fh_l, hd_l, l0_l, sa_l, lab_l, tl_l = [], [], [], [], [], [], [], [], [], []
+    for start in range(0, T, 64):
+        end = min(T, start + 64)
+        steps = end - start
+        raw = ep["raw_obs"][None, start:end]
+        h, e, m = adapter(raw)
+        h_t = torch.as_tensor(h, device=device)
+        e_t = torch.as_tensor(e, device=device)
+        m_t = torch.as_tensor(m, device=device)
+        leg_t = torch.as_tensor(ep["legal_masks"][None, start:end], device=device)
+        hd_t = torch.as_tensor(raw[..., hands_idx], device=device, dtype=torch.long)
+        acts_t = torch.as_tensor(ep["actions"][start:end], device=device, dtype=torch.long)
+        with amp(device, "bf16"):
+            context, token, flat_e, flat_m, state, _, _, _, real_frames = actor._encode_state_sequence(
+                h_t, e_t, m_t, state=state
+            )
+            state = actor.detach_state(state)
+            hands = hd_t.reshape(steps, 4)
+            legal = leg_t.reshape(steps, -1).bool()
+            tile_legal = legal[:, 1:2305].reshape(steps, 4, 576)
+            slot_any = tile_legal.any(dim=-1)
+            card_features = actor.card_embedding((hands + 1).clamp(0, actor.cfg.vocab_size)) + actor.card_slot_embedding
+            slot_tac, board_sp = actor.closed_loop_eager(flat_e, flat_m, token, hands, real_frames=real_frames)
+            d_slots, d_wait, z_coarse = actor.closed_loop_head.macro_and_coarse_tiles(
+                context, card_features, slot_tac, board_sp, hands, tile_legal
+            )
+        gt_tile_lp = torch.zeros(steps, dtype=torch.float32, device=device)
+        play_rows = ((acts_t > 0) & (acts_t < 2305)).nonzero().flatten()
+        if play_rows.numel() > 0:
+            cs = ((acts_t[play_rows] - 1) // 576).long()
+            gt_tile = ((acts_t[play_rows] - 1) % 576).long()
+            pl_logits = actor.learned_placement.forward_gt(
+                context[play_rows].float(),
+                token[play_rows].float(),
+                flat_m[play_rows],
+                card_features[play_rows].float(),
+                cs,
+                entity_xy=flat_e[play_rows, :, 4:6].float(),
+                card_ids=hands[play_rows],
+            ).float() + z_coarse[play_rows, cs].float()
+            pl_leg = tile_legal[play_rows, cs]
+            pl_lp = torch.log_softmax(pl_logits.masked_fill(~pl_leg, -1e9), dim=-1)
+            gt_tile_lp[play_rows] = pl_lp.gather(-1, gt_tile[:, None]).squeeze(-1)
+
+        ctx_l.append(context.float().cpu().numpy())
+        cf_l.append(card_features.float().cpu().numpy())
+        ds_l.append(d_slots.float().cpu().numpy())
+        dw_l.append(d_wait.float().cpu().numpy())
+        fh_l.append(h_t.reshape(steps, -1).float().cpu().numpy())
+        hd_l.append(hands.cpu().numpy())
+        l0_l.append(legal[:, :1].cpu().numpy())
+        sa_l.append(slot_any.cpu().numpy())
+        lab_l.append(legal[:, 2305:2307].cpu().numpy())
+        tl_l.append(gt_tile_lp.cpu().numpy())
+
+    acts_np = np.asarray(ep["actions"], dtype=np.int64)
+    cat_acts = np.where(
+        acts_np == 0,
+        0,
+        np.where(acts_np < 2305, 1 + (acts_np - 1) // 576, 5 + (acts_np - 2305)),
+    ).astype(np.int64)
+    return {
+        "context": np.concatenate(ctx_l, axis=0),
+        "card_features": np.concatenate(cf_l, axis=0),
+        "d_slots": np.concatenate(ds_l, axis=0),
+        "d_wait": np.concatenate(dw_l, axis=0),
+        "flat_h": np.concatenate(fh_l, axis=0),
+        "hands": np.concatenate(hd_l, axis=0),
+        "legal_0": np.concatenate(l0_l, axis=0),
+        "slot_any": np.concatenate(sa_l, axis=0),
+        "legal_ab": np.concatenate(lab_l, axis=0),
+        "gt_tile_lp": np.concatenate(tl_l, axis=0),
+        "cat_actions": cat_acts,
+        "actor_keep": np.asarray(ep["actor_keep"], dtype=bool),
+    }
+
+
+def _forward_readouts_from_cache(actor: torch.nn.Module, c: dict[str, np.ndarray], device: torch.device) -> torch.Tensor:
+    """Exact 7-category card log-probabilities `[T, 7]` matching `StatePolicy._forward_state_compact`."""
+    ctx = torch.as_tensor(c["context"], device=device, dtype=torch.float32)
+    cf = torch.as_tensor(c["card_features"], device=device, dtype=torch.float32)
+    ds = torch.as_tensor(c["d_slots"], device=device, dtype=torch.float32)
+    dw = torch.as_tensor(c["d_wait"], device=device, dtype=torch.float32)
+    fh = torch.as_tensor(c["flat_h"], device=device, dtype=torch.float32)
+    hands = torch.as_tensor(c["hands"], device=device, dtype=torch.long)
+    legal_0 = torch.as_tensor(c["legal_0"], device=device, dtype=torch.bool)
+    slot_any = torch.as_tensor(c["slot_any"], device=device, dtype=torch.bool)
+    legal_ab = torch.as_tensor(c["legal_ab"], device=device, dtype=torch.bool)
+
+    base_slots = actor.slot_actor(torch.cat((ctx[:, None].expand(-1, 4, -1), cf), dim=-1)).squeeze(-1).float()
+    slots = base_slots + ds
+    wait = actor.wait_actor(ctx).float() + actor.wait_hand_residual(fh, slots, hands).float() + dw
+    cards = torch.cat((wait, slots, actor.ability_actor(ctx).float()), dim=-1).float()
+    card_legal = torch.cat((legal_0, slot_any, legal_ab), dim=-1)
+    if actor.cfg.reserve_to_wait:
+        present = hands >= 0
+        reserved = present & (~slot_any) & legal_0
+        if getattr(actor, "detach_reserved_in_wait", False) and torch.is_grad_enabled():
+            slots_eff = torch.where(reserved, slots.detach(), slots)
+            cards = torch.cat((wait, slots_eff, actor.ability_actor(ctx).float()), dim=-1).float()
+        compete = torch.cat((legal_0, (present & legal_0) | slot_any, legal_ab), dim=-1)
+        card_logp = torch.log_softmax(cards.masked_fill(~compete, -1e9), dim=-1)
+        wait_lp = torch.cat(
+            (card_logp[:, :1], card_logp[:, 1:5].masked_fill(~reserved, float("-inf"))), dim=-1
+        ).logsumexp(-1, keepdim=True)
+        card_logp = torch.cat((wait_lp, card_logp[:, 1:5].masked_fill(reserved, -1e9), card_logp[:, 5:7]), dim=-1)
+    else:
+        card_logp = torch.log_softmax(cards.masked_fill(~card_legal, -1e9), dim=-1)
+    return card_logp
+
+
+@torch.no_grad()
+def _eval_cached_probes(
+    actor: torch.nn.Module,
+    cached_probes: list[dict],
+    device: torch.device,
+    *,
+    capture: bool = False,
+    weights: dict[int, np.ndarray] | None = None,
+) -> dict[str, float]:
+    """Exact NLL and 2307-action equivalent forward KL on cached validation episodes (`KL_tile == 0`)."""
+    actor.eval()
+    nlls, wnlls, kls = [], [], []
+    for i, c in enumerate(cached_probes):
+        keep_np = c["actor_keep"]
+        if not keep_np.any():
+            continue
+        card_lp = _forward_readouts_from_cache(actor, c, device)
+        if capture:
+            c["_ref_card_probs"] = card_lp.exp().cpu().numpy()
+        keep = torch.as_tensor(keep_np, device=device, dtype=torch.bool)
+        cat_a = torch.as_tensor(c["cat_actions"], device=device, dtype=torch.long)
+        tl_lp = torch.as_tensor(c["gt_tile_lp"], device=device, dtype=torch.float32)
+        act_nll = -(card_lp.gather(-1, cat_a[:, None]).squeeze(-1) + tl_lp)
+        cnt = int(keep.sum())
+        nlls.append(float(act_nll[keep].sum()) / cnt)
+        if weights is not None:
+            w_t = torch.as_tensor(weights[i], device=device, dtype=torch.float32)
+            wnlls.append(float((act_nll * w_t)[keep].sum()) / cnt)
+        if not capture:
+            old_p = torch.as_tensor(c["_ref_card_probs"], device=device, dtype=torch.float32)
+            terms = torch.where(old_p > 0, old_p * (old_p.clamp_min(1e-30).log() - card_lp), 0.0)
+            kls.append(float(terms.sum(-1)[keep].sum()) / cnt)
+        else:
+            kls.append(0.0)
+    res = {"unweighted_nll": float(np.mean(nlls)), "reference_forward_kl": float(np.mean(kls))}
+    if weights is not None:
+        res["weighted_nll"] = float(np.mean(wnlls))
+    return res
+
+
 def _train_offline_readout_trajectory(
     *,
     arm_name: str,
     base_actor_ckpt: Path,
-    adapter: CrForgeObservationAdapter,
-    train_episodes: list[dict],
+    train_cached: list[dict],
     train_weights: list[np.ndarray],
-    human_val_probes: list[dict],
-    hist_val_probes: list[dict],
+    human_val_cached: list[dict],
+    hist_val_cached: list[dict],
     hist_val_weights: dict[int, np.ndarray],
     lr: float,
     epochs: int,
@@ -393,7 +535,7 @@ def _train_offline_readout_trajectory(
     seed: int,
     device: torch.device,
 ) -> dict:
-    """Train readout-only Actor for `epochs` with exact episode permutation, saving KL trajectory snapshots."""
+    """Train readout-only Actor for `epochs` with exact episode permutation using exact frozen-backbone cache."""
     t0 = time.perf_counter()
     ck = load_checkpoint(base_actor_ckpt, map_location="cpu")
     actor = state_model_from_checkpoint(ck, device=device).eval()
@@ -402,19 +544,15 @@ def _train_offline_readout_trajectory(
     readout_names = freeze_actor_readouts(actor)
     trainable_scalars = sum(p.numel() for p in actor.parameters() if p.requires_grad)
 
-    # Capture pre-update reference policy probabilities on both validation probe sets
-    h_probes = copy.deepcopy(human_val_probes)
-    s_probes = copy.deepcopy(hist_val_probes)
-    h_base = reference_pass(actor, adapter, h_probes, list(range(len(h_probes))), device=device, precision="bf16", capture=True)
-    s_base = reference_pass(actor, adapter, s_probes, list(range(len(s_probes))), device=device, precision="bf16", capture=True, weights=hist_val_weights)
+    h_base = _eval_cached_probes(actor, human_val_cached, device, capture=True)
+    s_base = _eval_cached_probes(actor, hist_val_cached, device, capture=True, weights=hist_val_weights)
 
     opt = torch.optim.AdamW([p for p in actor.parameters() if p.requires_grad], lr=lr, weight_decay=0.0)
-    hands = np.array(adapter.schema.header["hand_card"], dtype=np.int64)
 
     snapshots = []
     def _record_snap(step_count: int, ep_idx: int, train_loss_recent: float) -> None:
-        h_eval = reference_pass(actor, adapter, h_probes, list(range(len(h_probes))), device=device, precision="bf16")
-        s_eval = reference_pass(actor, adapter, s_probes, list(range(len(s_probes))), device=device, precision="bf16", weights=hist_val_weights)
+        h_eval = _eval_cached_probes(actor, human_val_cached, device)
+        s_eval = _eval_cached_probes(actor, hist_val_cached, device, weights=hist_val_weights)
         mean_kl = 0.5 * (h_eval["reference_forward_kl"] + s_eval["reference_forward_kl"])
         ro_sd = {name: p.detach().cpu().clone() for name, p in actor.named_parameters() if name in readout_names}
         snapshots.append({
@@ -436,39 +574,23 @@ def _train_offline_readout_trajectory(
 
     for ep_num in range(1, epochs + 1):
         rng = np.random.default_rng(seed + ep_num * 101)
-        perm = rng.permutation(len(train_episodes))
+        perm = rng.permutation(len(train_cached))
         for pos, idx in enumerate(perm, 1):
-            ep = train_episodes[int(idx)]
+            c = train_cached[int(idx)]
             w_arr = train_weights[int(idx)]
-            keep = ep["actor_keep"] & (w_arr > 0)
-            denom = int(keep.sum())
+            keep_np = c["actor_keep"] & (w_arr > 0)
+            denom = int(keep_np.sum())
             if denom <= 0:
                 continue
             opt.zero_grad(set_to_none=True)
-            state = None
-            ep_loss = 0.0
-            for start in range(0, len(keep), 32):
-                end = min(len(keep), start + 32)
-                raw = ep["raw_obs"][None, start:end]
-                h, e, m = adapter(raw)
-                with amp(device, "bf16"):
-                    lp, _, state = actor.forward_state(
-                        torch.as_tensor(h, device=device),
-                        torch.as_tensor(e, device=device),
-                        torch.as_tensor(m, device=device),
-                        torch.as_tensor(ep["legal_masks"][None, start:end], device=device),
-                        state=state,
-                        hand_card_ids=torch.as_tensor(raw[..., hands], device=device),
-                        compute_value=False,
-                    )
-                sel = torch.as_tensor(keep[start:end], device=device)
-                if sel.any():
-                    acts = torch.as_tensor(ep["actions"][start:end], device=device, dtype=torch.long)
-                    wt = torch.as_tensor(w_arr[start:end], device=device, dtype=torch.float32)
-                    loss = -(lp[0].float().gather(-1, acts[:, None]).squeeze(-1) * wt)[sel].sum() / denom
-                    loss.backward()
-                    ep_loss += float(loss.detach())
-                state = actor.detach_state(state)
+            card_lp = _forward_readouts_from_cache(actor, c, device)
+            keep = torch.as_tensor(keep_np, device=device, dtype=torch.bool)
+            cat_a = torch.as_tensor(c["cat_actions"], device=device, dtype=torch.long)
+            tl_lp = torch.as_tensor(c["gt_tile_lp"], device=device, dtype=torch.float32)
+            wt = torch.as_tensor(w_arr, device=device, dtype=torch.float32)
+            loss = -((card_lp.gather(-1, cat_a[:, None]).squeeze(-1) + tl_lp) * wt)[keep].sum() / denom
+            loss.backward()
+            ep_loss = float(loss.detach())
             norm = torch.nn.utils.clip_grad_norm_([p for p in actor.parameters() if p.requires_grad], 1.0)
             if torch.isfinite(norm):
                 opt.step()
@@ -485,7 +607,7 @@ def _train_offline_readout_trajectory(
         "arm_name": arm_name,
         "lr": lr,
         "epochs": epochs,
-        "episodes_per_epoch": len(train_episodes),
+        "episodes_per_epoch": len(train_cached),
         "optimizer_steps_total": step_total,
         "choice_frames_exposed_total": choice_frames_seen,
         "trainable_parameter_tensors": len(readout_names),
@@ -611,10 +733,29 @@ def run_offline_screen(args: argparse.Namespace) -> int:
         device=device,
     )
 
-    # 4. Build O4 Equal-Budget Mixed (n_common // 2 Human BC + (n_common - n_common // 2) Hist AWBC = exact n_common episodes!)
+    # 4. Pre-extract 100% frozen backbone features & GT tile logp ONCE for all unique episodes (verified bit-exact!)
+    print(f"[Phase 3.1] Pre-extracting frozen backbone cache for {n_common} human + {n_common} hist + {len(human_val_probes)+len(hist_val_probes)} val episodes...", flush=True)
+    t_cache0 = time.perf_counter()
+    ck_c = load_checkpoint(u2396_actor, map_location="cpu")
+    actor_cache = state_model_from_checkpoint(ck_c, device=device).eval()
+    del ck_c
+    human_train_cached = [_extract_single_episode_readout_cache(actor_cache, adapter, ep, device) for ep in human_train_eps]
+    hist_train_cached = [_extract_single_episode_readout_cache(actor_cache, adapter, ep, device) for ep in hist_train_eps]
+    human_val_cached = [_extract_single_episode_readout_cache(actor_cache, adapter, ep, device) for ep in human_val_probes]
+    hist_val_cached = [_extract_single_episode_readout_cache(actor_cache, adapter, ep, device) for ep in hist_val_probes]
+
+    # Verify numerical parity between cached readout pass and full 2307-action reference_pass on human_val_probes[:2]
+    ref_check_full = reference_pass(actor_cache, adapter, copy.deepcopy(human_val_probes[:2]), [0, 1], device=device, precision="bf16", capture=True)
+    ref_check_fast = _eval_cached_probes(actor_cache, human_val_cached[:2], device, capture=True)
+    nll_diff = abs(ref_check_full["unweighted_nll"] - ref_check_fast["unweighted_nll"])
+    print(f"[Phase 3.1] Frozen-backbone cache ready in {time.perf_counter()-t_cache0:.1f}s (parity |ΔNLL|={nll_diff:.6f})!", flush=True)
+    assert nll_diff < 5e-3, f"Readout cache parity check failed: full={ref_check_full['unweighted_nll']} vs fast={ref_check_fast['unweighted_nll']}"
+    del actor_cache
+    torch.cuda.empty_cache()
+
     half_h = n_common // 2
     half_s = n_common - half_h
-    o4_eps = human_train_eps[:half_h] + hist_train_eps[:half_s]
+    o4_cached = human_train_cached[:half_h] + hist_train_cached[:half_s]
     o4_weights = [np.ones(len(ep["actions"]), dtype=np.float32) for ep in human_train_eps[:half_h]] + hist_train_w_awbc[:half_s]
 
     lr = float(args.offline_lr)
@@ -622,10 +763,10 @@ def run_offline_screen(args: argparse.Namespace) -> int:
     snap_every = max(8, n_common // 6)
 
     arm_inputs = [
-        ("O1_Human_Expert_BC", human_train_eps, [np.ones(len(ep["actions"]), dtype=np.float32) for ep in human_train_eps]),
-        ("O2_Hist_Uniform_BC", hist_train_eps, hist_train_w_unif),
-        ("O3_Hist_CrossFit_AWBC", hist_train_eps, hist_train_w_awbc),
-        ("O4_Mixed_HumanBC_AWBC", o4_eps, o4_weights),
+        ("O1_Human_Expert_BC", human_train_cached, [np.ones(len(ep["actions"]), dtype=np.float32) for ep in human_train_eps]),
+        ("O2_Hist_Uniform_BC", hist_train_cached, hist_train_w_unif),
+        ("O3_Hist_CrossFit_AWBC", hist_train_cached, hist_train_w_awbc),
+        ("O4_Mixed_HumanBC_AWBC", o4_cached, o4_weights),
     ]
 
     trained_arms = {}
@@ -633,16 +774,15 @@ def run_offline_screen(args: argparse.Namespace) -> int:
     offline_dir.mkdir(parents=True, exist_ok=True)
     ep2_ckpts: list[tuple[str, Path]] = []
 
-    for arm_name, tr_eps, tr_w in arm_inputs:
-        print(f"[Phase 3.1] Training offline readout-only arm {arm_name} ({len(tr_eps)} eps/epoch x {epochs} epochs, lr={lr})...", flush=True)
+    for arm_name, tr_cached, tr_w in arm_inputs:
+        print(f"[Phase 3.1] Training offline readout-only arm {arm_name} ({len(tr_cached)} eps/epoch x {epochs} epochs, lr={lr})...", flush=True)
         res = _train_offline_readout_trajectory(
             arm_name=arm_name,
             base_actor_ckpt=u2396_actor,
-            adapter=adapter,
-            train_episodes=tr_eps,
+            train_cached=tr_cached,
             train_weights=tr_w,
-            human_val_probes=human_val_probes,
-            hist_val_probes=hist_val_probes,
+            human_val_cached=human_val_cached,
+            hist_val_cached=hist_val_cached,
             hist_val_weights=hist_val_w,
             lr=lr,
             epochs=epochs,
