@@ -1,0 +1,80 @@
+{
+  "snapshot_id": "selfplay_replays_8tick_v1_162g",
+  "wall_seconds": 119.61,
+  "candidate_selfplay_games": 288,
+  "matched_train_games": 162,
+  "human_train_games": 162,
+  "replay_pool_usable_selfplay": 162,
+  "replay_pool_usable_human": 160,
+  "playback_prefix_legality_rate": 1.0,
+  "covariate_matching": {
+    "steps": {
+      "human_train_mean_std": [
+        480.19,
+        126.43
+      ],
+      "selfplay_unmatched_mean_std": [
+        435.64,
+        112.01
+      ],
+      "selfplay_matched_mean_std": [
+        471.44,
+        94.3
+      ]
+    },
+    "mid_hp_abs_diff": {
+      "human_train_mean_std": [
+        672.74,
+        640.99
+      ],
+      "selfplay_unmatched_mean_std": [
+        1563.52,
+        958.71
+      ],
+      "selfplay_matched_mean_std": [
+        1008.0,
+        552.89
+      ]
+    },
+    "mid_entity_count": {
+      "human_train_mean_std": [
+        10.86,
+        1.46
+      ],
+      "selfplay_unmatched_mean_std": [
+        11.77,
+        1.83
+      ],
+      "selfplay_matched_mean_std": [
+        11.25,
+        1.32
+      ]
+    },
+    "mid_play_rate": {
+      "human_train_mean_std": [
+        0.1,
+        0.02
+      ],
+      "selfplay_unmatched_mean_std": [
+        0.1,
+        0.02
+      ],
+      "selfplay_matched_mean_std": [
+        0.1,
+        0.02
+      ]
+    }
+  },
+  "sampled_cut_step_comparison_200draws": {
+    "human_RS_C_mean_std_late": [
+      177.4,
+      114.5,
+      0.235
+    ],
+    "selfplay_RS_B_mean_std_late": [
+      179.5,
+      113.1,
+      0.25
+    ]
+  }
+}

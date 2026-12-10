@@ -317,6 +317,32 @@ Automatically chained behind `arm_D_lam0975_lr14e8_s1` (`chain_after_arm_d.sh`, 
 3. **Step 3**: Execute 4-bug-fixed **Zero-Training Counterfactual Search Benchmark** (`S0` Raw vs `S1` `H=20` vs `S2` `H=60` vs `S2_BlindPriv` vs `S3` `Macro2Card_H60`) on `64` high-fidelity held-out human roots × `K_eval = 16` independent full-game rollouts with Match-Clustered Bootstrap CIs.
 4. **Step 4 & 5**: Execute **3-Arm Controlled Replay Start PPO Ablation** (`RS_A` `0%` normal vs `RS_B` `20%` matched self-play vs `RS_C` `20%` fidelity-gated real human `Train_Human_Starts`, locked `u=2396`, `E4` Critic, `Actor λ = 0.995`, `late_game_prob = 0.0`), exporting checkpoints every `2` updates (`u=2406, 2408, 2410`) and accounting **exact measured GPU `wall_seconds` and cumulative `actor_training_samples` ratios** relative to `RS_A@u2408` across Tier-1 (`1,024g FixedPool-4`) and Tier-2 (Cluster-Stratified Holdout Human Takeovers).
 
+### 8.4 Step 1 Result: Covariate- & Horizon-Matched Self-Play Replay Start Pool (`selfplay_replays_8tick_v1_162g`) — COMPLETED (`09:20 +08:00`)
+Backed up & MD5-verified on Drive: `gdrive:cr_rl_ppo/experiments/sim2real_20261210/selfplay_replays_8tick_v1.tar.gz` and `selfplay_matching_audit_8tick.json` (local copy: `docs/benchmark_results_20261209/selfplay_matching_audit_8tick.json`).
+- Generated `288` candidate `u=2396` vs league-opponent self-play matches on `decision_ticks=8` and matched `162` episodes 1-to-1 without replacement to the `162` fidelity-gated `Train_Human_Starts` episodes (`hf_max_cut_step >= 35`), clamping each matched self-play shard's `max_cut_step` to its paired human episode's `hf_max_cut_step`:
+  - **Episode Duration (`steps`)**: Human `480.2 ± 126.4` vs Unmatched Self-Play `435.6 ± 112.0` → **Matched Self-Play `471.4 ± 94.3`**
+  - **Mid-Game `|own_hp - ene_hp|`**: Human `672.7 ± 641.0` vs Unmatched Self-Play `1563.5 ± 958.7` → **Matched Self-Play `1008.0 ± 552.9`**
+  - **Mid-Game Board Entity Count / Play Rate**: Human `10.86 ± 1.46` / `0.10 ± 0.02` → **Matched Self-Play `11.25 ± 1.32` / `0.10 ± 0.02`**
+  - **Sampled `cut_step` Distribution (`200` draws under `late_game_prob = 0.0`)**: Human `RS_C` **`177.4 ± 114.5`** (`23.5%` $\ge 260$) vs Matched Self-Play `RS_B` **`179.5 ± 113.1`** (`25.0%` $\ge 260$) — **near-identical takeover time distribution**!
+  - **Stage-B Seeded Playback Prefix Legality**: **`100.0000%` (`1.000000`)**.
+
+### 8.5 Step 2 Result: Tier-2 Cluster-Stratified Held-Out Human Mid-Game Takeover Evaluation Across Phase 1/2A Models — COMPLETED (`09:28 +08:00`)
+Backed up & MD5-verified on Drive: `gdrive:cr_rl_ppo/experiments/sim2real_20261210/tier2_holdout_human_lambda_arms.json` (local copy: `docs/benchmark_results_20261209/tier2_holdout_human_lambda_arms.json`).
+- **Protocol**: `128` deterministic mid/late-game takeover cutpoints across all **`59` strictly held-out real human matches** (`80` High-Fidelity Primary $\le 120$ HP & exact crowns across `45` match clusters; `26` Medium-Fidelity; `22` Low-Fidelity Diverged; `66 / 128` on strictly unseen human ladder decks outside all `151` PPO training decks; `87` counter-play frames; `51` HP-deficit frames) × `2` opponents (`Human_BC`, `u2080`) × `K=2` CRN rollouts = **`512` paired simulator takeover continuations per model**, **`100.00%` prefix legality** on every model. All confidence intervals below are **Match-Clustered Paired Bootstrap 95% CIs** across the `45`–`59` independent source matches.
+- *Scope reminder*: Tier-2 measures simulator continuations from human-derived prefix states against frozen policies (`Human_BC`, `u2080`), validating OOD human-state generalization in simulation (distinct from Tier-3 live human play).
+
+| Model (`u=2428`) | **`High-Fidelity Primary` (`45` clusters)** | **Cluster-Paired $\Delta$ vs `u2396` (`High-Fid`)** | `All-Strata` (`512` takeovers, `59` clusters) | **Cluster-Paired $\Delta$ vs `u2396` (`All-Strata`)** | `Unseen Human Decks` (`45` clusters) | `High-Fid Unseen Decks` (`28` clusters) | `vs Human_BC` / `vs u2080` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `u=2396` (Start) | `48.28%` `[41.8, 54.6]` | — | `54.20%` `[49.5, 58.9]` | — | `52.08%` `[45.0, 59.6]` | `44.69%` `[34.9, 54.1]` | `62.70%` / `45.70%` |
+| `Arm A` (`λ=.975, 2e-7`) | `50.78%` `[44.8, 56.8]` | `+2.50pp` `[-2.72, +7.91]` | `57.71%` `[53.0, 62.2]` | `+3.52pp` `[-0.38, +7.36]` | `56.06%` `[49.3, 62.9]` | `49.38%` `[40.6, 57.8]` | `68.55%` / `46.88%` |
+| `Arm D` (`λ=.975, 1.4e-7`) | `52.81%` `[46.4, 58.8]` | `+4.53pp` `[-0.48, +9.49]` | `57.32%` `[52.4, 62.3]` | `+3.12pp` `[-0.87, +6.92]` | **`56.63%`** `[50.2, 62.7]` | **`53.12%`** `[43.9, 61.1]` | `68.75%` / `45.90%` |
+| **`Arm B` (`λ=.995, 2e-7`)** | **`54.37%`** `[48.5, 59.7]` | **`+6.09pp` `[+0.16, +12.21]`** | `57.81%` `[53.6, 62.0]` | `+3.61pp` `[-0.87, +8.14]` | `55.49%` `[49.8, 61.7]` | `51.56%` `[44.1, 59.3]` | `68.75%` / `46.88%` |
+| **`Arm C` (`λ=1.00, 2e-7`)** | **`54.22%`** `[48.1, 59.9]` | **`+5.94pp` `[0.00, +11.55]`** | **`59.67%`** `[55.5, 63.9]` | **`+5.47pp` `[+1.23, +9.47]`** | `55.30%` `[48.4, 62.7]` | `48.44%` `[39.8, 57.4]` | **`69.92%` / `49.41%`** |
+
+- **Key Scientific Finding (Reversal of In-Pool `PFSP-6` Ranking on OOD Human States)**:
+  - Whereas `Arm A (λ=0.975)` beat `Arm B` and `Arm C` by `+6.51pp` on **in-pool training nemeses (`PFSP-6`)**, on **true out-of-distribution High-Fidelity held-out human mid-game states** the ranking reversed: **`Arm B (λ=0.995)` achieved `54.37%` (`+6.09pp [+0.16, +12.21]` over `u=2396`, `P(Δ>0)=97.5%`)** and **`Arm C (λ=1.000)` achieved `54.22%` (`59.67%` all-strata, `+5.47pp [+1.23, +9.47]` over `u=2396`, `P(Δ>0)=99.4%`)**, leading `Arm A` (`50.78%`) by `+3.59pp` and `+3.44pp` (though direct `B - A` / `C - A` cluster CIs overlap at `45` clusters). This is consistent with lower-bias $\lambda \in \{0.995, 1.0\}$ preserving broader tactical competence when transferred off the self-play opening manifold onto real human mid-game boards.
+
+
 
 
 

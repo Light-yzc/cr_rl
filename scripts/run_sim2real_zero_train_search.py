@@ -331,7 +331,7 @@ def run_zero_training_search_benchmark(
                     state=clone_memory(act_mem, device=device, detach=True, trim_gqa=True),
                     hand_card_ids=hdr, compute_value=False,
                 )
-            logp_root = root_dist.logits[0].float().cpu().numpy()
+            logp_root = root_dist.reshape(-1).float().cpu().numpy()
 
             cands_3 = _select_3_single_candidates(logp_root, leg_root)
             macro_4 = _select_4_macro_options(logp_root, leg_root, obs_root, schema)
