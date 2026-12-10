@@ -53,9 +53,8 @@ SELFPLAY_DS = ROOT / "datasets/selfplay_replays_8tick_v1"
 
 def _archive_and_upload_dataset(ds_dir: Path, remote_tar_name: str, manifest_p: Path) -> None:
     tar_p = S2R_WORK / remote_tar_name
-    if not tar_p.is_file():
-        with tarfile.open(tar_p, "w:gz") as tf:
-            tf.add(ds_dir, arcname=ds_dir.name)
+    with tarfile.open(tar_p, "w:gz") as tf:
+        tf.add(ds_dir, arcname=ds_dir.name)
     abl.rclone_upload_verified(tar_p, f"{S2R_REMOTE}/{remote_tar_name}", manifest_path=manifest_p, timeout=1200)
 
 
@@ -118,7 +117,7 @@ def step4_and_5_run_replay_start_ablation(manifest_p: Path) -> None:
         s2r_act0.write_bytes((LAMBDA_WORK / "actor_u2396.safetensors").read_bytes())
 
     arms = [
-        ("RS_A_Normal100", 12, 4, 0.0, None),
+        ("RS_A_Normal100", 12, 2, 0.0, None),
         ("RS_B_SelfPlay20", 14, 2, 0.20, str(SELFPLAY_DS)),
         ("RS_C_Human20", 14, 2, 0.20, str(HUMAN_DS)),
     ]
@@ -135,7 +134,7 @@ def step4_and_5_run_replay_start_ablation(manifest_p: Path) -> None:
             "--replay-start-prob", str(rs_prob),
             "--replay-start-counter-prob", "0.60",
             "--replay-start-sparky-prob", "0.0",
-            "--replay-start-late-prob", "0.25",
+            "--replay-start-late-prob", "0.0",
             "--replay-start-live-prob", "0.0",
         ]
         if rs_ds is not None:
@@ -143,50 +142,67 @@ def step4_and_5_run_replay_start_ablation(manifest_p: Path) -> None:
         print(f"[Sim2Real Step 4] Running {arm_name} (delta_u={delta_u}, prob={rs_prob}, ds={rs_ds})...", flush=True)
         subprocess.run(cmd, cwd=str(ROOT), check=True)
 
-        # Export u=2408 actor for RS_B and RS_C so we have BOTH equal-update (u=2408) AND equal-sample (u=2410) actors!
+        # Export intermediate 2-update milestone actors (u=2406, u=2408) so empirical equal-time & equal-frame
+        # comparisons use MEASURED GPU wall-seconds and MEASURED actor_training_samples rather than pre-assumed counts!
         arm_dir = S2R_WORK / arm_name
-        ck_2408 = arm_dir / "checkpoints/update_002408.safetensors"
-        act_2408 = arm_dir / "actor_u002408.safetensors"
-        if delta_u == 14 and ck_2408.is_file() and not act_2408.is_file():
-            abl.export_actor_only(ck_2408, act_2408)
-            abl.rclone_upload_verified(act_2408, f"{S2R_REMOTE}/{arm_name}/actor_u002408.safetensors", manifest_path=arm_dir / "drive_manifest.json")
+        for m_u in (2406, 2408):
+            ck_m = arm_dir / f"checkpoints/update_{m_u:06d}.safetensors"
+            act_m = arm_dir / f"actor_u{m_u:06d}.safetensors"
+            if ck_m.is_file() and not act_m.is_file():
+                abl.export_actor_only(ck_m, act_m)
+                abl.rclone_upload_verified(act_m, f"{S2R_REMOTE}/{arm_name}/actor_u{m_u:06d}.safetensors", manifest_path=arm_dir / "drive_manifest.json")
 
     out_eval = S2R_WORK / "replay_start_3arm_full_eval.json"
     if out_eval.is_file():
         print("[Sim2Real Step 5] replay_start_3arm_full_eval.json already exists.", flush=True)
         return
 
-    # Summarize effective PPO samples, prefix legality, and wall-clock time from progress.jsonl
-    budget_accounting = {}
+    # Empirical cumulative GPU wall-clock seconds & effective PPO frames (`actor_training_samples`) accounting
+    budget_accounting: dict[str, dict] = {}
     for arm_name, delta_u, _, rs_prob, _ in arms:
         p_path = S2R_WORK / arm_name / "progress.jsonl"
         ppo_rows = [json.loads(ln) for ln in p_path.read_text(encoding="utf-8").splitlines() if '"phase": "state_ppo"' in ln]
         def _agg(sub):
-            tot_act_s = sum(int(r.get("actor_training_samples") or r.get("valid_samples") or 0) for r in sub)
+            tot_act_s = sum(int(r.get("actor_training_samples") or r.get("valid_learner_samples") or 0) for r in sub)
+            tot_choice_s = sum(int(r.get("actor_choice_samples") or 0) for r in sub)
             tot_sec = sum(float(r.get("seconds") or 0.0) for r in sub)
+            roll_sec = sum(float(r.get("rollout_seconds") or 0.0) for r in sub)
             rs_eps = sum(int((r.get("replay_starts") or {}).get("episodes", 0)) for r in sub)
             rs_p_plays = sum(int((r.get("replay_starts") or {}).get("prefix_plays", 0)) for r in sub)
             rs_p_leg = sum(int((r.get("replay_starts") or {}).get("prefix_legal_plays", 0)) for r in sub)
             rs_p_steps = sum(int((r.get("replay_starts") or {}).get("prefix_steps", 0)) for r in sub)
             return {
                 "updates": len(sub),
+                "end_update": int(sub[-1]["update"]) if sub else 2396,
                 "actor_training_samples": tot_act_s,
-                "wall_seconds": round(tot_sec, 1),
+                "actor_choice_samples": tot_choice_s,
+                "gpu_wall_seconds": round(tot_sec, 1),
+                "rollout_seconds": round(roll_sec, 1),
                 "effective_samples_per_sec": round(tot_act_s / max(1e-6, tot_sec), 1),
                 "replay_takeover_episodes": rs_eps,
                 "replay_prefix_steps": rs_p_steps,
                 "replay_prefix_legality_rate": round(rs_p_leg / max(1, rs_p_plays), 6) if rs_p_plays else None,
             }
-        budget_accounting[f"{arm_name}_12u"] = _agg(ppo_rows[:12])
-        if len(ppo_rows) > 12:
-            budget_accounting[f"{arm_name}_{len(ppo_rows)}u"] = _agg(ppo_rows)
+        for n_sub in (10, 12, 14):
+            if len(ppo_rows) >= n_sub:
+                budget_accounting[f"{arm_name}_{n_sub}u"] = _agg(ppo_rows[:n_sub])
 
-    # Evaluate all 6 checkpoints (u2396, RS_A@12u, RS_B@12u, RS_B@14u, RS_C@12u, RS_C@14u) on Tier-2 Holdout Human & FixedPool-4 1024g!
+    # Record exact measured ratios vs RS_A_Normal100_12u so no equivalence is assumed without measurement!
+    ref_b = budget_accounting.get("RS_A_Normal100_12u", {})
+    ref_frames = max(1, int(ref_b.get("actor_training_samples", 1)))
+    ref_sec = max(1e-6, float(ref_b.get("gpu_wall_seconds", 1.0)))
+    for k, v in budget_accounting.items():
+        v["ratio_actor_samples_vs_RSA_12u"] = round(v["actor_training_samples"] / ref_frames, 4)
+        v["ratio_gpu_seconds_vs_RSA_12u"] = round(v["gpu_wall_seconds"] / ref_sec, 4)
+
+    # Evaluate u2396 + RS_A@2408 + RS_B@{2406,2408,2410} + RS_C@{2406,2408,2410} on Tier-2 (Cluster-Stratified) & Tier-1 (1024g)!
     eval_specs = [
         ("u2396", s2r_act0),
         ("RS_A_Normal100_u2408", S2R_WORK / "RS_A_Normal100/actor_export.safetensors"),
+        ("RS_B_SelfPlay20_u2406", S2R_WORK / "RS_B_SelfPlay20/actor_u002406.safetensors"),
         ("RS_B_SelfPlay20_u2408", S2R_WORK / "RS_B_SelfPlay20/actor_u002408.safetensors"),
         ("RS_B_SelfPlay20_u2410", S2R_WORK / "RS_B_SelfPlay20/actor_export.safetensors"),
+        ("RS_C_Human20_u2406", S2R_WORK / "RS_C_Human20/actor_u002406.safetensors"),
         ("RS_C_Human20_u2408", S2R_WORK / "RS_C_Human20/actor_u002408.safetensors"),
         ("RS_C_Human20_u2410", S2R_WORK / "RS_C_Human20/actor_export.safetensors"),
     ]

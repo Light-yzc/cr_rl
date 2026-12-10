@@ -50,10 +50,11 @@ DECISION_TICKS = 8
 MAX_STEPS = 720
 
 
-def _compute_episode_covariates(obs0: np.ndarray, acts0: np.ndarray, acts1: np.ndarray) -> dict[str, float]:
+def _compute_episode_covariates(obs0: np.ndarray, acts0: np.ndarray, acts1: np.ndarray, max_cut: int | None = None) -> dict[str, float]:
     T = len(obs0)
-    lo = min(75, max(0, T // 4))
-    hi = min(T, max(lo + 10, 260))
+    eff_hi = min(T, int(max_cut)) if (max_cut is not None and max_cut > 35) else min(T, 260)
+    lo = min(35, max(0, eff_hi // 3))
+    hi = max(lo + 8, eff_hi)
     sl = obs0[lo:hi]
     own_hp = sl[:, 36].astype(np.float64) + sl[:, 38].astype(np.float64) + sl[:, 40].astype(np.float64)
     ene_hp = sl[:, 42].astype(np.float64) + sl[:, 44].astype(np.float64) + sl[:, 46].astype(np.float64)
@@ -62,6 +63,7 @@ def _compute_episode_covariates(obs0: np.ndarray, acts0: np.ndarray, acts1: np.n
     play_rate = float(((acts0[lo:hi] > 0).sum() + (acts1[lo:hi] > 0).sum()) / max(1, hi - lo))
     return {
         "steps": float(T),
+        "hf_max_cut": float(eff_hi),
         "mid_hp_abs_diff": hp_abs_diff,
         "mid_entity_count": ent_cnt,
         "mid_play_rate": play_rate,
@@ -78,6 +80,9 @@ def _load_human_train_covariates(human_dir: Path) -> list[dict[str, float]]:
         csig = str(rec["canonical_game_signature"])
         if splits.get(csig) != "train":
             continue
+        m_cut = shard.get("max_cut_step")
+        if m_cut is not None and int(m_cut) < 35:
+            continue
         with np.load(human_dir / shard["path"], allow_pickle=False) as z:
             obs = z["observations"]
             acts = z["actions"]
@@ -90,7 +95,10 @@ def _load_human_train_covariates(human_dir: Path) -> list[dict[str, float]]:
         T = min(len(s0), len(s1))
         if T < 65:
             continue
-        covs.append(_compute_episode_covariates(obs[s0[:T]], acts[s0[:T]], acts[s1[:T]]))
+        eff_cut = min(560, int(m_cut), T - 4) if m_cut is not None else min(560, T - 30)
+        if eff_cut < 35:
+            continue
+        covs.append(_compute_episode_covariates(obs[s0[:T]], acts[s0[:T]], acts[s1[:T]], max_cut=eff_cut))
     return covs
 
 
@@ -125,7 +133,7 @@ def main() -> int:
 
     human_covs = _load_human_train_covariates(human_dir)
     target_n = len(human_covs)
-    assert target_n >= 150, f"Expected ~174 train human episodes, got {target_n}"
+    assert target_n >= 80, f"Expected >=80 fidelity-gated train human episodes, got {target_n}"
 
     decks, forms = _load_training_decks(ROOT)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -284,17 +292,25 @@ def main() -> int:
 
         used = np.zeros(len(candidates), dtype=bool)
         selected_indices = []
+        matched_max_cuts = []
         for hi in range(len(human_covs)):
+            req_cut = int(round(human_covs[hi]["hf_max_cut"]))
             dists = ((c_z - h_z[hi]) ** 2).sum(axis=1)
-            dists[used] = 1e18
+            # Require candidate self-play game to be long enough to support the exact human `hf_max_cut`!
+            too_short = np.asarray([len(c["ticks"]) < req_cut + 12 for c in candidates], dtype=bool)
+            dists[used | too_short] = 1e18
+            if np.min(dists) >= 1e17:
+                dists = ((c_z - h_z[hi]) ** 2).sum(axis=1)
+                dists[used] = 1e18
             best_ci = int(np.argmin(dists))
             used[best_ci] = True
             selected_indices.append(best_ci)
+            matched_max_cuts.append(min(req_cut, len(candidates[best_ci]["ticks"]) - 8))
 
         replays_meta = []
         shards_manifest = []
         assignments = {}
-        for idx, ci in enumerate(selected_indices):
+        for idx, (ci, m_cut) in enumerate(zip(selected_indices, matched_max_cuts)):
             item = candidates[ci]
             T = len(item["ticks"])
             csig = f"selfplay_matched_{idx:05d}_s{item['seed']}"
@@ -317,6 +333,7 @@ def main() -> int:
                 "decks": item["decks"],
                 "slots": item["slots"],
                 "steps": T,
+                "max_cut_step": int(m_cut),
                 "covariates": item["cov"],
             })
             shards_manifest.append({
@@ -326,6 +343,7 @@ def main() -> int:
                 "selected_seats": [0, 1],
                 "partition": "train",
                 "seed": int(item["seed"]),
+                "max_cut_step": int(m_cut),
             })
             assignments[csig] = "train"
 
@@ -354,9 +372,9 @@ def main() -> int:
             encoding="utf-8",
         )
 
-        # Verify ReplayStartPool prefix legality & compare cutpoint distributions between RS_B and RS_C!
-        pool_sp = ReplayStartPool(out_dir, schema=schema, counter_prob=0.60, sparky_prob=0.0, late_game_prob=0.25, live_prob=0.0, train_only=True)
-        pool_hu = ReplayStartPool(human_dir, schema=schema, counter_prob=0.60, sparky_prob=0.0, late_game_prob=0.25, live_prob=0.0, train_only=True)
+        # Verify ReplayStartPool prefix legality & compare cutpoint distributions between RS_B and RS_C (late_game_prob=0.0)!
+        pool_sp = ReplayStartPool(out_dir, schema=schema, counter_prob=0.60, sparky_prob=0.0, late_game_prob=0.0, live_prob=0.0, train_only=True)
+        pool_hu = ReplayStartPool(human_dir, schema=schema, counter_prob=0.60, sparky_prob=0.0, late_game_prob=0.0, live_prob=0.0, train_only=True)
 
         pb_plays = pb_legal = 0
         v_rng = np.random.default_rng(20261216)

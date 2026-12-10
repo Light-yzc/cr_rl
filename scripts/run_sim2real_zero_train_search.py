@@ -61,7 +61,7 @@ from cr_rl.training.macro_card_search import GLOBAL_SPELL_TILE_THRESHOLD, _apply
 from cr_rl.training.rewards import RewardConfig
 from cr_rl.training.test_time_search import _critic_aligned_potential
 
-from eval_tier2_human_takeover_and_unseen_decks import _paired_bootstrap_ci, build_heldout_cutpoints
+from eval_tier2_human_takeover_and_unseen_decks import _cluster_bootstrap_ci, _paired_bootstrap_ci, build_heldout_cutpoints
 
 
 DECISION_TICKS = 8
@@ -210,8 +210,10 @@ def run_zero_training_search_benchmark(
     opp = state_model_from_checkpoint(ck_o, device=device).eval()
     del ck_o
 
-    # Draw candidate held-out human cutpoints and select `n_roots` contested/macro roots with >=5 elixir & >=2 legal cards
-    raw_plans = build_heldout_cutpoints(dataset_dir, n_cutpoints=n_roots * 3, seed=20261220)
+    # Draw candidate held-out human cutpoints and select `n_roots` high-fidelity contested/macro roots with >=4.5 elixir & >=2 legal cards
+    raw_plans = build_heldout_cutpoints(dataset_dir, n_cutpoints=n_roots * 5, seed=20261220)
+    tier_rank = {"high_fidelity": 0, "medium_fidelity": 1, "low_fidelity_diverged": 2}
+    raw_plans.sort(key=lambda pl: (tier_rank.get(pl.get("fidelity_tier", "high_fidelity"), 1), pl["plan_id"]))
 
     n_search_opts = 7  # 3 single-step candidates (0..2) + 4 macro options (3..6)
     n_search_lanes = n_search_opts * k_search  # 14
@@ -241,6 +243,8 @@ def run_zero_training_search_benchmark(
     qwin_by_method: dict[str, list[float]] = {m: [] for m in methods}
     disagree_with_s0: dict[str, int] = {m: 0 for m in methods}
     latency_ms: dict[str, list[float]] = {"S1_H20_8s": [], "S2_H60_24s": [], "S3_Macro2Card_H60": []}
+    root_clusters: list[str] = []
+    root_fidelity_counts = {"high_fidelity": 0, "medium_fidelity": 0, "low_fidelity_diverged": 0}
     accepted_roots = 0
 
     try:
@@ -636,6 +640,9 @@ def run_zero_training_search_benchmark(
                 if sp != s0_spec:
                     disagree_with_s0[m] += 1
 
+            root_clusters.append(str(pl["csig"]))
+            ft = str(pl.get("fidelity_tier", "high_fidelity"))
+            root_fidelity_counts[ft] = root_fidelity_counts.get(ft, 0) + 1
             accepted_roots += 1
             if accepted_roots % 8 == 0 or accepted_roots == n_roots:
                 print(
@@ -651,7 +658,8 @@ def run_zero_training_search_benchmark(
     summary_methods = {}
     for m in methods:
         summary_methods[m] = {
-            "win_score_rate": _paired_bootstrap_ci(scores_by_method[m]),
+            "win_score_rate_cluster_ci": _cluster_bootstrap_ci(scores_by_method[m], root_clusters),
+            "win_score_rate_root_ci": _paired_bootstrap_ci(scores_by_method[m]),
             "mean_Q_win": round(float(np.mean(qwin_by_method[m])), 4),
             "disagree_roots_vs_S0": f"{disagree_with_s0[m]}/{accepted_roots}",
             "disagree_rate_vs_S0": round(disagree_with_s0[m] / max(1, accepted_roots), 4),
@@ -659,18 +667,20 @@ def run_zero_training_search_benchmark(
         }
 
     paired = {
-        "S1_H20_vs_S0_Raw": _paired_bootstrap_ci(scores_by_method["S1_H20_8s"], scores_by_method["S0_RawActor"], seed=20269101),
-        "S2_H60_vs_S0_Raw": _paired_bootstrap_ci(scores_by_method["S2_H60_24s"], scores_by_method["S0_RawActor"], seed=20269102),
-        "S2_H60_vs_S1_H20": _paired_bootstrap_ci(scores_by_method["S2_H60_24s"], scores_by_method["S1_H20_8s"], seed=20269103),
-        "S2_Priv_vs_S2_BlindPriv_Bug2": _paired_bootstrap_ci(scores_by_method["S2_H60_24s"], scores_by_method["S2_BlindPriv"], seed=20269104),
-        "S3_Macro2Card_vs_S0_Raw": _paired_bootstrap_ci(scores_by_method["S3_Macro2Card_H60"], scores_by_method["S0_RawActor"], seed=20269105),
+        "S1_H20_vs_S0_Raw_cluster": _cluster_bootstrap_ci(scores_by_method["S1_H20_8s"], root_clusters, scores_by_method["S0_RawActor"], seed=20269101),
+        "S2_H60_vs_S0_Raw_cluster": _cluster_bootstrap_ci(scores_by_method["S2_H60_24s"], root_clusters, scores_by_method["S0_RawActor"], seed=20269102),
+        "S2_H60_vs_S1_H20_cluster": _cluster_bootstrap_ci(scores_by_method["S2_H60_24s"], root_clusters, scores_by_method["S1_H20_8s"], seed=20269103),
+        "S2_Priv_vs_S2_BlindPriv_Bug2_cluster": _cluster_bootstrap_ci(scores_by_method["S2_H60_24s"], root_clusters, scores_by_method["S2_BlindPriv"], seed=20269104),
+        "S3_Macro2Card_vs_S0_Raw_cluster": _cluster_bootstrap_ci(scores_by_method["S3_Macro2Card_H60"], root_clusters, scores_by_method["S0_RawActor"], seed=20269105),
     }
 
     payload = {
-        "benchmark": "Zero_Training_Omniscient_Counterfactual_Search_v1",
+        "benchmark": "Zero_Training_Omniscient_Counterfactual_Search_v2_ClusterFidelityGated",
         "ppo_ckpt": str(ppo_ckpt),
         "opp_ckpt": str(opp_ckpt),
         "n_roots": accepted_roots,
+        "n_unique_source_matches": len(set(root_clusters)),
+        "root_fidelity_strata": root_fidelity_counts,
         "k_search": k_search,
         "k_eval_independent": k_eval,
         "total_independent_eval_games_equivalent": accepted_roots * k_eval,

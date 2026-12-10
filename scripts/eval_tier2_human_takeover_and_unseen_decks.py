@@ -80,6 +80,83 @@ def _paired_bootstrap_ci(scores_a: list[float], scores_b: list[float] | None = N
     }
 
 
+def _cluster_bootstrap_ci(
+    scores_a: list[float],
+    cluster_ids: list[str],
+    scores_b: list[float] | None = None,
+    *,
+    n_boot: int = 4000,
+    seed: int = 20261210,
+) -> dict[str, Any]:
+    """Cluster-robust bootstrap resampling independent source human matches (`csig`) with replacement."""
+    a = np.asarray(scores_a, dtype=np.float64)
+    if len(a) == 0:
+        return {"mean": None, "ci95": [None, None], "n_obs": 0, "n_clusters": 0}
+    uniq_c: list[str] = []
+    c_to_idx: dict[str, int] = {}
+    for c in cluster_ids:
+        if c not in c_to_idx:
+            c_to_idx[c] = len(uniq_c)
+            uniq_c.append(c)
+    G = len(uniq_c)
+    c_sums_a = np.zeros(G, dtype=np.float64)
+    c_cnts = np.zeros(G, dtype=np.float64)
+    for val, c in zip(a, cluster_ids):
+        gi = c_to_idx[c]
+        c_sums_a[gi] += val
+        c_cnts[gi] += 1.0
+
+    rng = np.random.default_rng(seed)
+    boot_g = rng.integers(0, G, size=(n_boot, G))
+    denom = np.maximum(c_cnts[boot_g].sum(axis=1), 1.0)
+    if scores_b is None:
+        means = c_sums_a[boot_g].sum(axis=1) / denom
+        return {
+            "mean": round(float(a.mean()), 4),
+            "cluster_ci95": [round(float(np.percentile(means, 2.5)), 4), round(float(np.percentile(means, 97.5)), 4)],
+            "n_obs": int(len(a)),
+            "n_clusters": int(G),
+        }
+    b = np.asarray(scores_b, dtype=np.float64)
+    diff = a - b
+    c_sums_d = np.zeros(G, dtype=np.float64)
+    for dval, c in zip(diff, cluster_ids):
+        c_sums_d[c_to_idx[c]] += dval
+    d_means = c_sums_d[boot_g].sum(axis=1) / denom
+    return {
+        "delta": round(float(diff.mean()), 4),
+        "cluster_ci95": [round(float(np.percentile(d_means, 2.5)), 4), round(float(np.percentile(d_means, 97.5)), 4)],
+        "p_gt_0": round(float((d_means > 0).mean()), 4),
+        "n_obs": int(len(diff)),
+        "n_clusters": int(G),
+    }
+
+
+def _lookup_fidelity_at_cut(ckpt_errors: dict[str, dict], hf_max_cut_step: int, cut_step: int) -> dict[str, Any]:
+    if not ckpt_errors:
+        return {"hp_mae_at_cut": 0.0, "elixir_err_at_cut": 0.0, "troop_err_at_cut": 0.0, "crowns_match_at_cut": True, "fidelity_tier": "high_fidelity"}
+    cut_tick = cut_step * 8
+    best_k = min(ckpt_errors.keys(), key=lambda k: abs(int(k) - cut_tick))
+    ce = ckpt_errors[best_k]
+    hp_m = float(ce.get("hp_mae", 0.0))
+    el_e = float(ce.get("elixir_err", 0.0))
+    tr_e = float(ce.get("troop_cnt_err", 0.0))
+    cr_ok = bool(ce.get("crowns_match", True))
+    if (cut_step <= max(45, hf_max_cut_step)) and cr_ok and (hp_m <= 120.0) and (el_e <= 0.85):
+        tier = "high_fidelity"
+    elif cr_ok and (hp_m <= 250.0):
+        tier = "medium_fidelity"
+    else:
+        tier = "low_fidelity_diverged"
+    return {
+        "hp_mae_at_cut": round(hp_m, 2),
+        "elixir_err_at_cut": round(el_e, 3),
+        "troop_err_at_cut": round(tr_e, 3),
+        "crowns_match_at_cut": cr_ok,
+        "fidelity_tier": tier,
+    }
+
+
 def build_heldout_cutpoints(dataset_dir: Path, *, n_cutpoints: int = 128, seed: int = 20261210) -> list[dict[str, Any]]:
     manifest = json.loads((dataset_dir / "dataset.manifest.json").read_text(encoding="utf-8"))
     metadata = json.loads((dataset_dir / manifest["metadata"]).read_text(encoding="utf-8"))
@@ -126,6 +203,8 @@ def build_heldout_cutpoints(dataset_dir: Path, *, n_cutpoints: int = 128, seed: 
             "hand_order0": list(open0[2]),
             "hand_order1": list(open1[2]),
             "unseen": list(rec.get("unseen_vs_151_ppo_decks", [True, True])),
+            "hf_max_cut_step": int(rec.get("hf_max_cut_step", max_cut)),
+            "checkpoint_errors": dict(rec.get("checkpoint_errors", {})),
             "actions0": acts0,
             "actions1": acts1,
             "obs0": obs_all[s0[:T]],
@@ -144,19 +223,23 @@ def build_heldout_cutpoints(dataset_dir: Path, *, n_cutpoints: int = 128, seed: 
         ep = heldout_eps[k % len(heldout_eps)]
         seat = int((k // len(heldout_eps)) % 2) if (k // len(heldout_eps)) < 2 else int(rng.integers(0, 2))
         cc = ep["c0"] if seat == 0 else ep["c1"]
-        want_late = (k % 3 == 2) and (ep["max_cut"] >= 260)
-        lo = 260 if want_late else 45
-        cc_filt = cc[cc >= lo] if len(cc) > 0 else cc
+        # Prioritize high-fidelity prefix windows (`<= hf_max_cut_step`) on 75% of draws while still sampling
+        # the full match horizon on 25% of draws so all 3 fidelity strata are objectively measured!
+        prefer_hf = (k % 4 != 3) and (ep["hf_max_cut_step"] >= 45)
+        hi_bound = min(ep["max_cut"], ep["hf_max_cut_step"]) if prefer_hf else ep["max_cut"]
+        hi_bound = max(45, hi_bound)
+        cc_filt = cc[cc <= hi_bound] if len(cc) > 0 else cc
         if len(cc_filt) > 0 and float(rng.random()) < 0.70:
             cut_step = int(cc_filt[int(rng.integers(len(cc_filt)))])
             is_counter = True
         else:
-            cut_step = int(rng.integers(lo, ep["max_cut"] + 1))
+            cut_step = int(rng.integers(45, hi_bound + 1))
             is_counter = False
 
         obs_cut = ep["obs0"][cut_step] if seat == 0 else ep["obs1"][cut_step]
         own_hp = int(obs_cut[36]) + int(obs_cut[38]) + int(obs_cut[40])
         ene_hp = int(obs_cut[42]) + int(obs_cut[44]) + int(obs_cut[46])
+        fid = _lookup_fidelity_at_cut(ep["checkpoint_errors"], ep["hf_max_cut_step"], cut_step)
         plans.append({
             "plan_id": k,
             "csig": ep["csig"],
@@ -167,6 +250,7 @@ def build_heldout_cutpoints(dataset_dir: Path, *, n_cutpoints: int = 128, seed: 
             "is_late": bool(cut_step >= 260),
             "is_unseen_deck": bool(ep["unseen"][seat]),
             "hp_diff_at_cut": own_hp - ene_hp,
+            **fid,
             "deck0": ep["deck0"],
             "deck1": ep["deck1"],
             "slots0": ep["slots0"],
@@ -347,6 +431,8 @@ def evaluate_models_tier2(
 
             per_opp = {}
             combined_scores: list[float] = []
+            combined_clusters: list[str] = []
+            plan_clusters = [str(pl["csig"]) for pl in plans]
             for o_idx, (o_name, o_mod) in enumerate(opps.items()):
                 r_out = eval_actor_on_heldout_plans(
                     actor,
@@ -359,43 +445,75 @@ def evaluate_models_tier2(
                     device=device,
                 )
                 per_opp[o_name] = {
-                    "score_rate": _paired_bootstrap_ci(r_out["plan_scores"]),
+                    "score_rate_cluster_ci": _cluster_bootstrap_ci(r_out["plan_scores"], plan_clusters),
+                    "score_rate_cutpoint_ci": _paired_bootstrap_ci(r_out["plan_scores"]),
                     "prefix_legality_rate": r_out["prefix_legality_rate"],
                     "plan_scores": r_out["plan_scores"],
                 }
                 combined_scores.extend(r_out["plan_scores"])
+                combined_clusters.extend(plan_clusters)
 
-            # Slice breakdowns across combined (Human_BC + u2080) plan_scores
-            unseen_scores, seen_scores = [], []
-            mid_scores, late_scores = [], []
-            deficit_scores = []
+            # Stratified breakdowns across combined (Human_BC + u2080) plan_scores with Match-Clustered CIs!
+            hf_scores, hf_clusters = [], []
+            mf_scores, mf_clusters = [], []
+            lf_scores, lf_clusters = [], []
+            unseen_scores, unseen_clusters = [], []
+            seen_scores, seen_clusters = [], []
+            hf_unseen_scores, hf_unseen_clusters = [], []
+            mid_scores, mid_clusters = [], []
+            late_scores, late_clusters = [], []
+            deficit_scores, deficit_clusters = [], []
             for o_name in opps:
                 ps = per_opp[o_name]["plan_scores"]
                 for pl, sc in zip(plans, ps):
-                    (unseen_scores if pl["is_unseen_deck"] else seen_scores).append(sc)
-                    (late_scores if pl["is_late"] else mid_scores).append(sc)
+                    cid = str(pl["csig"])
+                    ft = pl["fidelity_tier"]
+                    if ft == "high_fidelity":
+                        hf_scores.append(sc); hf_clusters.append(cid)
+                        if pl["is_unseen_deck"]:
+                            hf_unseen_scores.append(sc); hf_unseen_clusters.append(cid)
+                    elif ft == "medium_fidelity":
+                        mf_scores.append(sc); mf_clusters.append(cid)
+                    else:
+                        lf_scores.append(sc); lf_clusters.append(cid)
+                    if pl["is_unseen_deck"]:
+                        unseen_scores.append(sc); unseen_clusters.append(cid)
+                    else:
+                        seen_scores.append(sc); seen_clusters.append(cid)
+                    if pl["is_late"]:
+                        late_scores.append(sc); late_clusters.append(cid)
+                    else:
+                        mid_scores.append(sc); mid_clusters.append(cid)
                     if pl["hp_diff_at_cut"] < 0:
-                        deficit_scores.append(sc)
+                        deficit_scores.append(sc); deficit_clusters.append(cid)
 
             models_out[m_name] = {
-                "overall_512_takeovers": _paired_bootstrap_ci(combined_scores),
-                "vs_Human_BC": per_opp["Human_BC"]["score_rate"],
-                "vs_u2080": per_opp["u2080"]["score_rate"],
-                "unseen_human_decks": _paired_bootstrap_ci(unseen_scores) if unseen_scores else None,
-                "seen_archetype_decks": _paired_bootstrap_ci(seen_scores) if seen_scores else None,
-                "mid_game_takeovers": _paired_bootstrap_ci(mid_scores) if mid_scores else None,
-                "late_overtime_takeovers": _paired_bootstrap_ci(late_scores) if late_scores else None,
-                "hp_deficit_takeovers": _paired_bootstrap_ci(deficit_scores) if deficit_scores else None,
+                "high_fidelity_primary_cluster_ci": _cluster_bootstrap_ci(hf_scores, hf_clusters),
+                "medium_fidelity_cluster_ci": _cluster_bootstrap_ci(mf_scores, mf_clusters),
+                "low_fidelity_diverged_cluster_ci": _cluster_bootstrap_ci(lf_scores, lf_clusters),
+                "overall_512_takeovers_cluster_ci": _cluster_bootstrap_ci(combined_scores, combined_clusters),
+                "overall_512_takeovers_naive_cutpoint_ci": _paired_bootstrap_ci(combined_scores),
+                "vs_Human_BC": per_opp["Human_BC"]["score_rate_cluster_ci"],
+                "vs_u2080": per_opp["u2080"]["score_rate_cluster_ci"],
+                "unseen_human_decks_cluster_ci": _cluster_bootstrap_ci(unseen_scores, unseen_clusters),
+                "high_fidelity_unseen_decks_cluster_ci": _cluster_bootstrap_ci(hf_unseen_scores, hf_unseen_clusters),
+                "seen_archetype_decks_cluster_ci": _cluster_bootstrap_ci(seen_scores, seen_clusters),
+                "mid_game_takeovers_cluster_ci": _cluster_bootstrap_ci(mid_scores, mid_clusters),
+                "late_overtime_takeovers_cluster_ci": _cluster_bootstrap_ci(late_scores, late_clusters),
+                "hp_deficit_takeovers_cluster_ci": _cluster_bootstrap_ci(deficit_scores, deficit_clusters),
                 "prefix_legality_rate": per_opp["Human_BC"]["prefix_legality_rate"],
                 "wall_seconds": round(time.perf_counter() - mt0, 2),
                 "all_plan_scores": combined_scores,
+                "all_plan_clusters": combined_clusters,
+                "hf_plan_scores": hf_scores,
+                "hf_plan_clusters": hf_clusters,
             }
             print(
-                f"[Tier-2 Holdout Human] {m_name:22s}: Overall={100*models_out[m_name]['overall_512_takeovers']['mean']:.2f}% "
-                f"{models_out[m_name]['overall_512_takeovers']['ci95']} | "
-                f"vs_BC={100*models_out[m_name]['vs_Human_BC']['mean']:.2f}% | "
-                f"vs_u2080={100*models_out[m_name]['vs_u2080']['mean']:.2f}% | "
-                f"UnseenDecks={100*(models_out[m_name]['unseen_human_decks'] or {}).get('mean',0):.2f}% | "
+                f"[Tier-2 Holdout Human] {m_name:24s}: HighFid(Primary)={100*(models_out[m_name]['high_fidelity_primary_cluster_ci']['mean'] or 0):.2f}% "
+                f"{models_out[m_name]['high_fidelity_primary_cluster_ci']['cluster_ci95']} | "
+                f"Overall={100*models_out[m_name]['overall_512_takeovers_cluster_ci']['mean']:.2f}% "
+                f"{models_out[m_name]['overall_512_takeovers_cluster_ci']['cluster_ci95']} | "
+                f"UnseenDecks={100*(models_out[m_name]['unseen_human_decks_cluster_ci']['mean'] or 0):.2f}% | "
                 f"prefix_legal={100*models_out[m_name]['prefix_legality_rate']:.2f}% ({models_out[m_name]['wall_seconds']}s)",
                 flush=True,
             )
@@ -407,31 +525,45 @@ def evaluate_models_tier2(
 
     comparisons = {}
     names = [nm for nm, _ in model_specs]
-    for ref in ("u2396", "RS_A_Normal100"):
+    for ref in ("u2396", "RS_A_Normal100_u2408", "RS_B_SelfPlay20_u2408", "RS_B_SelfPlay20_u2410"):
         if ref in models_out:
             for nm in names:
                 if nm != ref:
-                    comparisons[f"{nm}_vs_{ref}"] = _paired_bootstrap_ci(
-                        models_out[nm]["all_plan_scores"],
-                        models_out[ref]["all_plan_scores"],
+                    comparisons[f"{nm}_vs_{ref}_high_fidelity_cluster"] = _cluster_bootstrap_ci(
+                        models_out[nm]["hf_plan_scores"],
+                        models_out[nm]["hf_plan_clusters"],
+                        models_out[ref]["hf_plan_scores"],
                         seed=20268111,
+                    )
+                    comparisons[f"{nm}_vs_{ref}_all_strata_cluster"] = _cluster_bootstrap_ci(
+                        models_out[nm]["all_plan_scores"],
+                        models_out[nm]["all_plan_clusters"],
+                        models_out[ref]["all_plan_scores"],
+                        seed=20268112,
                     )
 
     payload = {
-        "benchmark": "Tier2_Holdout_Human_MidGame_Takeover_v1",
+        "benchmark": "Tier2_Holdout_Human_MidGame_Takeover_v2_ClusterStratified",
+        "scope_disclaimer": "Tier-2 evaluates CrForge simulator continuations from human-derived prefix states against frozen policy opponents (Human_BC, u2080). Confidence intervals are match-clustered across the 59 independent source held-out games and stratified by 5-tick->8-tick reconstruction fidelity at takeover. Tier-2 gains validate out-of-distribution human state generalization in simulation, NOT Tier-3 live human play.",
         "n_cutpoints": len(plans),
+        "n_unique_source_matches": len({pl["csig"] for pl in plans}),
         "k_rollouts_per_opponent": k_rollouts,
         "total_takeovers_per_model": len(plans) * k_rollouts * len(opps),
+        "fidelity_strata_cutpoint_counts": {
+            "high_fidelity_primary": sum(1 for pl in plans if pl["fidelity_tier"] == "high_fidelity"),
+            "medium_fidelity": sum(1 for pl in plans if pl["fidelity_tier"] == "medium_fidelity"),
+            "low_fidelity_diverged": sum(1 for pl in plans if pl["fidelity_tier"] == "low_fidelity_diverged"),
+        },
         "unseen_deck_cutpoints": sum(1 for pl in plans if pl["is_unseen_deck"]),
         "late_cutpoints": sum(1 for pl in plans if pl["is_late"]),
         "counter_cutpoints": sum(1 for pl in plans if pl["is_counter"]),
         "deficit_cutpoints": sum(1 for pl in plans if pl["hp_diff_at_cut"] < 0),
         "wall_seconds": round(time.perf_counter() - t0, 2),
         "models": {
-            k: {sk: sv for sk, sv in v.items() if sk != "all_plan_scores"}
+            k: {sk: sv for sk, sv in v.items() if sk not in ("all_plan_scores", "all_plan_clusters", "hf_plan_scores", "hf_plan_clusters")}
             for k, v in models_out.items()
         },
-        "paired_comparisons": comparisons,
+        "paired_comparisons_match_clustered": comparisons,
     }
     if out_json is not None:
         out_json.parent.mkdir(parents=True, exist_ok=True)
@@ -460,7 +592,7 @@ def main() -> int:
         k_rollouts=args.k_rollouts,
         out_json=args.out,
     )
-    print(json.dumps(res["paired_comparisons"], indent=2))
+    print(json.dumps(res["paired_comparisons_match_clustered"], indent=2))
     return 0
 
 

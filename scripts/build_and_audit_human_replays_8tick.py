@@ -197,6 +197,7 @@ def main() -> int:
             snaps_8tick = {}
 
             g_exact = g_snap = g_fb = g_ab = g_omit_p = g_omit_a = 0
+            first_omitted_step = 999999
 
             for step in range(max_steps):
                 cur_tick = step * 8
@@ -209,6 +210,7 @@ def main() -> int:
                 for seat, q in ((0, q0), (1, q1)):
                     while q and cur_tick > int(q[0]["tick"]) + max_delay_ticks:
                         dropped = q.popleft()
+                        first_omitted_step = min(first_omitted_step, int(dropped["tick"]) // 8)
                         if "ability_slot" in dropped:
                             omitted_abilities += 1
                             g_omit_a += 1
@@ -306,13 +308,22 @@ def main() -> int:
                 rejected["too_short"] += 1
                 continue
 
-            # Compare 400-tick synchronous snapshots
+            # Compare 400-tick synchronous snapshots & compute per-match high-fidelity takeover horizon `hf_max_cut_step`
             ref_snaps = g["ref_snapshots_seat0"]
             g_hp_errs = []
+            ckpt_errors: dict[str, dict] = {}
+            still_hf = True
+            hf_last_ok_step = 40  # opening 16s before t=400 checkpoint if no early omission
+            if first_omitted_step < 40:
+                still_hf = False
+                hf_last_ok_step = 0
+            gated_train_hp_errs = []
+
             for ctk in CHECKPOINT_TICKS:
                 if ctk == 0:
                     continue
                 sk = str(ctk)
+                c_step = ctk // 8
                 if sk in ref_snaps and sk in snaps_8tick:
                     rs = ref_snaps[sk]
                     ns = snaps_8tick[sk]
@@ -322,13 +333,33 @@ def main() -> int:
                         abs(rs["towers_ene"][j] - ns["towers_ene"][j]) for j in range(3)
                     ]
                     m_hp = float(np.mean(hp_diffs))
+                    max_hp_d = float(np.max(hp_diffs))
+                    el_err = abs(rs["elixir"] - ns["elixir"]) / 10000.0
+                    tr_err = 0.5 * (abs(rs["troops"][0] - ns["troops"][0]) + abs(rs["troops"][1] - ns["troops"][1]))
+                    cr_ok = bool(rs["crowns"] == ns["crowns"])
+
                     tower_hp_errs_by_tick[ctk].append(m_hp)
                     tower_hp_errs_all.append(m_hp)
                     g_hp_errs.append(m_hp)
-                    elixir_errs_all.append(abs(rs["elixir"] - ns["elixir"]) / 10000.0)
-                    troop_cnt_errs_all.append(
-                        0.5 * (abs(rs["troops"][0] - ns["troops"][0]) + abs(rs["troops"][1] - ns["troops"][1]))
-                    )
+                    elixir_errs_all.append(el_err)
+                    troop_cnt_errs_all.append(tr_err)
+                    ckpt_errors[sk] = {
+                        "step": c_step,
+                        "hp_mae": round(m_hp, 2),
+                        "hp_max_err": round(max_hp_d, 2),
+                        "elixir_err": round(el_err, 3),
+                        "troop_cnt_err": round(tr_err, 3),
+                        "crowns_match": cr_ok,
+                    }
+                    if still_hf:
+                        if (c_step < first_omitted_step) and cr_ok and (m_hp <= 180.0) and (el_err <= 0.85) and (tr_err <= 1.5):
+                            hf_last_ok_step = c_step + 25
+                            if partition == "train":
+                                gated_train_hp_errs.append(m_hp)
+                        else:
+                            still_hf = False
+
+            hf_max_cut_step = max(0, min(T - 24, first_omitted_step - 4, hf_last_ok_step))
 
             final_obs0 = obs_s0[-1]
             c0_8, c1_8 = int(final_obs0[4]), int(final_obs0[5])
@@ -389,8 +420,12 @@ def main() -> int:
                 "snapped_plays": g_snap,
                 "fallback_plays": g_fb,
                 "omitted_plays": g_omit_p,
+                "first_omitted_step": None if first_omitted_step >= 999999 else int(first_omitted_step),
+                "hf_max_cut_step": int(hf_max_cut_step),
+                "checkpoint_errors": ckpt_errors,
                 "play_exec_rate": g_play_exec_rate,
                 "tower_hp_mae": g_mean_hp_err,
+                "gated_window_hp_mae": round(float(np.mean(gated_train_hp_errs)), 2) if gated_train_hp_errs else 0.0,
                 "winner_8tick": win_8,
                 "winner_5tick": ref_win,
                 "winner_match": win_ok,
@@ -399,14 +434,18 @@ def main() -> int:
             }
             replays_meta.append(rec_meta)
             per_game_fidelity.append(rec_meta)
-            shards_manifest.append({
+            shard_rec = {
                 "path": rel_path,
                 "replay_offset": s_idx,
                 "cohort": cohort,
                 "selected_seats": [0, 1],
                 "partition": partition,
                 "seed": sim_seed,
-            })
+            }
+            # Gate training shards strictly to their verified high-fidelity prefix horizon!
+            if partition == "train":
+                shard_rec["max_cut_step"] = int(hf_max_cut_step)
+            shards_manifest.append(shard_rec)
             assignments[csig] = partition
 
         snapshot_id = f"human_replays_8tick_v1_{len(shards_manifest)}g"
@@ -434,13 +473,13 @@ def main() -> int:
             encoding="utf-8",
         )
 
-        # Stage B: Verify ReplayStartPool playback determinism under fresh random seeds!
+        # Stage B: Verify ReplayStartPool playback determinism (with fidelity-gated train pool & late_game_prob=0.0!)
         pool_train = ReplayStartPool(
             out_dir,
             schema=schema,
             counter_prob=0.60,
             sparky_prob=0.0,
-            late_game_prob=0.25,
+            late_game_prob=0.0,
             live_prob=0.0,
             train_only=True,
         )
@@ -449,7 +488,7 @@ def main() -> int:
             schema=schema,
             counter_prob=0.60,
             sparky_prob=0.0,
-            late_game_prob=0.25,
+            late_game_prob=0.0,
             live_prob=0.0,
             train_only=False,
         )
@@ -537,16 +576,33 @@ def main() -> int:
     tr_games = [r for r in replays_meta if r["partition"] == "train"]
     tr_unseen_seats = sum(int(u) for r in tr_games for u in r["unseen_vs_151_ppo_decks"])
 
+    tr_gated_eps = [r for r in tr_games if int(r["hf_max_cut_step"]) >= 35]
+    tr_gated_hp_maes = [r["gated_window_hp_mae"] for r in tr_gated_eps]
+    tr_gated_max_cuts = [r["hf_max_cut_step"] for r in tr_gated_eps]
+
     exec_plays_tot = exact_card_tile + snapped_card_tile + fallback_card_tile
     audit = {
         "snapshot_id": snapshot_id,
+        "reference_scope_note": "Measures 5-tick (bc_repaired_skipability300 RoyaleAPI event reconstruction) -> 8-tick CrForge quantization parity (not direct Supercell server memory). Training shards are explicitly clamped via per-match max_cut_step to verified high-fidelity prefix horizons (hp_mae<=180, elixir_err<=0.85, troop_err<=1.5, crowns_match, 0 omissions).",
         "wall_seconds": round(time.perf_counter() - t0, 2),
         "input_games": len(games),
         "accepted_8tick_games": len(shards_manifest),
         "rejected": dict(rejected),
         "split_counts": dict(split_final),
-        "replay_pool_train_usable_episodes": pool_train.size,
+        "replay_pool_train_fidelity_gated_usable_episodes": pool_train.size,
         "replay_pool_all_usable_episodes": pool_all.size,
+        "train_fidelity_gate_summary": {
+            "train_total_games": len(tr_games),
+            "train_passing_hf_gate_ge35_steps": len(tr_gated_eps),
+            "gated_max_cut_step_mean_median": [
+                round(float(np.mean(tr_gated_max_cuts)), 1) if tr_gated_max_cuts else 0.0,
+                round(float(np.median(tr_gated_max_cuts)), 1) if tr_gated_max_cuts else 0.0,
+            ],
+            "gated_window_tower_hp_mae_mean_median": [
+                round(float(np.mean(tr_gated_hp_maes)), 2) if tr_gated_hp_maes else 0.0,
+                round(float(np.median(tr_gated_hp_maes)), 2) if tr_gated_hp_maes else 0.0,
+            ],
+        },
         "deck_diversity": {
             "train_seats_unseen_in_151_ppo_decks": f"{tr_unseen_seats}/{2*len(tr_games)}",
             "heldout_seats_unseen_in_151_ppo_decks": f"{ho_unseen_seats}/{2*len(ho_games)}",

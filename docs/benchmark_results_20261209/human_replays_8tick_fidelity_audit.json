@@ -1,6 +1,7 @@
 {
   "snapshot_id": "human_replays_8tick_v1_292g",
-  "wall_seconds": 70.12,
+  "reference_scope_note": "Measures 5-tick (bc_repaired_skipability300 RoyaleAPI event reconstruction) -> 8-tick CrForge quantization parity (not direct Supercell server memory). Training shards are explicitly clamped via per-match max_cut_step to verified high-fidelity prefix horizons (hp_mae<=180, elixir_err<=0.85, troop_err<=1.5, crowns_match, 0 omissions).",
+  "wall_seconds": 68.17,
   "input_games": 292,
   "accepted_8tick_games": 292,
   "rejected": {},
@@ -9,8 +10,20 @@
     "validation": 58,
     "heldout": 59
   },
-  "replay_pool_train_usable_episodes": 174,
-  "replay_pool_all_usable_episodes": 291,
+  "replay_pool_train_fidelity_gated_usable_episodes": 160,
+  "replay_pool_all_usable_episodes": 277,
+  "train_fidelity_gate_summary": {
+    "train_total_games": 175,
+    "train_passing_hf_gate_ge35_steps": 162,
+    "gated_max_cut_step_mean_median": [
+      288.5,
+      305.0
+    ],
+    "gated_window_tower_hp_mae_mean_median": [
+      27.62,
+      20.19
+    ]
+  },
   "deck_diversity": {
     "train_seats_unseen_in_151_ppo_decks": "200/350",
     "heldout_seats_unseen_in_151_ppo_decks": "60/118"
@@ -52,11 +65,11 @@
   },
   "stage_B_replay_start_pool_fresh_seed_playback": {
     "sampled_takeovers": 120,
-    "replayed_prefix_steps": 32688,
-    "replayed_prefix_plays": 3172,
-    "replayed_prefix_legal_plays": 3172,
+    "replayed_prefix_steps": 24904,
+    "replayed_prefix_plays": 2366,
+    "replayed_prefix_legal_plays": 2366,
     "seeded_playback_prefix_legality_rate": 1.0,
-    "old_unseeded_bug_prefix_legality_rate": 0.76691,
+    "old_unseeded_bug_prefix_legality_rate": 0.741778,
     "playback_faults": 0
   }
 }

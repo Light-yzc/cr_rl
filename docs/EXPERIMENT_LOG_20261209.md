@@ -287,27 +287,31 @@ Backed up & MD5-verified on Drive: `gdrive:cr_rl_ppo/experiments/exp_lambda_2026
    - Live CPU testing on Cloud G4 revealed that `crforge_env.VectorBattle` has **no `set_hand_order` method**, so `if hasattr(self.lanes[index], "set_hand_order"):` in `crforge.py:362` was a **silent no-op**, while `state_selfplay.py:2146` passed a fresh random `seed` on every replay takeover! As a result, the simulator dealt a random opening hand instead of the human opening hand, causing **`23.31%` of replayed human prefix card plays to become illegal and drop to `WAIT`** (`76.69%` legality)!
    - **Fix (`src/cr_rl/training/replay_starts.py`, `src/cr_rl/training/state_selfplay.py:2145`)**: Propagated `seed = initial_simulator_seed` (which pairs with the latent-cycle-permuted `deck0, deck1, slots0, slots1` to deal the exact opening hand + queue in CrForge) through `ReplayEpisode` and `ReplayStartPlan` into `reset_env`. Verified Stage-B prefix playback legality jumped from **`76.69% → 100.0000%` (`3,172 / 3,172` plays legal, `0` faults)**!
 
-### 8.2 Native `decision_ticks=8` Human Replay Dataset & 2-Stage Fidelity Audit (`human_replays_8tick_v1_292g`)
+### 8.2 Native `decision_ticks=8` Human Replay Dataset, Fidelity Gate, & 2-Stage Audit (`human_replays_8tick_v1_292g`)
 Backed up & MD5-verified on Drive: `gdrive:cr_rl_ppo/experiments/sim2real_20261210/human_replays_8tick_v1.tar.gz` and `human_fidelity_audit_8tick.json` (local copy: `docs/benchmark_results_20261209/human_replays_8tick_fidelity_audit.json`).
+- **Scope & Reference Clarification**: `bc_repaired_skipability300` is a 5-tick CrForge reconstruction of RoyaleAPI event streams (not raw Supercell server memory). Because `5-tick → 8-tick` tick quantization (`0.10s` median shift) accumulates butterfly divergence in late-game chaotic combat (`t=20s: 1.99 HP` → `t=100s: 189.2 HP` → `t=180s: 329.6 HP`, terminal winner agreement `61.3%`), we enforce a **strict per-match prefix physical fidelity gate (`hf_max_cut_step`)** on all training shards and disable late-game oversampling (`late_game_prob = 0.0`):
+  - **`160 / 175` (`91.4%`)** usable `Train_Human_Starts` episodes pass the prefix gate (`0` omissions, exact crowns match, `hp_mae <= 180`, `elixir_err <= 0.85`, `troop_err <= 1.5`), with median gated horizon **`305.0` steps (`122.0s`)**.
+  - Inside the gated training takeover window, **Tower HP error drops from `172.20 HP` to Mean `27.62 HP` (`0.90%`) / Median `20.19 HP` (`0.66%` of `3052` HP)**!
 
 | Audit Metric | Value | Notes |
 | :--- | :---: | :--- |
 | **Accepted Dual-Seat Human Matches** | **`292 / 292` (`100%`)** | `247` unique 8-card human ladder decks, `120` unique cards |
 | **Leak-Free Match-Level Split (`SHA256`)** | **`175` Train / `58` Val / `59` Heldout** | Both seats of a match share `canonical_game_signature` (`0` match leakage) |
+| **Fidelity-Gated `Train_Human_Starts` Pool** | **`160` usable episodes (`27.62 HP` MAE)** | Median gated prefix `305.0` steps (`122s`); Median HP error **`20.19 HP` (`0.66%`)** |
 | **Held-Out Seats with Unseen Ladder Decks** | **`60 / 118` (`50.85%`)** | Strictly outside all `151` PPO training decks (`200/350 = 57.1%` in Train) |
 | **Card Play Execution Rate (`5-tick → 8-tick`)** | **`91.65%` (`15,220 / 16,606`)** | **`91.41%` exact card + exact `(col, row)` tile**; `0.11%` r3 snap; `2.03%` omitted (`6.32%` post-early-terminal) |
 | **Champion Ability Execution Rate** | **`89.00%` (`688 / 773`)** | Native `2305 / 2306` ability slots |
 | **Tick Quantization Shift (`|t_8 - t_5|`)** | **Median `2.0` ticks (`0.10s`)** | Mean `2.19` ticks (`0.11s`), P95 `4.0` ticks (`0.20s`) |
-| **Synchronous `400`-Tick Tower HP Error** | **Median AE `69.58 HP` (`2.28%`)** | Mean AE `172.20 HP` (`5.64%` of `3052` HP); `t=20s: 1.99`, `t=60s: 105.9`, `t=100s: 189.2` |
-| **Synchronous Elixir / Board Troop MAE** | **`0.207` elixir / `0.351` troops** | `241 / 292` (`82.5%`) games have mean Tower HP MAE $\le 300$ HP |
-| **`ReplayStartPool` Prefix Playback Legality** | **`100.0000%` (`3,172 / 3,172`)** | Up from `76.69%` under old unseeded bug; `0` simulator faults across `32,688` steps |
+| **Full-Horizon `400`-Tick Tower HP Error** | **Median AE `69.58 HP` (`2.28%`)** | Mean AE `172.20 HP` (`5.64%`); `t=20s: 1.99`, `t=60s: 105.9`, `t=100s: 189.2`, `t=180s: 329.6` |
+| **Synchronous Elixir / Board Troop MAE** | **`0.207` elixir / `0.351` troops** | `241 / 292` (`82.5%`) games have full-horizon mean Tower HP MAE $\le 300$ HP |
+| **`ReplayStartPool` Prefix Playback Legality** | **`100.0000%` (`2,366 / 2,366`)** | Up from `74.18%–76.69%` under old unseeded bug; `0` faults across `24,904` gated steps |
 
-### 8.3 Chained Zero-Idle Sim-to-Real Execution Queue (`scripts/run_sim2real_master_pipeline.py`)
-Automatically chained behind `arm_D_lam0975_lr14e8_s1` (`chain_after_arm_d.sh`):
-1. **Step 1**: Generate 1-to-1 covariate-matched self-play dataset `selfplay_replays_8tick_v1` (`174` train episodes matched to `Train_Human_Starts` on `steps`, mid-game `|own_hp - ene_hp|`, and combat density) + Drive MD5 backup.
-2. **Step 2**: Evaluate `u2396, Arm A, Arm B, Arm C, Arm D` on **Tier-2 Held-Out Human Mid-Game Takeover (`512` CRN-paired takeovers across `59` held-out human matches + Unseen Human Ladder Decks)**.
-3. **Step 3**: Execute 4-bug-fixed **Zero-Training Counterfactual Search Benchmark** (`S0` Raw vs `S1` `H=20` vs `S2` `H=60` vs `S2_BlindPriv` vs `S3` `Macro2Card_H60`) on `64` held-out human roots × `K_eval = 16` independent full-game rollouts.
-4. **Step 4 & 5**: Execute **3-Arm Controlled Replay Start PPO Ablation** (`RS_A` `0%` normal vs `RS_B` `20%` matched self-play vs `RS_C` `20%` real human `Train_Human_Starts`, locked `u=2396`, `E4` Critic, `Actor λ = 0.995`), saving both `u=2408` (`12u` equal-update/compute) and `u=2410` (`14u` equal-effective-PPO-frame) checkpoints for full Tier-1 (`1,024g FixedPool-4`) + Tier-2 (`512` Holdout Human Takeovers) evaluation.
+### 8.3 Chained Zero-Idle Sim-to-Real Execution Queue & Statistical Controls (`scripts/run_sim2real_master_pipeline.py`)
+Automatically chained behind `arm_D_lam0975_lr14e8_s1` (`chain_after_arm_d.sh`, note: `Arm D` has `update_kl ≈ 0.5× Arm A < Arm B`, serving as a **conservative lower-bound low-LR control** rather than an exact `1.00×` KL match to `Arm B`):
+1. **Step 1**: Generate 1-to-1 covariate- & horizon-matched self-play dataset `selfplay_replays_8tick_v1` (`160` train episodes matched to fidelity-gated `Train_Human_Starts` on `hf_max_cut_step`, mid-game `|own_hp - ene_hp|`, and combat density; `late_game_prob = 0.0`) + Drive MD5 backup.
+2. **Step 2**: Evaluate `u2396, Arm A, Arm B, Arm C, Arm D` on **Tier-2 Held-Out Human Mid-Game Takeover (`512` CRN-paired simulator continuations across `59` held-out human matches)**, reporting **Match-Clustered Paired Bootstrap 95% CIs (`59` independent match clusters)** stratified by takeover reconstruction fidelity (**`High-Fidelity Primary` $\le 120$ HP & exact crowns** / `Medium-Fidelity` / `Low-Fidelity Diverged`) and Unseen Human Ladder Decks. (Strictly distinguished from Tier-3 real live human play.)
+3. **Step 3**: Execute 4-bug-fixed **Zero-Training Counterfactual Search Benchmark** (`S0` Raw vs `S1` `H=20` vs `S2` `H=60` vs `S2_BlindPriv` vs `S3` `Macro2Card_H60`) on `64` high-fidelity held-out human roots × `K_eval = 16` independent full-game rollouts with Match-Clustered Bootstrap CIs.
+4. **Step 4 & 5**: Execute **3-Arm Controlled Replay Start PPO Ablation** (`RS_A` `0%` normal vs `RS_B` `20%` matched self-play vs `RS_C` `20%` fidelity-gated real human `Train_Human_Starts`, locked `u=2396`, `E4` Critic, `Actor λ = 0.995`, `late_game_prob = 0.0`), exporting checkpoints every `2` updates (`u=2406, 2408, 2410`) and accounting **exact measured GPU `wall_seconds` and cumulative `actor_training_samples` ratios** relative to `RS_A@u2408` across Tier-1 (`1,024g FixedPool-4`) and Tier-2 (Cluster-Stratified Holdout Human Takeovers).
 
 
 
