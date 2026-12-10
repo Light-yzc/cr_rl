@@ -14,10 +14,17 @@ from __future__ import annotations
 import argparse
 import gc
 import json
+import os
 from pathlib import Path
 import sys
 import time
 from typing import Any
+
+os.environ.setdefault("CRRL_VARLEN_ENTITY", "1")
+os.environ.setdefault("CRRL_KDA_FUSED_PROJECTIONS", "1")
+os.environ.setdefault("CRRL_KDA_FUSED_STEP", "1")
+os.environ.setdefault("CRRL_GQA_FUSED_APPEND", "1")
+os.environ.setdefault("CRRL_SPARSE_PLACEMENT", "1")
 
 ROOT = Path("/content/crrl_training")
 if not ROOT.exists():
@@ -32,6 +39,7 @@ import torch
 from cr_rl.checkpoint_io import load_checkpoint, save_safetensors_checkpoint
 from cr_rl.data.observations import CrForgeObservationAdapter
 from cr_rl.envs.crforge import CrForgeVector
+from cr_rl.models.rollout_turbo import GPUObservationAdapter
 from cr_rl.models.actor_downsizing import (
     build_downsized_actor,
     exact_joint_action_kl,
@@ -117,7 +125,9 @@ def run_distillation(args: argparse.Namespace) -> int:
     rng = np.random.default_rng(int(args.seed))
 
     env = CrForgeVector(count=n_envs, threads=min(32, n_envs), independent=True, decision_ticks=int(teacher.decision_ticks))
+    env.set_autoreset(False)
     adapter = CrForgeObservationAdapter(env.vector.schema, vocabulary_size=int(teacher.cfg.vocab_size), entity_bucket=0)
+    gpu_adapter = GPUObservationAdapter(adapter, device)
 
     # Initialize all lanes
     opp_idx_per_lane = [int(rng.integers(len(opponents))) for _ in range(n_envs)]
@@ -140,22 +150,24 @@ def run_distillation(args: argparse.Namespace) -> int:
 
             h_buf, e_buf, em_buf, leg_buf, hand_buf, tlp_buf, reset_after_buf = [], [], [], [], [], [], []
             for _ in range(seq_len):
-                obs0 = np.asarray(env.vector.observations[:, 0])
-                obs1 = np.asarray(env.vector.observations[:, 1])
-                mask0 = np.asarray(env.vector.masks[:, 0], dtype=np.bool_)
-                mask1 = np.asarray(env.vector.masks[:, 1], dtype=np.bool_)
+                raw_2d = env.observations.copy()
+                masks_2d = env.masks.copy()
+                obs0, obs1 = raw_2d[:, 0], raw_2d[:, 1]
+                mask0, mask1 = masks_2d[:, 0].astype(bool), masks_2d[:, 1].astype(bool)
 
-                b0 = adapter.encode_batch(obs0, device=device)
+                h0, e0, em0, hd0 = gpu_adapter(torch.as_tensor(obs0, dtype=torch.int32, device=device), 64)
                 leg0 = torch.as_tensor(mask0, dtype=torch.bool, device=device)
                 with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
-                    t_lp, _, t_mem = teacher.forward_state(
-                        b0.header, b0.entities, b0.entity_mask, leg0,
-                        state=t_mem, hand_card_ids=b0.hand_card_ids, compute_value=False,
+                    t_lp_s, _, t_mem = teacher.forward_state(
+                        h0[:, None], e0[:, None], em0[:, None], leg0[:, None],
+                        state=t_mem, hand_card_ids=hd0[:, None], compute_value=False,
                     )
-                    s_lp_step, _, s_roll_mem = student.forward_state(
-                        b0.header, b0.entities, b0.entity_mask, leg0,
-                        state=s_roll_mem, hand_card_ids=b0.hand_card_ids, compute_value=False,
+                    s_lp_s, _, s_roll_mem = student.forward_state(
+                        h0[:, None], e0[:, None], em0[:, None], leg0[:, None],
+                        state=s_roll_mem, hand_card_ids=hd0[:, None], compute_value=False,
                     )
+                    t_lp = t_lp_s[:, 0]
+                    s_lp_step = s_lp_s[:, 0]
                     # Sample rollout actions with 50% Teacher / 50% Student (DAgger mixture prevents covariate drift!)
                     use_stu = torch.as_tensor(rng.random(n_envs) < 0.5, device=device)[:, None]
                     mix_lp = torch.where(use_stu, s_lp_step.float(), t_lp.float()).masked_fill(~leg0, -1e9)
@@ -163,9 +175,9 @@ def run_distillation(args: argparse.Namespace) -> int:
                     act0 = torch.multinomial(probs0, 1).squeeze(-1).cpu().numpy()
 
                 # Opponent seat 1 actions grouped by assigned opponent model
-                b1 = adapter.encode_batch(obs1, device=device)
+                h1, e1, em1, hd1 = gpu_adapter(torch.as_tensor(obs1, dtype=torch.int32, device=device), 64)
                 leg1 = torch.as_tensor(mask1, dtype=torch.bool, device=device)
-                act1 = np.zeros(n_envs, dtype=np.int64)
+                act1 = np.zeros(n_envs, dtype=np.int32)
                 with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
                     for oi, omod in enumerate(opponents):
                         lanes = [i for i, x in enumerate(opp_idx_per_lane) if x == oi]
@@ -173,24 +185,24 @@ def run_distillation(args: argparse.Namespace) -> int:
                             continue
                         idx_t = torch.as_tensor(lanes, dtype=torch.long, device=device)
                         sub_mem = slice_memory(opp_mems[oi], idx_t)
-                        olp, _, sub_next = omod.forward_state(
-                            b1.header[idx_t], b1.entities[idx_t], b1.entity_mask[idx_t], leg1[idx_t],
-                            state=sub_mem, hand_card_ids=b1.hand_card_ids[idx_t], compute_value=False,
+                        olp_s, _, sub_next = omod.forward_state(
+                            h1[idx_t, None], e1[idx_t, None], em1[idx_t, None], leg1[idx_t, None],
+                            state=sub_mem, hand_card_ids=hd1[idx_t, None], compute_value=False,
                         )
                         opp_mems[oi] = scatter_step_memory(opp_mems[oi], idx_t, sub_next)
-                        oprobs = torch.softmax(olp.float().masked_fill(~leg1[idx_t], -1e9), dim=-1)
-                        act1[lanes] = torch.multinomial(oprobs, 1).squeeze(-1).cpu().numpy()
+                        oprobs = torch.softmax(olp_s[:, 0].float().masked_fill(~leg1[idx_t], -1e9), dim=-1)
+                        act1[lanes] = torch.multinomial(oprobs, 1).squeeze(-1).cpu().numpy().astype(np.int32)
 
-                h_buf.append(b0.header.detach())
-                e_buf.append(b0.entities.detach())
-                em_buf.append(b0.entity_mask.detach())
+                h_buf.append(h0.detach())
+                e_buf.append(e0.detach())
+                em_buf.append(em0.detach())
                 leg_buf.append(leg0.detach())
-                hand_buf.append(b0.hand_card_ids.detach())
+                hand_buf.append(hd0.detach())
                 tlp_buf.append(t_lp.float().detach())
 
-                actions_2p = np.stack([act0, act1], axis=1).tolist()
-                env.vector.step(actions_2p)
-                dones = np.asarray(env.vector.dones, dtype=np.bool_)
+                env.actions[:] = np.stack([act0.astype(np.int32), act1], axis=1)
+                env.vector.step_lanes(np.arange(n_envs))
+                dones = np.asarray(env.dones, dtype=np.bool_)
                 reset_after_buf.append(dones.copy())
                 if dones.any():
                     done_idx = np.flatnonzero(dones)
@@ -317,13 +329,18 @@ def benchmark_actor_tiers(args: argparse.Namespace) -> int:
     h_step = torch.zeros((B_roll, 1, large_m.cfg.header_dim), device=device)
     e_step = torch.zeros((B_roll, 1, 32, large_m.cfg.entity_feature_dim), device=device)
     em_step = torch.ones((B_roll, 1, 32), dtype=torch.bool, device=device)
-    leg_step = torch.ones((B_roll, 1, large_m.cfg.action_count), dtype=torch.bool, device=device)
+    # Realistic match legality sparsity (~18% PLAY frames, ~82% WAIT-only frames matching real matches!)
+    leg_step = torch.zeros((B_roll, 1, large_m.cfg.action_count), dtype=torch.bool, device=device)
+    leg_step[:, :, 0] = True
+    leg_step[:12, :, 1:577] = True
     hand_step = torch.ones((B_roll, 1, 4), dtype=torch.long, device=device)
 
     h_seq = torch.zeros((B_bptt, T_bptt, large_m.cfg.header_dim), device=device)
     e_seq = torch.zeros((B_bptt, T_bptt, 32, large_m.cfg.entity_feature_dim), device=device)
     em_seq = torch.ones((B_bptt, T_bptt, 32), dtype=torch.bool, device=device)
-    leg_seq = torch.ones((B_bptt, T_bptt, large_m.cfg.action_count), dtype=torch.bool, device=device)
+    leg_seq = torch.zeros((B_bptt, T_bptt, large_m.cfg.action_count), dtype=torch.bool, device=device)
+    leg_seq[:, :, 0] = True
+    leg_seq[:, ::5, 1:577] = True
     hand_seq = torch.ones((B_bptt, T_bptt, 4), dtype=torch.long, device=device)
 
     results: dict[str, Any] = {}
