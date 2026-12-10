@@ -220,7 +220,11 @@ def graft_downsized_actor_into_ppo_checkpoint(
         for k, v in sd.items()
     }
     out["actor_optimizer"] = None
+    out["optimizer"] = None
     out["actor_ema"] = None
+    out["ema_model"] = None
+    out["scaler"] = None
+    out["actor_amp_scaler"] = None
     if bc_anchor_path is not None:
         out["bc_anchor"] = str(bc_anchor_path)
     if kl_anchor_path is not None:
