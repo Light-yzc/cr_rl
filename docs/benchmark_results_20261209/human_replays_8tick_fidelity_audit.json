@@ -1,0 +1,62 @@
+{
+  "snapshot_id": "human_replays_8tick_v1_292g",
+  "wall_seconds": 70.12,
+  "input_games": 292,
+  "accepted_8tick_games": 292,
+  "rejected": {},
+  "split_counts": {
+    "train": 175,
+    "validation": 58,
+    "heldout": 59
+  },
+  "replay_pool_train_usable_episodes": 174,
+  "replay_pool_all_usable_episodes": 291,
+  "deck_diversity": {
+    "train_seats_unseen_in_151_ppo_decks": "200/350",
+    "heldout_seats_unseen_in_151_ppo_decks": "60/118"
+  },
+  "stage_A_5tick_to_8tick_quantization_fidelity": {
+    "source_card_plays": 16606,
+    "executed_card_plays": 15220,
+    "card_play_execution_rate": 0.9165,
+    "exact_tile_rate_of_source": 0.9141,
+    "nearest_tile_snap_r3_rate": 0.0011,
+    "slot_fallback_rate": 0.0014,
+    "omitted_play_rate": 0.0203,
+    "source_abilities": 773,
+    "executed_abilities": 688,
+    "ability_execution_rate": 0.89,
+    "tick_quantization_shift_mean_ticks": 2.19,
+    "tick_quantization_shift_median_ticks": 2.0,
+    "tick_quantization_shift_p95_ticks": 4.0,
+    "tower_hp_mae_overall": 172.2,
+    "tower_hp_median_ae_overall": 69.58,
+    "tower_hp_mae_pct_of_3052": 5.64,
+    "tower_hp_mae_by_tick": {
+      "400": 1.99,
+      "800": 36.93,
+      "1200": 105.86,
+      "1600": 156.14,
+      "2000": 189.2,
+      "2400": 234.05,
+      "2800": 272.32,
+      "3200": 294.36,
+      "3600": 329.64
+    },
+    "elixir_mae": 0.207,
+    "board_troop_count_mae": 0.351,
+    "terminal_winner_agreement_rate": 0.613,
+    "terminal_exact_crowns_agreement_rate": 0.5171,
+    "high_fidelity_games_hp_mae_le_150": 174,
+    "high_fidelity_games_hp_mae_le_300": 241
+  },
+  "stage_B_replay_start_pool_fresh_seed_playback": {
+    "sampled_takeovers": 120,
+    "replayed_prefix_steps": 32688,
+    "replayed_prefix_plays": 3172,
+    "replayed_prefix_legal_plays": 3172,
+    "seeded_playback_prefix_legality_rate": 1.0,
+    "old_unseeded_bug_prefix_legality_rate": 0.76691,
+    "playback_faults": 0
+  }
+}

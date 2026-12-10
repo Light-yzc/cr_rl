@@ -378,7 +378,7 @@ class FastInPlaceRolloutRunner:
         with torch.inference_mode(False), torch.no_grad(), torch.cuda.device(dev):
             s_sum = torch.zeros((B, self.model.cfg.entity_dim), device=dev, dtype=torch.float32)
             s_tac = torch.zeros((B, 4, self.model.closed_loop_head.TACTICAL_DIM), device=dev, dtype=torch.float32)
-            s_bsp = torch.zeros((B, self.model.closed_loop_head.SPATIAL_CHANNELS, 576), device=dev, dtype=torch.float32)
+            s_bsp = torch.zeros((B, self.model.closed_loop_head.BOARD_SP_DIM, 576), device=dev, dtype=torch.float32)
             s_hdr = torch.zeros((B, self.model.cfg.header_dim), device=dev, dtype=torch.float32)
             s_leg = torch.zeros((B, self.model.cfg.action_count), device=dev, dtype=torch.bool)
             s_leg[:, 0] = True

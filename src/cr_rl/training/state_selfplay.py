@@ -146,6 +146,11 @@ def _amp_context(device: torch.device, precision: str):
     return nullcontext()
 
 
+_ACTOR_TACTICAL_DIRECT_PREFIXES = (
+    "closed_loop_head.tactical_direct.",
+    "closed_loop_head.splash_tile_scale",
+)
+
 _ACTOR_BRIDGE_PREFIXES = ("closed_loop_head.",)
 
 _ACTOR_HEAD_PREFIXES = (
@@ -161,46 +166,67 @@ _ACTOR_HEAD_PREFIXES = (
 
 
 def _build_actor_param_groups(
-    actor, base_lr: float, head_lr_scale: float = 1.0, bridge_lr_scale: float | None = None
+    actor,
+    base_lr: float,
+    head_lr_scale: float = 1.0,
+    bridge_lr_scale: float | None = None,
+    tactical_direct_lr_scale: float | None = None,
 ):
     scale = float(head_lr_scale or 1.0)
     b_scale = float(bridge_lr_scale) if bridge_lr_scale is not None else scale
-    if math.isclose(scale, 1.0, rel_tol=1e-9, abs_tol=1e-12) and math.isclose(
-        b_scale, 1.0, rel_tol=1e-9, abs_tol=1e-12
+    td_scale = float(tactical_direct_lr_scale) if tactical_direct_lr_scale is not None else b_scale
+    if (
+        math.isclose(scale, 1.0, rel_tol=1e-9, abs_tol=1e-12)
+        and math.isclose(b_scale, 1.0, rel_tol=1e-9, abs_tol=1e-12)
+        and math.isclose(td_scale, 1.0, rel_tol=1e-9, abs_tol=1e-12)
     ):
         return list(actor.parameters())
     trunk_params = []
     head_params = []
     bridge_params = []
+    td_params = []
     use_separate_bridge = not math.isclose(b_scale, scale, rel_tol=1e-9, abs_tol=1e-12)
+    use_separate_td = not math.isclose(td_scale, b_scale, rel_tol=1e-9, abs_tol=1e-12)
     for name, p in actor.named_parameters():
-        if use_separate_bridge and name.startswith(_ACTOR_BRIDGE_PREFIXES):
+        if use_separate_td and name.startswith(_ACTOR_TACTICAL_DIRECT_PREFIXES):
+            td_params.append(p)
+        elif use_separate_bridge and name.startswith(_ACTOR_BRIDGE_PREFIXES):
             bridge_params.append(p)
         elif name.startswith(_ACTOR_HEAD_PREFIXES):
             head_params.append(p)
         else:
             trunk_params.append(p)
-    if not trunk_params or (not head_params and not bridge_params):
+    if not trunk_params or (not head_params and not bridge_params and not td_params):
         return list(actor.parameters())
     groups = [{"params": trunk_params, "lr": float(base_lr), "lr_scale": 1.0}]
     if head_params:
         groups.append({"params": head_params, "lr": float(base_lr) * scale, "lr_scale": scale})
     if bridge_params:
         groups.append({"params": bridge_params, "lr": float(base_lr) * b_scale, "lr_scale": b_scale})
+    if td_params:
+        groups.append(
+            {"params": td_params, "lr": float(base_lr) * td_scale, "lr_scale": td_scale, "weight_decay": 0.01}
+        )
     return groups
 
 
 def restore_actor_optimizer(optimizer, state, actor):
-    """Insert empty moments for newly-added additive modules and migrate across 1/2/3 param_groups."""
+    """Insert empty moments for newly-added additive modules and migrate across 1/2/3/4 param_groups."""
     groups = state["param_groups"]
     named_params = list(actor.named_parameters())
     names = [name for name, _ in named_params]
-    all_params = [p for _, p in named_params]
     flat_saved_ids = [pid for g in groups for pid in g["params"]]
 
     # Detect which optional additive prefixes were absent when `state` was saved.
     missing_prefixes: tuple[str, ...] = ()
     for cand_prefixes in (
+        ("closed_loop_head.splash_tile_scale",),
+        (
+            "closed_loop_head.tactical_direct.",
+            "closed_loop_head.tactical_mlp.",
+            "closed_loop_head.splash_tile_scale",
+        ),
+        ("closed_loop_head.tactical_direct.", "closed_loop_head.tactical_mlp."),
         ("closed_loop_head.",),
         ("wait_hand_gate.",),
         ("wait_hand_gate.", "closed_loop_head."),
@@ -219,7 +245,7 @@ def restore_actor_optimizer(optimizer, state, actor):
             trunk_ps = [p for n, p in legacy_named if not n.startswith(old_head_pfx)]
             head_ps = [p for n, p in legacy_named if n.startswith(old_head_pfx)]
             saved_order = trunk_ps + head_ps
-        else:
+        elif len(groups) == 3:
             trunk_ps = [p for n, p in legacy_named if not n.startswith(_ACTOR_HEAD_PREFIXES)]
             head_ps = [
                 p for n, p in legacy_named
@@ -227,6 +253,18 @@ def restore_actor_optimizer(optimizer, state, actor):
             ]
             bridge_ps = [p for n, p in legacy_named if n.startswith(_ACTOR_BRIDGE_PREFIXES)]
             saved_order = trunk_ps + head_ps + bridge_ps
+        else:
+            trunk_ps = [p for n, p in legacy_named if not n.startswith(_ACTOR_HEAD_PREFIXES)]
+            head_ps = [
+                p for n, p in legacy_named
+                if n.startswith(_ACTOR_HEAD_PREFIXES) and not n.startswith(_ACTOR_BRIDGE_PREFIXES)
+            ]
+            bridge_ps = [
+                p for n, p in legacy_named
+                if n.startswith(_ACTOR_BRIDGE_PREFIXES) and not n.startswith(_ACTOR_TACTICAL_DIRECT_PREFIXES)
+            ]
+            td_ps = [p for n, p in legacy_named if n.startswith(_ACTOR_TACTICAL_DIRECT_PREFIXES)]
+            saved_order = trunk_ps + head_ps + bridge_ps + td_ps
 
         param_to_key = {id(p): k for p, k in zip(saved_order, flat_saved_ids, strict=True)}
         next_id = max(flat_saved_ids, default=-1) + 1
@@ -290,6 +328,7 @@ _CRITIC_HEAD_PREFIXES: tuple[str, ...] = (
     "opp_context_encoder.",
     "critic_matchup_head.",
     "critic_dual_head.",
+    "critic_multi_head.",
     "critic.",
 )
 
@@ -314,7 +353,7 @@ def _build_critic_param_groups(
     head_decay, head_nodecay = [], []
     dual_decay, dual_nodecay = [], []
     for name, p in critic.named_parameters():
-        is_dual = name.startswith("critic_dual_head.") and d_scale != scale
+        is_dual = name.startswith(("critic_dual_head.", "critic_multi_head.")) and d_scale != scale
         is_head = name.startswith(_CRITIC_HEAD_PREFIXES)
         use_wd = p.ndim >= 2 and not name.endswith(".bias") and "norm" not in name.lower() and "embedding" not in name.lower()
         if is_dual:
@@ -355,6 +394,9 @@ def restore_critic_optimizer(optimizer, state, critic):
         "critic_matchup_head.",
         "critic_dual_head.",
         "critic_dual_head.scoreboard_logits.",
+        "critic_dual_head.mid20_skip.",
+        "critic_dual_head.mid20_mlp.",
+        "critic_multi_head.",
     )
     missing_prefixes: tuple[str, ...] = ()
     if len(flat_saved_ids) < len(names):
@@ -407,6 +449,18 @@ def restore_critic_optimizer(optimizer, state, critic):
                 merged_g["lr_scale"] = cur_g["lr_scale"]
             regrouped.append(merged_g)
         state = {**state, "param_groups": regrouped}
+    else:
+        synced_groups = []
+        for cur_g, sav_g in zip(optimizer.param_groups, state["param_groups"], strict=True):
+            mg = dict(sav_g)
+            if "lr_scale" in cur_g:
+                mg["lr_scale"] = cur_g["lr_scale"]
+            if "betas" in cur_g:
+                mg["betas"] = cur_g["betas"]
+            if "weight_decay" in cur_g:
+                mg["weight_decay"] = cur_g["weight_decay"]
+            synced_groups.append(mg)
+        state = {**state, "param_groups": synced_groups}
 
     cleaned_state = dict(state["state"])
     dropped_shape = False
@@ -1128,13 +1182,22 @@ class PersistentStateSelfplay:
                 phi_w = (0.0, 0.0, 0.0)
             self.critic.tower_phi_weights = phi_w
             self.critic.privileged_dropout = float(getattr(args, "critic_privileged_dropout", 0.0) or 0.0)
+            use_mh_critic = bool(getattr(args, "use_multi_head_critic", False))
             freeze_c_enc = bool(getattr(args, "freeze_critic_encoder", False))
-            if hasattr(self.critic, "set_freeze_encoder_for_dual_head"):
+            if use_mh_critic and hasattr(self.critic, "set_unfreeze_top_backbone_for_multi_head"):
+                self.critic.set_unfreeze_top_backbone_for_multi_head(
+                    top_temporal_layers=int(getattr(args, "critic_unfreeze_top_layers", 4) or 4)
+                )
+            elif hasattr(self.critic, "set_freeze_encoder_for_dual_head"):
                 self.critic.set_freeze_encoder_for_dual_head(freeze_c_enc)
             if self.peer_critic is not None:
                 self.peer_critic.tower_phi_weights = phi_w
                 self.peer_critic.privileged_dropout = self.critic.privileged_dropout
-                if hasattr(self.peer_critic, "set_freeze_encoder_for_dual_head"):
+                if use_mh_critic and hasattr(self.peer_critic, "set_unfreeze_top_backbone_for_multi_head"):
+                    self.peer_critic.set_unfreeze_top_backbone_for_multi_head(
+                        top_temporal_layers=int(getattr(args, "critic_unfreeze_top_layers", 4) or 4)
+                    )
+                elif hasattr(self.peer_critic, "set_freeze_encoder_for_dual_head"):
                     self.peer_critic.set_freeze_encoder_for_dual_head(freeze_c_enc)
         replay_cap = max(0, int(getattr(args, "critic_replay_max_segments", 0) or 0))
         self._critic_replay_buffer: deque[dict[str, Any]] = deque(maxlen=replay_cap if replay_cap > 0 else None)
@@ -1362,8 +1425,13 @@ class PersistentStateSelfplay:
         adam_b2 = float(getattr(args, "adam_beta2", 0.999) or 0.999)
         head_lr_scale = float(getattr(args, "actor_head_lr_scale", 1.0) or 1.0)
         bridge_lr_scale = getattr(args, "actor_bridge_lr_scale", None)
+        td_lr_scale = getattr(args, "actor_tactical_direct_lr_scale", None)
         actor_param_groups = _build_actor_param_groups(
-            self.actor, args.learning_rate, head_lr_scale, bridge_lr_scale=bridge_lr_scale
+            self.actor,
+            args.learning_rate,
+            head_lr_scale,
+            bridge_lr_scale=bridge_lr_scale,
+            tactical_direct_lr_scale=td_lr_scale,
         )
         self.actor_optimizer = torch.optim.AdamW(
             actor_param_groups,
@@ -1678,7 +1746,9 @@ class PersistentStateSelfplay:
             ):
                 saved_v = checkpoint.get(key)
                 if saved_v is not None and actual != saved_v:
-                    raise ValueError(f"Resume simulator provenance mismatch for {key}")
+                    if key == "backend_commit" and getattr(args, "allow_backend_migration", False):
+                        continue
+                    raise ValueError(f"Resume simulator provenance mismatch for {key} (saved={saved_v!r}, actual={actual!r})")
             saved_reward = checkpoint.get("reward_config")
             if (saved_reward is not None and saved_reward!=self.rewards.metadata()
                     and self.rewards.army_reward_mode=='elixir_potential'
@@ -1857,6 +1927,24 @@ class PersistentStateSelfplay:
 
             self._publisher = BoundedAsyncPublisher(self.out, Path(args.backup_dir),
                 checksum=not getattr(args, 'no_backup_hash', False))
+
+        self.vine_brancher = None
+        if bool(getattr(args, "vine_ppo", False)) and self.rank == 0:
+            from cr_rl.training.vine_ppo import ContestedVineBrancher
+
+            self.vine_brancher = ContestedVineBrancher(
+                self.env.paths,
+                self.schema,
+                self.env.vector.vocabulary_size,
+                max_probes=int(getattr(args, "vine_max_probes", 24) or 24),
+                wave_probes=int(getattr(args, "vine_wave_probes", 12) or 12),
+                horizon_steps=int(getattr(args, "vine_horizon_steps", 20) or 20),
+                k_rollouts=int(getattr(args, "vine_k_rollouts", 4) or 4),
+                threads=min(12, int(getattr(args, "env_threads", 12) or 12)),
+                gamma=self.gamma,
+                rewards_cfg=self.rewards,
+                seed=int(args.seed) + 7919,
+            )
 
         self.tensorboard = None
         if getattr(args, "tensorboard_dir", None) and self.rank == 0:
@@ -2054,9 +2142,10 @@ class PersistentStateSelfplay:
         if use_replay:
             plan = replay_pool.sample(self.rng)
             learner_seat = int(plan.learner_seat)
+            reset_seed = int(plan.seed) if getattr(plan, "seed", None) is not None else seed
             self.env.vector.reset_env(
                 env_idx,
-                seed,
+                reset_seed,
                 plan.deck0,
                 plan.deck1,
                 plan.slots0,
@@ -2915,6 +3004,8 @@ class PersistentStateSelfplay:
             and replay_stats is None
         )
         slab = self._ensure_wave_slab(envs, 896) if use_fast_slab else None
+        if getattr(self, "vine_brancher", None) is not None:
+            self.vine_brancher.reset_wave()
         static_learner_mask: np.ndarray | None = None
         if full_episode and rollout_target_games == 0:
             static_learner_mask = np.zeros((envs, 2), dtype=np.uint8)
@@ -3007,6 +3098,22 @@ class PersistentStateSelfplay:
             if step_stats is not None:
                 for k, v in step_stats.items():
                     rollout_stat_accum[k] += v
+
+            if getattr(self, "vine_brancher", None) is not None and (self.update >= self.warmup_updates):
+                self.vine_brancher.maybe_capture_step(
+                    step=step,
+                    live_env=self.env,
+                    raw=raw,
+                    masks=masks,
+                    actions=actions,
+                    active=active,
+                    opponents=self.opponents,
+                    learner_seats=self.learner_seats,
+                    inflight_rem=self._inflight_rem,
+                    open_segs=open_segs,
+                    other_segs=other_segs,
+                    use_fast_slab=use_fast_slab,
+                )
 
             env_actions = actions.copy()
             if use_delay:
@@ -3546,6 +3653,9 @@ class PersistentStateSelfplay:
                 if getattr(args, "anchor_wait_tile_kl_weight", None) is None
                 else args.anchor_wait_tile_kl_weight
             ),
+            anchor_cond_play_kl_weight=float(getattr(args, "anchor_cond_play_kl_weight", 0.0) or 0.0),
+            detach_reserved_in_wait=bool(getattr(args, "detach_reserved_in_wait", False)),
+            use_multi_head_critic=bool(getattr(args, "use_multi_head_critic", False)),
             per_role_advantage_norm=bool(getattr(args, "per_role_advantage_norm", False)),
             upgo_coef=float(getattr(args, "upgo_coef", 0.0) or 0.0),
             merge_small_tail_group=bool(getattr(args, "merge_small_tail_group", False)),
@@ -4189,6 +4299,20 @@ class PersistentStateSelfplay:
             if warmup_c_epochs > ppo_cfg.critic_epochs:
                 ppo_cfg = replace(ppo_cfg, critic_epochs=warmup_c_epochs)
 
+        vine_eval_result = (
+            self.vine_brancher.evaluate_counterfactual_advantages(
+                self.actor,
+                self.critic,
+                self.adapter,
+                segments,
+                actor_device=self.device,
+                critic_device=self.critic_device,
+                precision=self.precision,
+            )
+            if (actor_enabled and getattr(self, "vine_brancher", None) is not None and self.critic is not None)
+            else {"ran": False}
+        )
+
         critic_extra_segs: list[dict[str, Any]] = []
         replay_sample_n = int(getattr(self.args, "critic_replay_sample_segments", 0) or 0)
         if self.critic is not None and self._critic_replay_max > 0 and replay_sample_n > 0 and len(self._critic_replay_buffer) > 0:
@@ -4233,19 +4357,38 @@ class PersistentStateSelfplay:
             for seg in segments:
                 mc_arr = seg.get("mc_returns")
                 c_mask = seg.get("critic_mask")
+                f_cache = seg.pop("_frozen_dual_cache", None)
                 if mc_arr is not None and c_mask is not None and bool(c_mask.any()):
-                    self._critic_replay_buffer.append(
-                        {
-                            "raw_obs": seg["raw_obs"],
-                            "enemy_priv": seg.get("enemy_priv"),
-                            "returns": mc_arr.astype(np.float32, copy=True),
-                            "short_returns": seg.get("short_returns", mc_arr).astype(np.float32, copy=True),
-                            "critic_mask": c_mask.astype(bool, copy=True),
-                            "opponent_role": seg.get("opponent_role", "current"),
-                            "opponent_ema": seg.get("opponent_ema", 0.5),
-                            "h0_critic": None,
-                        }
-                    )
+                    if f_cache is not None:
+                        self._critic_replay_buffer.append(
+                            {
+                                "raw_obs": np.empty((0, self.schema.seat_ints), dtype=np.int32),
+                                "critic_mask": np.ones((int(f_cache[0].shape[0]),), dtype=bool),
+                                "_frozen_dual_cache": f_cache,
+                            }
+                        )
+                    else:
+                        ep_src = seg.get("enemy_priv")
+                        dec_src = seg.get("_dec_rewards")
+                        term_src = seg.get("terminated")
+                        self._critic_replay_buffer.append(
+                            {
+                                "raw_obs": seg["raw_obs"].copy(),
+                                "enemy_priv": ep_src.copy() if ep_src is not None else None,
+                                "returns": mc_arr.astype(np.float32, copy=True),
+                                "short_returns": seg.get("short_returns", mc_arr).astype(np.float32, copy=True),
+                                "critic_mask": c_mask.astype(bool, copy=True),
+                                "terminated": term_src.astype(bool, copy=True) if term_src is not None else None,
+                                "_dec_rewards": (
+                                    {k: v.astype(np.float32, copy=True) for k, v in dec_src.items()}
+                                    if dec_src is not None
+                                    else None
+                                ),
+                                "opponent_role": seg.get("opponent_role", "current"),
+                                "opponent_ema": seg.get("opponent_ema", 0.5),
+                                "h0_critic": None,
+                            }
+                        )
         if self.peer_actor is not None:
             self.peer_actor.eval()
 
@@ -4260,6 +4403,30 @@ class PersistentStateSelfplay:
             self._sync_behavior_model()
             if self.dual_rollout_device is not None and self.peer_actor is not None:
                 self._sync_peer_actor()
+
+        vine_pg_result = (
+            self.vine_brancher.run_all_action_update(
+                self.actor,
+                self.actor_optimizer,
+                self.adapter,
+                anchor_model=getattr(self, "kl_anchor_model", self.anchor_model),
+                actor_device=self.device,
+                anchor_device=self.opponent_device,
+                clip_coef=float(ppo_cfg.clip_coef),
+                anchor_kl_coef=float(ppo_cfg.anchor_kl_coef),
+                max_step_kl=float(getattr(self.args, "vine_max_step_kl", 0.008) or 0.008),
+                epochs=int(getattr(self.args, "vine_pg_epochs", 2) or 2),
+                loss_weight=float(getattr(self.args, "vine_pg_loss_weight", 0.35) or 0.35),
+            )
+            if (actor_enabled and getattr(self, "vine_brancher", None) is not None and vine_eval_result.get("ran"))
+            else {"pg_applied": False, "pg_steps": 0}
+        )
+        if vine_pg_result.get("pg_applied"):
+            self.actor_weights_dirty = True
+            self._sync_behavior_model()
+            if self.dual_rollout_device is not None and self.peer_actor is not None:
+                self._sync_peer_actor()
+        vine_result = {**vine_eval_result, **vine_pg_result}
 
         awbc_result = self._maybe_awbc_phase(segments) if actor_enabled else {'ran':False}
         # Give each auxiliary phase a separate PPO boundary and KL budget.
@@ -4276,7 +4443,8 @@ class PersistentStateSelfplay:
             if actor_enabled and not awbc_result.get('ran') else {'ran': False})
         lookahead_distill_seconds = time.perf_counter() - lookahead_distill_started
         # Snapshot only after auxiliary updates; next rollout rebuilds recurrent states.
-        snapshot_steps = (opt_out["actor_steps"] + int(awbc_result.get('accepted', False))
+        snapshot_steps = (opt_out["actor_steps"] + int(vine_pg_result.get('pg_applied', False))
+                                   + int(awbc_result.get('accepted', False))
                                    + int(expert_bc_result.get('accepted', False))
                                    + int(macro_search_result.get('accepted', False))
                                    + int(lookahead_distill_result.get('accepted', False)))
@@ -4473,6 +4641,7 @@ class PersistentStateSelfplay:
             "macro_search_seconds": macro_search_seconds,
             "lookahead_distill": lookahead_distill_result,
             "lookahead_distill_seconds": lookahead_distill_seconds,
+            "vine_ppo": vine_result,
             "ppo_optimization_seconds": optimization_seconds,
             "critic_replay_buffer_size": len(self._critic_replay_buffer),
             "critic_banking_probe": self._probe_critic_elixir_banking(),
@@ -4619,7 +4788,7 @@ class PersistentStateSelfplay:
             ene_costs = [8, 5, 2, 4]
             ene_deck = [
                 vocab.row_id(n)
-                for n in ("Golem", "Wizard", "Zap", "MiniPekka", "BabyDragon", "MegaMinion", "Tornado", "Lumberjack")
+                for n in ("Golem", "Wizard", "Zap", "MiniPekka", "BabyDragon", "MegaMinion", "Tornado", "RageBarbarian")
             ]
 
             from cr_rl.models.unit_physics_v4 import get_unit_physics_tensors
@@ -5377,6 +5546,8 @@ class PersistentStateSelfplay:
                 self._opp_executor.shutdown(wait=True)
             if self._peer_executor is not None:
                 self._peer_executor.shutdown(wait=True)
+            if getattr(self, "vine_brancher", None) is not None:
+                self.vine_brancher.close()
             self.env.close()
             if self.world_size > 1 and dist.is_initialized():
                 dist.barrier()

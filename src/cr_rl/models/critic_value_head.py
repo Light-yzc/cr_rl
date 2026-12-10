@@ -37,6 +37,7 @@ class CriticDualDistributionalHead(nn.Module):
     V_MIN: float = -1.50
     V_MAX: float = 1.50
     SCOREBOARD_DIM: int = 53
+    MID_EXTRA_DIM: int = 20
 
     def __init__(
         self,
@@ -100,6 +101,9 @@ class CriticDualDistributionalHead(nn.Module):
         self.e_mhp_idx = _ecol("max_hp", 7)
         self.e_shield_idx = _ecol("shield", -1)
 
+        self.own_hand_cols = tuple(i for i, f in enumerate(hfields) if f == "hand_card")[:4]
+        self.own_deck_cols = tuple(i for i, f in enumerate(hfields) if f == "deck")[:8]
+
         bin_width = (self.V_MAX - self.V_MIN) / float(self.NUM_BINS - 1)
         self.bin_width = float(bin_width)
         self.hl_sigma = float(0.75 * bin_width)
@@ -116,8 +120,23 @@ class CriticDualDistributionalHead(nn.Module):
             torch.zeros(self.vocab_size + 1, dtype=torch.float32),
             persistent=False,
         )
+        self.register_buffer(
+            "summon_row_ids",
+            torch.zeros(self.vocab_size + 1, dtype=torch.long),
+            persistent=False,
+        )
+        self.register_buffer(
+            "own_hand_cols_buf",
+            torch.zeros(len(self.own_hand_cols), dtype=torch.long),
+            persistent=False,
+        )
+        self.register_buffer(
+            "own_deck_cols_buf",
+            torch.zeros(len(self.own_deck_cols), dtype=torch.long),
+            persistent=False,
+        )
 
-        # Stage 1: Deck-ID-free Macro Conserved-Wealth, Alive-Tower Tiebreaker & Lane-Physics Backbone
+        # Stage 1: Deck-ID-free Macro Conserved-Wealth, Alive-Tower Tiebreaker, Lane & V19 Mid/Omniscient Physics
         self.scoreboard_logits = nn.Linear(self.SCOREBOARD_DIM, self.NUM_BINS)
         self.macro_mlp = nn.Sequential(
             nn.LayerNorm(self.SCOREBOARD_DIM),
@@ -128,6 +147,14 @@ class CriticDualDistributionalHead(nn.Module):
             nn.GELU(),
             nn.Dropout(float(trunk_dropout)),
             nn.Linear(self.hidden_dim, self.NUM_BINS),
+        )
+        self.mid20_skip = nn.Linear(self.MID_EXTRA_DIM, self.NUM_BINS)
+        self.mid20_mlp = nn.Sequential(
+            nn.LayerNorm(self.MID_EXTRA_DIM),
+            nn.Linear(self.MID_EXTRA_DIM, 64),
+            nn.GELU(),
+            nn.Dropout(max(float(trunk_dropout), 0.25) if float(trunk_dropout) > 0.0 else 0.0),
+            nn.Linear(64, self.NUM_BINS),
         )
 
         # Stage 2: Regularized Micro-Tactical Sequence Residual (`total = macro.detach() + micro`)
@@ -162,12 +189,32 @@ class CriticDualDistributionalHead(nn.Module):
         centers = torch.linspace(self.V_MIN, self.V_MAX, self.NUM_BINS, device=dev, dtype=torch.float32)
         half_w = 0.5 * self.bin_width
         edges = torch.linspace(self.V_MIN - half_w, self.V_MAX + half_w, self.NUM_BINS + 1, device=dev, dtype=torch.float32)
-        phys_t, _ = get_unit_physics_tensors(self.vocab_size, device=dev)
+        phys_t, summ_t = get_unit_physics_tensors(self.vocab_size, device=dev)
         worth_t = get_unit_worth_tensor(self.vocab_size, device=dev)
         self.bin_centers = centers
         self.bin_edges = edges
         self.unit_physics = phys_t
         self.unit_worth = worth_t
+        self.summon_row_ids = summ_t
+        self.own_hand_cols_buf = torch.tensor(self.own_hand_cols, device=dev, dtype=torch.long)
+        self.own_deck_cols_buf = torch.tensor(self.own_deck_cols, device=dev, dtype=torch.long)
+
+    def reset_v19_mid_parameters(self) -> None:
+        """Zero-output initialize the additive V19 `mid_20` Stage-1 branch (`|V_v19 - V_v18| == 0.0` at step 0)."""
+        dev = self.logits_long.weight.device
+        if dev.type == "meta":
+            return
+        gen = torch.Generator(device="cpu")
+        gen.manual_seed(20261219)
+        with torch.no_grad():
+            self.mid20_skip.weight.data.zero_()
+            self.mid20_skip.bias.data.zero_()
+            self.mid20_mlp[0].reset_parameters()
+            w = torch.randn(self.mid20_mlp[1].weight.shape, generator=gen, dtype=torch.float32, device="cpu") * 0.02
+            self.mid20_mlp[1].weight.data.copy_(w.to(device=dev, dtype=self.mid20_mlp[1].weight.dtype))
+            self.mid20_mlp[1].bias.data.zero_()
+            self.mid20_mlp[4].weight.data.zero_()
+            self.mid20_mlp[4].bias.data.zero_()
 
     def reset_zero_residual_parameters(self) -> None:
         dev = self.logits_long.weight.device
@@ -202,11 +249,26 @@ class CriticDualDistributionalHead(nn.Module):
             self.v_short_macro.bias.data.zero_()
             self.v_short_head.weight.data.zero_()
             self.v_short_head.bias.data.zero_()
+        self.reset_v19_mid_parameters()
 
     def _tower_ratio(self, h: torch.Tensor, hp_col: int, mhp_col: int) -> torch.Tensor:
         hp = h[:, hp_col].float().clamp_min(0.0)
         mhp = h[:, mhp_col].float()
         return torch.where(mhp > 1e-6, (hp / mhp.clamp_min(1e-6)).clamp(0.0, 1.0), torch.zeros_like(hp))
+
+    @staticmethod
+    def _splash_survival_worth(
+        eworth: torch.Tensor,
+        ephys: torch.Tensor,
+        x_pos: torch.Tensor,
+        y_pos: torch.Tensor,
+        own_c: torch.Tensor,
+        opp_c: torch.Tensor,
+        is_troop: torch.Tensor,
+        is_fly: torch.Tensor,
+    ) -> torch.Tensor:
+        """Pure unmodified V19 worth (no manual splash discount) for clean Value-Head ablation."""
+        return eworth
 
     def extract_scoreboard_and_phi(
         self,
@@ -373,18 +435,23 @@ class CriticDualDistributionalHead(nn.Module):
                 is_pump = (ephys[..., 11] > 0.5).float()
                 is_troop = 1.0 - is_bldg
                 unit_dps_w = (ephys[..., 14].clamp(0.0, 1.5) + 0.3 * ephys[..., 6]).clamp(0.0, 2.0)
+                eworth_eff = self._splash_survival_worth(
+                    eworth, ephys, x_pos, y_pos, own_c, opp_c, is_troop, is_fly
+                )
 
-                own_board_elix = (own_c * eworth * health_w).sum(dim=-1).clamp_max(2.5)
-                ene_board_elix = (opp_c * eworth * health_w).sum(dim=-1).clamp_max(2.5)
+                own_board_elix = (own_c * eworth_eff * health_w).sum(dim=-1).clamp_max(2.5)
+                ene_board_elix = (opp_c * eworth_eff * health_w).sum(dim=-1).clamp_max(2.5)
                 own_pump_hp = (own_c * is_pump * hp_frac).sum(dim=-1).clamp_max(2.5)
                 ene_pump_hp = (opp_c * is_pump * hp_frac).sum(dim=-1).clamp_max(2.5)
 
-                own_troop_elix = (own_c * is_troop * eworth * health_w).sum(dim=-1).clamp_max(2.5)
-                ene_troop_elix = (opp_c * is_troop * eworth * health_w).sum(dim=-1).clamp_max(2.5)
+                own_troop_elix = (own_c * is_troop * eworth_eff * health_w).sum(dim=-1).clamp_max(2.5)
+                ene_troop_elix = (opp_c * is_troop * eworth_eff * health_w).sum(dim=-1).clamp_max(2.5)
                 combo_syn_diff = F.relu(own_troop_elix - 0.55) - F.relu(ene_troop_elix - 0.55)
 
-                own_tower_lock = (own_c * is_troop * (y_pos >= 0.60).float() * eworth * health_w).sum(dim=-1).clamp_max(2.0)
-                ene_tower_lock = (opp_c * is_troop * (y_pos <= 0.40).float() * eworth * health_w).sum(dim=-1).clamp_max(2.0)
+                own_lock_w = ((y_pos - 0.52) / 0.08).clamp(0.0, 1.0)
+                ene_lock_w = ((0.48 - y_pos) / 0.08).clamp(0.0, 1.0)
+                own_tower_lock = (own_c * is_troop * own_lock_w * eworth_eff * health_w).sum(dim=-1).clamp_max(2.0)
+                ene_tower_lock = (opp_c * is_troop * ene_lock_w * eworth_eff * health_w).sum(dim=-1).clamp_max(2.0)
                 tower_lock_diff = own_tower_lock - ene_tower_lock
 
                 bldg_diff = (
@@ -400,15 +467,17 @@ class CriticDualDistributionalHead(nn.Module):
                 own_vuln_l = 1.0 / (0.30 + torch.where(ol > 1e-5, ol, ok * king_scale).clamp_min(0.0))
                 own_vuln_r = 1.0 / (0.30 + torch.where(or_ > 1e-5, or_, ok * king_scale).clamp_min(0.0))
 
-                own_att_l = (own_c * is_troop * left_m * (y_pos >= 0.56).float() * eworth * health_w).sum(dim=-1)
-                own_att_r = (own_c * is_troop * right_m * (y_pos >= 0.56).float() * eworth * health_w).sum(dim=-1)
-                ene_def_l = (opp_c * (1.0 - is_pump) * left_m * (y_pos >= 0.50).float() * eworth * health_w).sum(dim=-1)
-                ene_def_r = (opp_c * (1.0 - is_pump) * right_m * (y_pos >= 0.50).float() * eworth * health_w).sum(dim=-1)
+                own_att_w = ((y_pos - 0.50) / 0.08).clamp(0.0, 1.0)
+                ene_att_w = ((0.50 - y_pos) / 0.08).clamp(0.0, 1.0)
+                own_att_l = (own_c * is_troop * left_m * own_att_w * eworth_eff * health_w).sum(dim=-1)
+                own_att_r = (own_c * is_troop * right_m * own_att_w * eworth_eff * health_w).sum(dim=-1)
+                ene_def_l = (opp_c * (1.0 - is_pump) * left_m * (y_pos >= 0.50).float() * eworth_eff * health_w).sum(dim=-1)
+                ene_def_r = (opp_c * (1.0 - is_pump) * right_m * (y_pos >= 0.50).float() * eworth_eff * health_w).sum(dim=-1)
 
-                ene_att_l = (opp_c * is_troop * left_m * (y_pos <= 0.44).float() * eworth * health_w).sum(dim=-1)
-                ene_att_r = (opp_c * is_troop * right_m * (y_pos <= 0.44).float() * eworth * health_w).sum(dim=-1)
-                own_def_l = (own_c * (1.0 - is_pump) * left_m * (y_pos <= 0.50).float() * eworth * health_w).sum(dim=-1)
-                own_def_r = (own_c * (1.0 - is_pump) * right_m * (y_pos <= 0.50).float() * eworth * health_w).sum(dim=-1)
+                ene_att_l = (opp_c * is_troop * left_m * ene_att_w * eworth_eff * health_w).sum(dim=-1)
+                ene_att_r = (opp_c * is_troop * right_m * ene_att_w * eworth_eff * health_w).sum(dim=-1)
+                own_def_l = (own_c * (1.0 - is_pump) * left_m * (y_pos <= 0.50).float() * eworth_eff * health_w).sum(dim=-1)
+                own_def_r = (own_c * (1.0 - is_pump) * right_m * (y_pos <= 0.50).float() * eworth_eff * health_w).sum(dim=-1)
 
                 own_net_pressure = (
                     F.relu(own_att_l - 0.7 * ene_def_l) * ene_vuln_l
@@ -421,11 +490,11 @@ class CriticDualDistributionalHead(nn.Module):
                 vuln_pressure_diff = (own_net_pressure - ene_net_pressure) / 2.0
 
                 own_unans_air = F.relu(
-                    (own_c * is_fly * (y_pos >= 0.54).float() * eworth * health_w).sum(dim=-1)
+                    (own_c * is_fly * (y_pos >= 0.54).float() * eworth_eff * health_w).sum(dim=-1)
                     - (opp_c * hits_air * (y_pos >= 0.48).float() * eworth * health_w).sum(dim=-1)
                 ).clamp_max(2.0)
                 ene_unans_air = F.relu(
-                    (opp_c * is_fly * (y_pos <= 0.46).float() * eworth * health_w).sum(dim=-1)
+                    (opp_c * is_fly * (y_pos <= 0.46).float() * eworth_eff * health_w).sum(dim=-1)
                     - (own_c * hits_air * (y_pos <= 0.52).float() * eworth * health_w).sum(dim=-1)
                 ).clamp_max(2.0)
                 unans_air_diff = own_unans_air - ene_unans_air
@@ -434,7 +503,9 @@ class CriticDualDistributionalHead(nn.Module):
                 ene_wincon = (opp_c * only_bldg * (y_pos <= 0.44).float() * eworth * health_w).sum(dim=-1).clamp_max(2.0)
                 wincon_diff = own_wincon - ene_wincon
 
-                has_clash = ((own_c * (1.0 - is_pump)).sum(dim=-1) > 0.5) & ((opp_c * (1.0 - is_pump)).sum(dim=-1) > 0.5)
+                ene_combat_active = ((opp_c * (1.0 - is_pump)).sum(dim=-1) > 0.5).float()
+                own_combat_scar = ((own_c * (1.0 - is_pump) * (hp_frac < 0.99).float()).sum(dim=-1) > 0.1).float()
+                has_clash = ((own_c * (1.0 - is_pump)).sum(dim=-1) > 0.5) & (ene_combat_active > 0.5)
                 dps_diff = torch.where(
                     has_clash,
                     (
@@ -458,6 +529,8 @@ class CriticDualDistributionalHead(nn.Module):
                 unans_air_diff = torch.zeros_like(own_avail)
                 wincon_diff = torch.zeros_like(own_avail)
                 dps_diff = torch.zeros_like(own_avail)
+                ene_combat_active = torch.zeros_like(own_avail)
+                own_combat_scar = torch.zeros_like(own_avail)
 
             pump_diff = own_pump_hp - ene_pump_hp
             own_wealth = own_bar_raw + own_board_elix + 0.25 * own_pump_hp
@@ -498,17 +571,396 @@ class CriticDualDistributionalHead(nn.Module):
             any_tower_dmg = (
                 (ol < 0.999) | (or_ < 0.999) | (ok < 0.999) | (el < 0.999) | (er < 0.999) | (ek < 0.999)
             ).float()
-            tac_active = (
+            time_ramp = ((t_sec - 12.0) / 12.0).clamp(0.0, 1.0)
+            tac_events = (
                 any_tower_dmg
+                + ene_combat_active
+                + own_combat_scar
                 + (combo_syn_diff.abs() > 1e-4).float()
                 + (tower_lock_diff.abs() > 1e-4).float()
                 + ((own_net_pressure > 1e-4) | (ene_net_pressure > 1e-4)).float()
                 + (dps_diff.abs() > 1e-4).float()
                 + ((unans_air_diff.abs() > 1e-4) | (wincon_diff.abs() > 1e-4)).float()
             ).clamp(0.0, 1.0)
+            tac_active = torch.maximum(time_ramp, tac_events)
             tac_gate = torch.where(has_towers, tac_active, torch.ones_like(tac_active))
             cmh_gated = cmh_col * tac_gate[:, None]
             return torch.cat((base_30, opp4, extra_18, cmh_gated), dim=-1), phi
+
+    def _card_phys_and_worth(self, idx: torch.Tensor, val_mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        vf = val_mask.float()
+        s_idx = self.summon_row_ids[idx].clamp(0, self.vocab_size)
+        phys = torch.maximum(self.unit_physics[idx], self.unit_physics[s_idx]) * vf.unsqueeze(-1)
+        worth = (torch.maximum(self.unit_worth[idx], self.unit_worth[s_idx]) / 10.0) * vf
+        return phys, worth
+
+    def extract_mid_20(
+        self,
+        sb_53: torch.Tensor,
+        flat_header: torch.Tensor,
+        enemy_priv_flat: torch.Tensor | None = None,
+        priv_scale_flat: torch.Tensor | None = None,
+        flat_entities: torch.Tensor | None = None,
+        flat_entity_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Return 20 deck-ID-free wealth-conserved Mid-phase & omniscient hand/deck physics features `[N, 20]`."""
+        if self.summon_row_ids.device != flat_header.device or float(self.unit_worth.max().item()) == 0.0:
+            self.init_nonpersistent_buffers(flat_header.device)
+        with torch.autocast(device_type=flat_header.device.type, enabled=False):
+            h = flat_header.float()
+            n_rows = h.shape[0]
+            dev = h.device
+            if not self._has_schema:
+                return torch.zeros((n_rows, self.MID_EXTRA_DIM), dtype=torch.float32, device=dev)
+
+            ol, or_, ok, el, er, ek = sb_53[:, 0], sb_53[:, 1], sb_53[:, 2], sb_53[:, 3], sb_53[:, 4], sb_53[:, 5]
+            net_wealth_diff = sb_53[:, 22]
+            own_pump_hp, ene_pump_hp = sb_53[:, 24], sb_53[:, 25]
+            own_alive_min, ene_alive_min = sb_53[:, 34], sb_53[:, 35]
+            tot_hp_diff = sb_53[:, 38]
+            is_2x, is_3x = sb_53[:, 39], sb_53[:, 40]
+            t_sec = h[:, self.time_ms_col].clamp(0.0, 1.0) * 360.0
+
+            p_pres = (
+                ((priv_scale_flat.float() > 0.0).float() if priv_scale_flat is not None else torch.ones((n_rows,), dtype=torch.float32, device=dev))
+                if enemy_priv_flat is not None
+                else torch.zeros((n_rows,), dtype=torch.float32, device=dev)
+            )
+
+            if self.own_hand_cols_buf.numel() == 4:
+                raw_oh = h.index_select(-1, self.own_hand_cols_buf)
+                oh_ids = (raw_oh * self.vocab_size).round().long()
+                oh_val = (raw_oh >= 0.0) & (oh_ids >= 0) & (oh_ids < self.vocab_size)
+                oh_phys, _ = self._card_phys_and_worth(torch.where(oh_val, oh_ids + 1, 0), oh_val)
+            else:
+                oh_phys = torch.zeros((n_rows, 4, PHYSICS_DIM), dtype=torch.float32, device=dev)
+
+            if self.own_deck_cols_buf.numel() == 8:
+                raw_od = h.index_select(-1, self.own_deck_cols_buf)
+                od_ids = (raw_od * self.vocab_size).round().long()
+                od_val = (raw_od >= 0.0) & (od_ids >= 0) & (od_ids < self.vocab_size)
+                od_phys, od_worth = self._card_phys_and_worth(torch.where(od_val, od_ids + 1, 0), od_val)
+                own_avg_cost = od_worth.sum(dim=-1) / od_val.float().sum(dim=-1).clamp_min(1.0)
+            else:
+                od_phys = torch.zeros((n_rows, 8, PHYSICS_DIM), dtype=torch.float32, device=dev)
+                own_avg_cost = torch.full((n_rows,), 0.38, dtype=torch.float32, device=dev)
+
+            if enemy_priv_flat is not None:
+                eh_raw = enemy_priv_flat[:, 3:7].long()
+                eh_val = (eh_raw >= 0) & (eh_raw < self.vocab_size) & (p_pres[:, None] > 0.0)
+                eh_phys, _ = self._card_phys_and_worth(torch.where(eh_val, eh_raw + 1, 0), eh_val)
+
+                ed_raw = enemy_priv_flat[:, 8:16].long()
+                ed_val = (ed_raw >= 0) & (ed_raw < self.vocab_size) & (p_pres[:, None] > 0.0)
+                ed_phys, ed_worth = self._card_phys_and_worth(torch.where(ed_val, ed_raw + 1, 0), ed_val)
+                ene_avg_cost = torch.where(
+                    p_pres > 0.0,
+                    ed_worth.sum(dim=-1) / ed_val.float().sum(dim=-1).clamp_min(1.0),
+                    torch.full_like(own_avg_cost, 0.38),
+                )
+            else:
+                eh_phys = torch.zeros((n_rows, 4, PHYSICS_DIM), dtype=torch.float32, device=dev)
+                ed_phys = torch.zeros((n_rows, 8, PHYSICS_DIM), dtype=torch.float32, device=dev)
+                ene_avg_cost = torch.full((n_rows,), 0.38, dtype=torch.float32, device=dev)
+
+            oh_aa = (oh_phys[..., 3] * (0.5 + 0.5 * oh_phys[..., 14])).sum(dim=-1) / 2.0
+            eh_aa = (eh_phys[..., 3] * (0.5 + 0.5 * eh_phys[..., 14])).sum(dim=-1) / 2.0
+            oh_sp = ((oh_phys[..., 6] + oh_phys[..., 7] + oh_phys[..., 1]).clamp(0.0, 1.5) * (0.4 + 0.6 * oh_phys[..., 14])).sum(dim=-1) / 2.0
+            eh_sp = ((eh_phys[..., 6] + eh_phys[..., 7] + eh_phys[..., 1]).clamp(0.0, 1.5) * (0.4 + 0.6 * eh_phys[..., 14])).sum(dim=-1) / 2.0
+            oh_dps = ((1.0 - oh_phys[..., 1]) * (oh_phys[..., 14] + 0.5 * oh_phys[..., 12])).max(dim=-1).values
+            eh_dps = ((1.0 - eh_phys[..., 1]) * (oh_phys[..., 14] + 0.5 * eh_phys[..., 12])).max(dim=-1).values
+
+            oh_spell = (oh_phys[..., 1] * (1.0 - oh_phys[..., 10]) * oh_phys[..., 14]).max(dim=-1).values
+            eh_spell = (eh_phys[..., 1] * (1.0 - eh_phys[..., 10]) * eh_phys[..., 14]).max(dim=-1).values
+            od_spell = (od_phys[..., 1] * (1.0 - od_phys[..., 10]) * od_phys[..., 14]).max(dim=-1).values
+            ed_spell = (ed_phys[..., 1] * (1.0 - ed_phys[..., 10]) * ed_phys[..., 14]).max(dim=-1).values
+            oh_big_spell = (oh_spell >= 0.64).float() * oh_spell
+            eh_big_spell = (eh_spell >= 0.64).float() * eh_spell
+
+            od_fly = (od_phys[..., 2] * (0.4 + 0.6 * od_phys[..., 13])).sum(dim=-1) / 2.0
+            ed_fly = (ed_phys[..., 2] * (0.4 + 0.6 * ed_phys[..., 13])).sum(dim=-1) / 2.0
+            od_aa = (od_phys[..., 3] * (0.5 + 0.5 * od_phys[..., 14])).sum(dim=-1) / 3.0
+            ed_aa = (ed_phys[..., 3] * (0.5 + 0.5 * ed_phys[..., 14])).sum(dim=-1) / 3.0
+
+            king_scale = 4837.0 / 3041.0
+            ene_vuln_l = 1.0 / (0.30 + torch.where(el > 1e-5, el, ek * king_scale).clamp_min(0.0))
+            ene_vuln_r = 1.0 / (0.30 + torch.where(er > 1e-5, er, ek * king_scale).clamp_min(0.0))
+            own_vuln_l = 1.0 / (0.30 + torch.where(ol > 1e-5, ol, ok * king_scale).clamp_min(0.0))
+            own_vuln_r = 1.0 / (0.30 + torch.where(or_ > 1e-5, or_, ok * king_scale).clamp_min(0.0))
+
+            if (
+                flat_entities is not None
+                and flat_entity_mask is not None
+                and self._has_entity_schema
+                and flat_entities.shape[1] > 0
+            ):
+                mask_b = flat_entity_mask.bool()
+                mask_f = mask_b.float()
+                ef = flat_entities.float()
+                raw_row = ef[..., self.e_row_idx]
+                ent_ids = (raw_row * self.vocab_size).round().long() + 1
+                ent_ids = torch.where(mask_b & (raw_row >= 0.0) & (ent_ids <= self.vocab_size), ent_ids, 0)
+                ephys = self.unit_physics[ent_ids] * mask_f.unsqueeze(-1)
+                eworth = (self.unit_worth[ent_ids] / 10.0) * mask_f
+
+                kind_id = (ef[..., self.e_kind_idx] * 8.0).round().long()
+                side_id = (ef[..., self.e_side_idx] * 2.0).round().long()
+                hp_cur = ef[..., self.e_hp_idx].clamp_min(0.0)
+                if self.e_shield_idx >= 0:
+                    hp_cur = hp_cur + ef[..., self.e_shield_idx].clamp_min(0.0)
+                hp_cur = hp_cur * mask_f
+                hp_frac = (hp_cur / ef[..., self.e_mhp_idx].clamp_min(1e-4)).clamp(0.0, 1.5) * mask_f
+                alive_char = mask_b & (kind_id == 1) & (hp_cur > 0.0)
+                own_c = (alive_char & (side_id == 0)).float()
+                opp_c = (alive_char & (side_id == 1)).float()
+
+                x_pos = ef[..., self.e_x_idx].clamp(0.0, 1.0)
+                y_pos = ef[..., self.e_y_idx].clamp(0.0, 1.0)
+                health_w = 0.3 + 0.7 * hp_frac.clamp(0.0, 1.0)
+
+                is_bldg = (ephys[..., 0] > 0.5).float()
+                is_fly = (ephys[..., 2] > 0.5).float()
+                hits_air = (ephys[..., 3] > 0.5).float()
+                is_splash = ((ephys[..., 6] + ephys[..., 7]) > 0.5).float()
+                is_pump = (ephys[..., 11] > 0.5).float()
+                is_swarm = (ephys[..., 12] >= 0.35).float()
+                is_tank = (1.0 - is_bldg) * (ephys[..., 13] >= 0.80).float()
+                is_troop = 1.0 - is_bldg
+                unit_dps_w = (ephys[..., 14].clamp(0.0, 1.5) + 0.3 * ephys[..., 6]).clamp(0.0, 2.0)
+                eworth_eff_m = self._splash_survival_worth(
+                    eworth, ephys, x_pos, y_pos, own_c, opp_c, is_troop, is_fly
+                )
+
+                own_troop_w = own_c * is_troop * eworth_eff_m * health_w
+                ene_troop_w = opp_c * is_troop * eworth_eff_m * health_w
+                own_troop_elix = own_troop_w.sum(dim=-1).clamp_max(2.5)
+                ene_troop_elix = ene_troop_w.sum(dim=-1).clamp_max(2.5)
+
+                left_m = (x_pos < 0.5).float()
+                right_m = 1.0 - left_m
+                own_lane_l = (own_troop_w * left_m).sum(dim=-1)
+                own_lane_r = (own_troop_w * right_m).sum(dim=-1)
+                ene_lane_l = (ene_troop_w * left_m).sum(dim=-1)
+                ene_lane_r = (ene_troop_w * right_m).sum(dim=-1)
+
+                own_back_build_vuln = (
+                    F.relu(own_lane_l - 0.50 - 0.5 * ene_lane_l) * ene_vuln_l
+                    + F.relu(own_lane_r - 0.50 - 0.5 * ene_lane_r) * ene_vuln_r
+                ).clamp_max(3.0)
+                ene_back_build_vuln = (
+                    F.relu(ene_lane_l - 0.50 - 0.5 * own_lane_l) * own_vuln_l
+                    + F.relu(ene_lane_r - 0.50 - 0.5 * own_lane_r) * own_vuln_r
+                ).clamp_max(3.0)
+
+                own_mean_y = (own_troop_w * y_pos).sum(dim=-1) / own_troop_elix.clamp_min(1e-4)
+                ene_mean_y = (ene_troop_w * (1.0 - y_pos)).sum(dim=-1) / ene_troop_elix.clamp_min(1e-4)
+                push_advance_diff = F.relu(own_troop_elix - 0.50) * own_mean_y - F.relu(ene_troop_elix - 0.50) * ene_mean_y
+
+                own_heavy_gate = ((own_troop_elix > 0.50).float()[:, None] + (y_pos >= 0.52).float()).clamp(0.0, 1.0)
+                ene_heavy_gate = ((ene_troop_elix > 0.50).float()[:, None] + (y_pos <= 0.48).float()).clamp(0.0, 1.0)
+
+                own_air_act = (own_c * is_fly * own_heavy_gate * eworth * health_w).sum(dim=-1)
+                ene_air_act = (opp_c * is_fly * ene_heavy_gate * eworth * health_w).sum(dim=-1)
+                opp_board_aa = (opp_c * hits_air * eworth * health_w).sum(dim=-1)
+                own_board_aa = (own_c * hits_air * eworth * health_w).sum(dim=-1)
+                unans_air_hand_diff = (
+                    F.relu(own_air_act - opp_board_aa - 0.35 * eh_aa * p_pres)
+                    - F.relu(ene_air_act - own_board_aa - 0.35 * oh_aa)
+                ).clamp(-2.0, 2.0)
+
+                own_tank_act = (own_c * is_tank * own_heavy_gate * eworth * health_w).sum(dim=-1)
+                ene_tank_act = (opp_c * is_tank * ene_heavy_gate * eworth * health_w).sum(dim=-1)
+                opp_board_dps = (opp_c * (1.0 - is_pump) * unit_dps_w * eworth * health_w).sum(dim=-1)
+                own_board_dps = (own_c * (1.0 - is_pump) * unit_dps_w * eworth * health_w).sum(dim=-1)
+                unans_tank_hand_diff = (
+                    F.relu(own_tank_act - 0.8 * opp_board_dps - 0.30 * eh_dps * p_pres)
+                    - F.relu(ene_tank_act - 0.8 * own_board_dps - 0.30 * oh_dps)
+                ).clamp(-2.0, 2.0)
+
+                own_swarm_act = (own_c * is_swarm * own_heavy_gate * eworth_eff_m * health_w).sum(dim=-1)
+                ene_swarm_act = (opp_c * is_swarm * ene_heavy_gate * eworth_eff_m * health_w).sum(dim=-1)
+                opp_board_sp = (opp_c * is_splash * eworth * health_w).sum(dim=-1)
+                own_board_sp = (own_c * is_splash * eworth * health_w).sum(dim=-1)
+                unans_swarm_hand_diff = (
+                    F.relu(own_swarm_act - opp_board_sp - 0.35 * eh_sp * p_pres)
+                    - F.relu(ene_swarm_act - own_board_sp - 0.35 * oh_sp)
+                ).clamp(-2.0, 2.0)
+                ene_combat_m = ((opp_c * (1.0 - is_pump)).sum(dim=-1) > 0.5).float()
+                own_scar_m = ((own_c * (1.0 - is_pump) * (hp_frac < 0.99).float()).sum(dim=-1) > 0.1).float()
+            else:
+                z = torch.zeros((n_rows,), dtype=torch.float32, device=dev)
+                own_back_build_vuln = ene_back_build_vuln = push_advance_diff = z
+                unans_air_hand_diff = unans_tank_hand_diff = unans_swarm_hand_diff = z
+                ene_combat_m = own_scar_m = z
+
+            has_t = h[:, self.own_king_mhp_col] > 1e-6
+            any_dmg = ((ol < 0.999) | (or_ < 0.999) | (ok < 0.999) | (el < 0.999) | (er < 0.999) | (ek < 0.999)).float()
+            time_ramp_m = ((t_sec - 12.0) / 12.0).clamp(0.0, 1.0)
+            tac_act = torch.maximum(
+                time_ramp_m,
+                (
+                    any_dmg
+                    + ene_combat_m
+                    + own_scar_m
+                    + (sb_53[:, 27].abs() > 1e-4).float()
+                    + (sb_53[:, 28].abs() > 1e-4).float()
+                    + ((sb_53[:, 46] > 1e-4) | (sb_53[:, 47] > 1e-4)).float()
+                    + (sb_53[:, 51].abs() > 1e-4).float()
+                    + ((sb_53[:, 49].abs() > 1e-4) | (sb_53[:, 50].abs() > 1e-4)).float()
+                ).clamp(0.0, 1.0),
+            )
+            tac_gate_mid = torch.where(has_t, tac_act, torch.ones_like(tac_act))
+
+            ramp_to_2x = ((t_sec - 60.0) / 60.0).clamp(0.0, 1.0)
+            ramp_to_3x = ((t_sec - 180.0) / 60.0).clamp(0.0, 1.0)
+            own_cost_c = (own_avg_cost - 0.38) * 2.5
+            deck_cost_diff = ((own_avg_cost - ene_avg_cost) * 2.5) * p_pres
+            deck_cost_x_regime = deck_cost_diff * (0.6 * ramp_to_2x + 0.6 * is_2x + 1.0 * is_3x - 0.25 * (1.0 - ramp_to_2x))
+            bilat_air_deck_diff = ((od_fly - 0.7 * ed_aa) - (ed_fly - 0.7 * od_aa)) * p_pres
+            bilat_hand_aa_diff = (oh_aa - eh_aa * p_pres) * tac_gate_mid
+            bilat_hand_sp_diff = (oh_sp - eh_sp * p_pres) * tac_gate_mid
+            bilat_hand_dps_diff = (oh_dps - eh_dps * p_pres) * tac_gate_mid
+            spell_exec_own = F.relu(0.32 - ene_alive_min) * (0.5 * od_spell + 0.5 * oh_spell) * 3.0
+            spell_exec_ene = F.relu(0.32 - own_alive_min) * (0.5 * ed_spell + 0.5 * eh_spell) * p_pres * 3.0
+            spell_exec_diff = spell_exec_own - spell_exec_ene
+            lane_build_vuln_diff = (own_back_build_vuln - ene_back_build_vuln) / 2.0
+            pump_safe_diff = own_pump_hp * (1.0 - 0.65 * eh_big_spell * p_pres) - ene_pump_hp * (1.0 - 0.65 * oh_big_spell)
+            mid_window = ((t_sec >= 50.0) & (t_sec <= 140.0)).float()
+            mid_tempo_lead = mid_window * (net_wealth_diff + 0.5 * tot_hp_diff)
+
+            return torch.stack(
+                (
+                    ramp_to_2x, ramp_to_3x, own_cost_c, deck_cost_diff, deck_cost_x_regime,
+                    bilat_air_deck_diff, bilat_hand_aa_diff, bilat_hand_sp_diff, bilat_hand_dps_diff,
+                    spell_exec_own, spell_exec_diff,
+                    own_back_build_vuln / 2.0, ene_back_build_vuln / 2.0, lane_build_vuln_diff,
+                    push_advance_diff, unans_air_hand_diff, unans_tank_hand_diff, unans_swarm_hand_diff,
+                    pump_safe_diff, mid_tempo_lead,
+                ),
+                dim=-1,
+            )
+
+    def extract_all_features(
+        self,
+        flat_header: torch.Tensor,
+        enemy_priv_flat: torch.Tensor | None = None,
+        priv_scale_flat: torch.Tensor | None = None,
+        opp_ctx_flat: torch.Tensor | None = None,
+        *,
+        tower_phi_weights: tuple[float, float, float] = (0.15, 0.20, 0.15),
+        flat_entities: torch.Tensor | None = None,
+        flat_entity_mask: torch.Tensor | None = None,
+        cmh_val_delta: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Deterministically extract `(sb_53, mid_20, tac_gate, phi_tower)` in FP32 (zero trainable parameters)."""
+        sb, phi = self.extract_scoreboard_and_phi(
+            flat_header,
+            enemy_priv_flat,
+            priv_scale_flat,
+            opp_ctx_flat,
+            tower_phi_weights=tower_phi_weights,
+            flat_entities=flat_entities,
+            flat_entity_mask=flat_entity_mask,
+            cmh_val_delta=cmh_val_delta,
+        )
+        mid_20 = self.extract_mid_20(
+            sb, flat_header, enemy_priv_flat, priv_scale_flat, flat_entities, flat_entity_mask
+        )
+        with torch.autocast(device_type=flat_header.device.type, enabled=False):
+            if self._has_schema:
+                h_f = flat_header.float()
+                has_t = h_f[:, self.own_king_mhp_col] > 1e-6
+                t_sec = h_f[:, self.time_ms_col].clamp(0.0, 1.0) * 360.0
+                time_ramp = ((t_sec - 12.0) / 12.0).clamp(0.0, 1.0)
+                ene_combat_g = torch.zeros_like(time_ramp)
+                own_scar_g = torch.zeros_like(time_ramp)
+                if (
+                    flat_entities is not None
+                    and flat_entity_mask is not None
+                    and self._has_entity_schema
+                    and flat_entities.shape[1] > 0
+                ):
+                    mb = flat_entity_mask.bool()
+                    mf = mb.float()
+                    ef = flat_entities.float()
+                    raw_r = ef[..., self.e_row_idx]
+                    eids = torch.where(mb & (raw_r >= 0.0), (raw_r * self.vocab_size).round().long() + 1, 0).clamp(0, self.vocab_size)
+                    is_p = (self.unit_physics[eids, 11] > 0.5).float() * mf
+                    kid = (ef[..., self.e_kind_idx] * 8.0).round().long()
+                    sid = (ef[..., self.e_side_idx] * 2.0).round().long()
+                    hpc = ef[..., self.e_hp_idx].clamp_min(0.0)
+                    if self.e_shield_idx >= 0:
+                        hpc = hpc + ef[..., self.e_shield_idx].clamp_min(0.0)
+                    hpf = (hpc / ef[..., self.e_mhp_idx].clamp_min(1e-4)).clamp(0.0, 1.5)
+                    ac = mb & (kid == 1) & (hpc > 0.0)
+                    ene_combat_g = (((ac & (sid == 1)).float() * (1.0 - is_p)).sum(dim=-1) > 0.5).float()
+                    own_scar_g = (((ac & (sid == 0)).float() * (1.0 - is_p) * (hpf < 0.99).float()).sum(dim=-1) > 0.1).float()
+                any_dmg = (
+                    (sb[:, 0] < 0.999)
+                    | (sb[:, 1] < 0.999)
+                    | (sb[:, 2] < 0.999)
+                    | (sb[:, 3] < 0.999)
+                    | (sb[:, 4] < 0.999)
+                    | (sb[:, 5] < 0.999)
+                ).float()
+                tac_act = torch.maximum(
+                    time_ramp,
+                    (
+                        any_dmg
+                        + ene_combat_g
+                        + own_scar_g
+                        + (sb[:, 27].abs() > 1e-4).float()
+                        + (sb[:, 28].abs() > 1e-4).float()
+                        + ((sb[:, 46] > 1e-4) | (sb[:, 47] > 1e-4)).float()
+                        + (sb[:, 51].abs() > 1e-4).float()
+                        + ((sb[:, 49].abs() > 1e-4) | (sb[:, 50].abs() > 1e-4)).float()
+                    ).clamp(0.0, 1.0),
+                )
+                tac_gate = torch.where(has_t, tac_act, torch.ones_like(tac_act))
+            else:
+                tac_gate = torch.ones((sb.shape[0],), dtype=torch.float32, device=sb.device)
+        return sb, mid_20, tac_gate, phi
+
+    def forward_from_extracted(
+        self,
+        context_flat: torch.Tensor,
+        sb: torch.Tensor,
+        mid_20: torch.Tensor,
+        tac_gate: torch.Tensor,
+        phi: torch.Tensor,
+        *,
+        real_frames: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Run all trainable Stage-1 (`SB53 + mid_20`) & Stage-2 (`BN48`) layers on pre-extracted FP32 features."""
+        if self.bin_centers.device != context_flat.device or float(self.unit_worth.max().item()) == 0.0:
+            self.init_nonpersistent_buffers(context_flat.device)
+        with torch.autocast(device_type=context_flat.device.type, enabled=False):
+            sb_f = sb.float()
+            mid_f = mid_20.float()
+            tg_f = tac_gate.float()
+            phi_f = phi.float()
+            mid_delta = self.mid20_skip(mid_f).float() + self.mid20_mlp(mid_f).float()
+            macro_logits = self.macro_mlp(sb_f).float() + self.scoreboard_logits(sb_f).float() + mid_delta
+            ctx_b = self.ctx_bottleneck(context_flat.float())
+            micro_h = self.trunk_mlp(torch.cat((ctx_b, sb_f), dim=-1))
+            micro_logits = self.logits_long(micro_h).float() * tg_f[:, None]
+            total_logits = macro_logits.detach() + micro_logits
+
+            probs = torch.softmax(total_logits, dim=-1)
+            v_res = (probs * self.bin_centers[None, :]).sum(dim=-1)
+            v_short_res = (
+                self.v_short_macro(sb_f).squeeze(-1).float()
+                + self.v_short_head(micro_h).squeeze(-1).float() * tg_f
+            )
+            v_long = v_res - phi_f
+            v_short = v_short_res - phi_f
+            if real_frames is not None:
+                rf = real_frames.bool()
+                v_long = v_long.masked_fill(~rf, 0.0)
+                v_short = v_short.masked_fill(~rf, 0.0)
+                phi_f = phi_f.masked_fill(~rf, 0.0)
+            packed_logits = torch.cat((macro_logits, total_logits, micro_logits), dim=-1)
+            return v_long, packed_logits, phi_f, v_short
 
     def forward(
         self,
@@ -527,7 +979,7 @@ class CriticDualDistributionalHead(nn.Module):
         """Return `(v_long [N], packed_logits [N, 243], phi_tower [N], v_short [N])` in FP32."""
         if self.bin_centers.device != context_flat.device or float(self.unit_worth.max().item()) == 0.0:
             self.init_nonpersistent_buffers(context_flat.device)
-        sb, phi = self.extract_scoreboard_and_phi(
+        sb, mid_20, tac_gate, phi = self.extract_all_features(
             flat_header,
             enemy_priv_flat,
             priv_scale_flat,
@@ -537,49 +989,7 @@ class CriticDualDistributionalHead(nn.Module):
             flat_entity_mask=flat_entity_mask,
             cmh_val_delta=cmh_val_delta,
         )
-        with torch.autocast(device_type=context_flat.device.type, enabled=False):
-            if self._has_schema:
-                has_t = flat_header[:, self.own_king_mhp_col].float() > 1e-6
-                any_dmg = (
-                    (sb[:, 0] < 0.999)
-                    | (sb[:, 1] < 0.999)
-                    | (sb[:, 2] < 0.999)
-                    | (sb[:, 3] < 0.999)
-                    | (sb[:, 4] < 0.999)
-                    | (sb[:, 5] < 0.999)
-                ).float()
-                tac_act = (
-                    any_dmg
-                    + (sb[:, 27].abs() > 1e-4).float()
-                    + (sb[:, 28].abs() > 1e-4).float()
-                    + ((sb[:, 46] > 1e-4) | (sb[:, 47] > 1e-4)).float()
-                    + (sb[:, 51].abs() > 1e-4).float()
-                    + ((sb[:, 49].abs() > 1e-4) | (sb[:, 50].abs() > 1e-4)).float()
-                ).clamp(0.0, 1.0)
-                tac_gate = torch.where(has_t, tac_act, torch.ones_like(tac_act))
-            else:
-                tac_gate = torch.ones((sb.shape[0],), dtype=torch.float32, device=sb.device)
-            macro_logits = self.macro_mlp(sb).float() + self.scoreboard_logits(sb).float()
-            ctx_b = self.ctx_bottleneck(context_flat.float())
-            micro_h = self.trunk_mlp(torch.cat((ctx_b, sb), dim=-1))
-            micro_logits = self.logits_long(micro_h).float() * tac_gate[:, None]
-            total_logits = macro_logits.detach() + micro_logits
-
-            probs = torch.softmax(total_logits, dim=-1)
-            v_res = (probs * self.bin_centers[None, :]).sum(dim=-1)
-            v_short_res = (
-                self.v_short_macro(sb).squeeze(-1).float()
-                + self.v_short_head(micro_h).squeeze(-1).float() * tac_gate
-            )
-            v_long = v_res - phi
-            v_short = v_short_res - phi
-            if real_frames is not None:
-                rf = real_frames.bool()
-                v_long = v_long.masked_fill(~rf, 0.0)
-                v_short = v_short.masked_fill(~rf, 0.0)
-                phi = phi.masked_fill(~rf, 0.0)
-            packed_logits = torch.cat((macro_logits, total_logits, micro_logits), dim=-1)
-            return v_long, packed_logits, phi, v_short
+        return self.forward_from_extracted(context_flat, sb, mid_20, tac_gate, phi, real_frames=real_frames)
 
     def hl_gauss_targets(self, residual_targets: torch.Tensor) -> torch.Tensor:
         """Convert scalar residual targets `[M]` into Gaussian-smoothed 81-bin targets `[M, 81]`."""
@@ -609,7 +1019,7 @@ class CriticDualDistributionalHead(nn.Module):
         target_long: torch.Tensor,
         target_short: torch.Tensor | None = None,
         *,
-        mse_anchor_coef: float = 0.25,
+        mse_anchor_coef: float = 0.35,
         short_coef: float = 0.25,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Compute Orthogonalized Two-Stage HL-Gauss + Micro-Residual Shrinkage + JueWu Short-Horizon loss."""

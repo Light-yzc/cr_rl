@@ -12,6 +12,7 @@ import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint as activation_checkpoint
 
 from .closed_loop_head import CriticOmniscientMatchupHead
+from .critic_multitask import MultiHeadDecomposedValueHead
 from .critic_value_head import CriticDualDistributionalHead
 from .policy import ActorCritic, HistoryEncoder, ModelConfig, spatial_features
 from .rollout_frame_graph import RolloutFrameGraphs
@@ -310,7 +311,13 @@ class StateActorCritic(_RecurrentStateMixin, ActorCritic):
                     logits = self._activation_forward(self.placement_logits,context[rows],token[rows],flat_m[rows],card_features[rows])
                 tiles = tiles.index_copy(0,rows,logits.float())
         tiles = tiles + z_coarse
-        logp = self._joint_log_probs(cards,tiles,legal, hand_present_mask=(hands >= 0) if self.cfg.reserve_to_wait else None).reshape(batch,steps,-1)
+        logp = self._joint_log_probs(
+            cards,
+            tiles,
+            legal,
+            hand_present_mask=(hands >= 0) if self.cfg.reserve_to_wait else None,
+            detach_reserved=bool(getattr(self, "detach_reserved_in_wait", False)),
+        ).reshape(batch, steps, -1)
         value = (self.critic(context).squeeze(-1).reshape(batch,steps) if compute_value
                  else context.new_zeros(batch,steps))
         return (logp[0],value[0],memory) if single else (logp,value,memory)
@@ -402,9 +409,12 @@ class StateActorCritic(_RecurrentStateMixin, ActorCritic):
         card_legal = torch.cat((legal[:, :1], slot_any, legal[:, 2305:2307]), dim=-1)
         if self.cfg.reserve_to_wait:
             present = hands >= 0
+            reserved = present & (~slot_any) & legal[:, :1]
+            if getattr(self, "detach_reserved_in_wait", False) and torch.is_grad_enabled():
+                slots_eff = torch.where(reserved, slots.detach(), slots)
+                cards = torch.cat((wait, slots_eff, self.ability_actor(context).float()), -1).float()
             compete = torch.cat((legal[:, :1], (present & legal[:, :1]) | slot_any, legal[:, 2305:2307]), dim=-1)
             card_logp = torch.log_softmax(cards.masked_fill(~compete, -1e9), dim=-1)
-            reserved = present & (~slot_any) & legal[:, :1]
             wait_lp = torch.cat(
                 (card_logp[:, :1], card_logp[:, 1:5].masked_fill(~reserved, float("-inf"))), dim=-1
             ).logsumexp(-1, keepdim=True)
@@ -1048,10 +1058,37 @@ class StateValueNetwork(_RecurrentStateMixin, HistoryEncoder):
         )
         self.critic_matchup_head = CriticOmniscientMatchupHead(cfg)
         self.critic_dual_head = CriticDualDistributionalHead(cfg)
+        self.critic_multi_head = MultiHeadDecomposedValueHead(cfg.temporal_dim, scoreboard_dim=73)
         self.tower_phi_weights: tuple[float, float, float] = (0.0, 0.0, 0.0)
         self.use_dual_distributional_head: bool = True
+        self.use_multi_head_critic: bool = False
         self.privileged_dropout: float = 0.0
         self.freeze_encoder_for_dual_head: bool = False
+
+    def set_unfreeze_top_backbone_for_multi_head(self, top_temporal_layers: int = 4) -> None:
+        """Enable Scheme-2 Multi-Head Critic with unfrozen frame + top-K temporal + privileged backbone."""
+        self.use_multi_head_critic = True
+        self.freeze_encoder_for_dual_head = False
+        self.gradient_checkpointing = True
+        n_layers = len(self.temporal.blocks) if hasattr(self.temporal, "blocks") else 0
+        top_prefixes = tuple(
+            f"temporal.blocks.{i}." for i in range(max(0, n_layers - int(top_temporal_layers)), n_layers)
+        )
+        for name, param in self.named_parameters():
+            trainable = (
+                name.startswith((
+                    "critic_multi_head.",
+                    "frame.",
+                    "to_temporal.",
+                    "privileged_encoder.",
+                    "opp_context_encoder.",
+                    "critic_matchup_head.",
+                    "temporal.final_norm.",
+                ))
+                or name.startswith(top_prefixes)
+            )
+            param.requires_grad_(trainable)
+        self.train(self.training)
 
     def set_freeze_encoder_for_dual_head(self, freeze: bool) -> None:
         """Freeze the 183M deck-ID-bearing spatial/temporal encoder & matchup head while keeping dual head trainable."""
@@ -1088,14 +1125,19 @@ class StateValueNetwork(_RecurrentStateMixin, HistoryEncoder):
         miss_priv = not any(k.startswith("privileged_encoder.") for k in state_dict)
         miss_opp = not any(k.startswith("opp_context_encoder.") for k in state_dict)
         miss_cmh = not any(k.startswith("critic_matchup_head.") for k in state_dict)
+        miss_mh = not any(k.startswith("critic_multi_head.") for k in state_dict)
         dual_own_keys = [k for k in own_sd if k.startswith("critic_dual_head.")]
         dual_shape_mismatch = any(
             k.startswith("critic_dual_head.") and (k not in own_sd or state_dict[k].shape != own_sd[k].shape)
             for k in list(state_dict.keys())
         )
         miss_dual = dual_shape_mismatch or any(k not in state_dict for k in dual_own_keys)
-        if miss_priv or miss_opp or miss_cmh or miss_dual:
+        if miss_priv or miss_opp or miss_cmh or miss_dual or miss_mh:
             state_dict = dict(state_dict)
+            if miss_mh:
+                state_dict.update(
+                    {k: v for k, v in self.state_dict().items() if k.startswith("critic_multi_head.")}
+                )
             if miss_priv:
                 self._reset_privileged_encoder()
                 state_dict.update(
@@ -1120,9 +1162,16 @@ class StateValueNetwork(_RecurrentStateMixin, HistoryEncoder):
                         {k: v for k, v in self.state_dict().items() if k.startswith("critic_dual_head.")}
                     )
                 else:
+                    if hasattr(self.critic_dual_head, "reset_v19_mid_parameters"):
+                        self.critic_dual_head.reset_v19_mid_parameters()
+                        own_sd = self.state_dict()
                     for k in dual_own_keys:
                         if k not in state_dict:
-                            state_dict[k] = torch.zeros_like(own_sd[k])
+                            state_dict[k] = (
+                                own_sd[k].clone()
+                                if k.startswith(("critic_dual_head.mid20_skip.", "critic_dual_head.mid20_mlp."))
+                                else torch.zeros_like(own_sd[k])
+                            )
         return super().load_state_dict(state_dict, strict=strict, assign=assign)
 
     def _encode_enemy_priv(self, enemy_priv: torch.Tensor, target_dtype: torch.dtype) -> torch.Tensor:
@@ -1175,7 +1224,7 @@ class StateValueNetwork(_RecurrentStateMixin, HistoryEncoder):
         copied = {
             k: source[k]
             for k in own
-            if not k.startswith(("critic.", "privileged_encoder.", "opp_context_encoder.", "critic_matchup_head.", "critic_dual_head."))
+            if not k.startswith(("critic.", "privileged_encoder.", "opp_context_encoder.", "critic_matchup_head.", "critic_dual_head.", "critic_multi_head."))
             and k in source
             and source[k].shape == own[k].shape
         }
@@ -1202,8 +1251,10 @@ class StateValueNetwork(_RecurrentStateMixin, HistoryEncoder):
         enemy_priv=None,
         opp_context=None,
         return_aux: bool = False,
+        return_multi_head: bool = False,
     ):
-        use_dual = bool(getattr(self, "use_dual_distributional_head", True) and hasattr(self, "critic_dual_head"))
+        use_mh = bool(getattr(self, "use_multi_head_critic", False) and hasattr(self, "critic_multi_head"))
+        use_dual = bool((not use_mh) and getattr(self, "use_dual_distributional_head", True) and hasattr(self, "critic_dual_head"))
         freeze_enc = bool(use_dual and getattr(self, "freeze_encoder_for_dual_head", False))
         with torch.no_grad() if freeze_enc else nullcontext():
             context, token, flat_e, flat_m, memory, batch, steps, single, real_frames = self._encode_state_sequence(
@@ -1262,6 +1313,33 @@ class StateValueNetwork(_RecurrentStateMixin, HistoryEncoder):
                     opp_delta = opp_delta.masked_fill(~real_frames[:, None], 0)
                 context = context + opp_delta
 
+        if use_mh:
+            with torch.no_grad():
+                sb_m, mid_m, _, _ = self.critic_dual_head.extract_all_features(
+                    flat_h,
+                    ep_flat,
+                    priv_scale_flat,
+                    opp_ctx_flat,
+                    tower_phi_weights=getattr(self, "tower_phi_weights", (0.0, 0.0, 0.0)),
+                    flat_entities=flat_e,
+                    flat_entity_mask=flat_m,
+                    cmh_val_delta=cmh_val_delta.detach(),
+                )
+                sb73_m = torch.cat((sb_m, mid_m), dim=-1)
+            ch_flat = self.critic_multi_head(context, sb73_m)
+            if real_frames is not None:
+                rf = real_frames.bool()
+                ch_flat = {k: v.masked_fill(~rf, 0.0) for k, v in ch_flat.items()}
+            ch_bt = {k: v.reshape(batch, steps) for k, v in ch_flat.items()}
+            if return_multi_head:
+                out_mh = {k: v[0] for k, v in ch_bt.items()} if single else ch_bt
+                return out_mh, memory
+            value = (ch_bt["win"] + ch_bt["tower"]).float()
+            if return_aux:
+                v_out = value[0] if single else value
+                return (v_out, None, None, None), memory
+            return (value[0], memory) if single else (value, memory)
+
         if use_dual:
             v_long_f, logits_f, phi_f, v_short_f = self.critic_dual_head(
                 context.detach() if freeze_enc else context,
@@ -1291,6 +1369,95 @@ class StateValueNetwork(_RecurrentStateMixin, HistoryEncoder):
             v_out = value[0] if single else value
             return (v_out, None, None, None), memory
         return (value[0], memory) if single else (value, memory)
+
+    @torch.no_grad()
+    def extract_frozen_dual_head_features(
+        self,
+        header,
+        entities,
+        entity_mask,
+        *,
+        val_mask: torch.Tensor,
+        state=None,
+        time_mask=None,
+        enemy_priv=None,
+        opp_context=None,
+    ):
+        """Extract `(ctx_fp16, sb_53, mid_20, tac_gate, phi, next_memory)` for valid rows under frozen encoder."""
+        context, token, flat_e, flat_m, memory, batch, steps, single, real_frames = self._encode_state_sequence(
+            header, entities, entity_mask, state=state, time_mask=time_mask, need_tokens=True
+        )
+        priv_scale_flat = None
+        ep_flat = None
+        if enemy_priv is not None:
+            ep_3d = enemy_priv.unsqueeze(0) if enemy_priv.ndim == 2 else enemy_priv
+            ep_flat = ep_3d.reshape(batch * steps, -1)
+            priv_delta = self._encode_enemy_priv(ep_3d, context.dtype).reshape(batch * steps, -1)
+            if real_frames is not None:
+                priv_delta = priv_delta.masked_fill(~real_frames[:, None], 0)
+            priv_scale_flat = context.new_ones((batch * steps,), dtype=torch.float32)
+            context = context + priv_delta
+        flat_h = (header[None] if single else header).reshape(batch * steps, -1)
+        cat_embs = getattr(self.frame, "category_embeddings", None)
+        row_emb = cat_embs["row"] if cat_embs is not None and "row" in cat_embs else None
+        cmh_ctx_delta, cmh_val_delta = self.critic_matchup_head.forward_microbatched(
+            flat_h,
+            flat_e,
+            flat_m,
+            token,
+            row_emb,
+            enemy_priv_flat=ep_flat,
+            priv_scale_flat=priv_scale_flat,
+            real_frames=real_frames,
+            chunk_size=self.frame_microbatch,
+        )
+        if real_frames is not None:
+            rf_b = real_frames.bool()
+            cmh_ctx_delta = cmh_ctx_delta.masked_fill(~rf_b[:, None], 0)
+            cmh_val_delta = cmh_val_delta.masked_fill(~rf_b, 0)
+        context = context + cmh_ctx_delta.to(context.dtype)
+        opp_ctx_flat = None
+        if opp_context is not None:
+            opp_ctx = opp_context.to(device=context.device, dtype=self.opp_context_encoder[0].weight.dtype)
+            if opp_ctx.ndim == 1:
+                opp_ctx = opp_ctx.unsqueeze(0)
+            if opp_ctx.ndim == 2:
+                opp_ctx = opp_ctx.unsqueeze(1).expand(batch, steps, -1)
+            elif opp_ctx.ndim == 3 and opp_ctx.shape[1] == 1:
+                opp_ctx = opp_ctx.expand(batch, steps, -1)
+            opp_ctx_flat = opp_ctx.reshape(batch * steps, -1).float()
+            opp_delta = self.opp_context_encoder(opp_ctx).to(context.dtype).reshape(batch * steps, -1)
+            if real_frames is not None:
+                opp_delta = opp_delta.masked_fill(~real_frames[:, None], 0)
+            context = context + opp_delta
+
+        sel = val_mask.reshape(-1).bool()
+        if real_frames is not None:
+            sel = sel & real_frames.bool()
+        if not bool(sel.any()):
+            return None, None, None, None, None, None, memory
+
+        sb, mid_20, tac_gate, phi = self.critic_dual_head.extract_all_features(
+            flat_h[sel],
+            ep_flat[sel] if ep_flat is not None else None,
+            priv_scale_flat[sel] if priv_scale_flat is not None else None,
+            opp_ctx_flat[sel] if opp_ctx_flat is not None else None,
+            tower_phi_weights=getattr(self, "tower_phi_weights", (0.0, 0.0, 0.0)),
+            flat_entities=flat_e[sel] if flat_e is not None else None,
+            flat_entity_mask=flat_m[sel] if flat_m is not None else None,
+            cmh_val_delta=cmh_val_delta[sel],
+        )
+        ctx_dtype = torch.float16 if context.device.type == "cuda" else torch.float32
+        sel_out = sel.reshape(batch, steps)[0] if single else sel.reshape(batch, steps)
+        return (
+            context[sel].detach().to(ctx_dtype),
+            sb.detach(),
+            mid_20.detach(),
+            tac_gate.detach(),
+            phi.detach(),
+            sel_out,
+            memory,
+        )
 
     def step(self, header, entities, entity_mask, *, state=None, enemy_priv=None, opp_context=None):
         ep = enemy_priv[:, None] if enemy_priv is not None else None
@@ -1367,6 +1534,11 @@ def state_value_model_from_checkpoint(checkpoint, device="cpu"):
     if not any(k.startswith("critic_matchup_head.") for k in state_dict):
         critic.critic_matchup_head.reset_zero_residual_parameters()
         state_dict.update({k: v for k, v in critic.state_dict().items() if k.startswith("critic_matchup_head.")})
+    if not any(k.startswith("critic_multi_head.") for k in state_dict):
+        for m in critic.critic_multi_head.modules():
+            if hasattr(m, "reset_parameters"):
+                m.reset_parameters()
+        state_dict.update({k: v for k, v in critic.state_dict().items() if k.startswith("critic_multi_head.")})
     own_c_sd = critic.state_dict()
     dual_own_c = [k for k in own_c_sd if k.startswith("critic_dual_head.")]
     dual_c_mismatch = any(
@@ -1379,9 +1551,16 @@ def state_value_model_from_checkpoint(checkpoint, device="cpu"):
         critic.critic_dual_head.reset_zero_residual_parameters()
         state_dict.update({k: v for k, v in critic.state_dict().items() if k.startswith("critic_dual_head.")})
     elif any(k not in state_dict for k in dual_own_c):
+        if hasattr(critic.critic_dual_head, "reset_v19_mid_parameters"):
+            critic.critic_dual_head.reset_v19_mid_parameters()
+            own_c_sd = critic.state_dict()
         for k in dual_own_c:
             if k not in state_dict:
-                state_dict[k] = torch.zeros_like(own_c_sd[k])
+                state_dict[k] = (
+                    own_c_sd[k].clone()
+                    if k.startswith(("critic_dual_head.mid20_skip.", "critic_dual_head.mid20_mlp."))
+                    else torch.zeros_like(own_c_sd[k])
+                )
     critic.load_state_dict(state_dict, strict=True)
     return critic
 

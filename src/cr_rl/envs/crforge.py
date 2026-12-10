@@ -334,13 +334,31 @@ class IndependentBattles:
                 towers=None if towers is None else towers[index],
             )
 
-    def reset_env(self, index, seed, deck0=None, deck1=None, slots0=None, slots1=None, towers=None, hand_order=None):
+    def reset_env(
+        self,
+        index,
+        seed,
+        deck0=None,
+        deck1=None,
+        slots0=None,
+        slots1=None,
+        towers=None,
+        hand_order=None,
+        side_levels=None,
+    ):
         if towers is not None:
             if not hasattr(self.lanes[index], "set_towers"):
                 raise RuntimeError("Simulator lane does not support explicit set_towers")
             self.lanes[index].set_towers(0, towers[0], towers[1])
         elif hasattr(self.lanes[index], "set_towers"):
             self.lanes[index].set_towers(0, "King_PrincessTowers", "King_PrincessTowers")
+        if side_levels is not None:
+            if not hasattr(self.lanes[index], "set_side_levels"):
+                raise RuntimeError("Simulator lane does not support explicit set_side_levels")
+            l0, l1, tl0, tl1 = side_levels
+            self.lanes[index].set_side_levels(0, l0, l1, int(tl0), int(tl1))
+        elif hasattr(self.lanes[index], "set_side_levels"):
+            self.lanes[index].set_side_levels(0, None, None, -1, -1)
         if hand_order is not None and hasattr(self.lanes[index], "set_hand_order"):
             self.lanes[index].set_hand_order(0, hand_order[0], hand_order[1])
         elif hasattr(self.lanes[index], "set_hand_order"):

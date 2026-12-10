@@ -396,9 +396,269 @@ def test_legacy_critic_migration_layered_optimizer_and_replay_ppo():
         critic_extra_segments=[replay_seg],
     )
     assert out_frozen["critic_steps"] > 0
+    # Verify `_frozen_dual_cache` was populated on complete-MC segments and survives in-place slab overwrites!
+    assert segs[0].get("_frozen_dual_cache") is not None
+    cached_replay_entry = {
+        "raw_obs": np.empty((0, schema.seat_ints), dtype=np.int32),
+        "critic_mask": np.ones((int(segs[0]["_frozen_dual_cache"][0].shape[0]),), dtype=bool),
+        "_frozen_dual_cache": segs[0].pop("_frozen_dual_cache"),
+    }
+    # Simulate `self._wave_slab` overwriting `segs[0]["raw_obs"]` in-place on the next wave
+    segs[0]["raw_obs"][:] = 0
+    out_frozen_rep = optimize_state_separate(
+        actor,
+        critic,
+        actor,
+        a_opt,
+        c_opt6_reloaded,
+        adapter,
+        segs[1:],
+        ppo_cfg,
+        rng=np.random.default_rng(2),
+        actor_device=dev,
+        critic_device=dev,
+        actor_enabled=False,
+        critic_extra_segments=[cached_replay_entry],
+    )
+    assert out_frozen_rep["critic_steps"] > 0
+    assert out_frozen_rep["critic_samples"] == (16 * 2 + 16) * ppo_cfg.critic_epochs
     for k, prev in enc_before.items():
         assert torch.equal(critic.state_dict()[k], prev), f"Frozen encoder tensor mutated: {k}"
     assert any(
         not torch.equal(critic.state_dict()[k], prev)
         for k, prev in dual_before.items()
     ), "Dual head parameters did not update under frozen encoder mode"
+
+    # Verify exact-layout resume updates dual_head_lr_scale (e.g. cold-init 200x -> steady-state 45x)
+    saved_opt_200 = c_opt6_reloaded.state_dict()
+    c_groups_45 = _build_critic_param_groups(
+        critic,
+        1.0e-6,
+        head_lr_scale=15.0,
+        trunk_weight_decay=0.03,
+        head_weight_decay=0.04,
+        dual_head_lr_scale=45.0,
+    )
+    c_opt_45 = torch.optim.AdamW(c_groups_45, lr=1.0e-6)
+    restore_critic_optimizer(c_opt_45, saved_opt_200, critic)
+    override_resume_rates(a_opt, c_opt_45, None, 1.0e-6)
+    assert [round(g["lr"], 10) for g in c_opt_45.param_groups] == [
+        1.0e-6,
+        1.0e-6,
+        1.5e-5,
+        1.5e-5,
+        4.5e-5,
+        4.5e-5,
+    ]
+
+
+def test_v19_zero_residual_migration_mid20_conservation_and_calib_metrics():
+    from cr_rl.data.observations import CrForgeObservationAdapter
+
+    schema = _MockSchema()
+    adapter = CrForgeObservationAdapter(schema, vocabulary_size=1466, entity_bucket=0)
+    cfg = ModelConfig(
+        entity_layers=1,
+        entity_dim=32,
+        entity_heads=4,
+        temporal_layers=2,
+        temporal_dim=64,
+        temporal_heads=4,
+        header_dim=S.HEADER_INTS,
+        entity_feature_dim=S.ENTITY_INTS,
+        representation_version=2,
+        entity_fields=schema.entity_fields,
+        header_fields=schema.header_fields,
+    )
+    tcfg = StateTemporalConfig(width=64, heads=4, kv_heads=2, head_dim=16, pattern=("kda", "gqa"))
+    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    critic_ref = StateValueNetwork(cfg, tcfg, decision_ticks=8).to(dev)
+    critic_ref.tower_phi_weights = (0.15, 0.20, 0.15)
+    # Give V18 layers non-trivial trained weights while keeping V19 mid20 zero-output
+    with torch.no_grad():
+        critic_ref.critic_dual_head.scoreboard_logits.weight.normal_(0.0, 0.05)
+        critic_ref.critic_dual_head.logits_long.weight.normal_(0.0, 0.05)
+        critic_ref.critic_dual_head.reset_v19_mid_parameters()
+    critic_ref.eval()
+
+    # Strip `mid20_*` keys to simulate resuming a live V18 checkpoint + V18 6-group optimizer
+    v18_prefixes = ("critic_dual_head.mid20_skip.", "critic_dual_head.mid20_mlp.")
+    v18_sd = {k: v.detach().cpu().clone() for k, v in critic_ref.state_dict().items() if not k.startswith(v18_prefixes)}
+    v18_params = [p for n, p in critic_ref.named_parameters() if not n.startswith(v18_prefixes)]
+    v18_opt = torch.optim.AdamW(v18_params, lr=1e-5)
+    for p in v18_params[:4]:
+        p.grad = torch.ones_like(p) * 0.01
+    v18_opt.step()
+    v18_opt_sd = v18_opt.state_dict()
+
+    ckpt_v18 = {
+        "model_architecture_version": 3,
+        "decision_ticks": 8,
+        "critic_config": cfg.__dict__,
+        "temporal_config": tcfg.__dict__,
+        "critic": v18_sd,
+    }
+    critic_v19 = state_value_model_from_checkpoint(ckpt_v18, device=dev)
+    critic_v19.tower_phi_weights = (0.15, 0.20, 0.15)
+    critic_v19.eval()
+
+    # Hidden projection of mid20_mlp must be symmetry-broken (!= 0), while output projections are exact 0
+    assert float(critic_v19.critic_dual_head.mid20_mlp[1].weight.abs().max().item()) > 1e-4
+    assert float(critic_v19.critic_dual_head.mid20_mlp[4].weight.abs().max().item()) == 0.0
+    assert float(critic_v19.critic_dual_head.mid20_skip.weight.abs().max().item()) == 0.0
+
+    # Calm opening states (t=4s, 4e vs 6e): mid_20 is 100% invariant to bar elixir, and V19 == V18 bit-for-bit!
+    raw2 = np.zeros((2, 1, schema.seat_ints), dtype=np.int32)
+    raw2[0, 0, S.H_ELIXIR] = 40000
+    raw2[1, 0, S.H_ELIXIR] = 60000
+    raw2[:, 0, S.H_TIME_MS] = 4000
+    raw2[:, 0, S.H_HAND_CARD : S.H_HAND_CARD + 4] = [12, 34, 56, 78]
+    raw2[:, 0, S.H_DECK : S.H_DECK + 8] = [12, 34, 56, 78, 90, 102, 114, 126]
+    for k in range(0, 12, 2):
+        mhp = 4837 if k in (0, 6) else 3041
+        raw2[:, 0, S.H_TOWERS + k : S.H_TOWERS + k + 2] = [mhp, mhp]
+    h_np, e_np, m_np = adapter(raw2)
+    ht = torch.as_tensor(h_np, device=dev)
+    et = torch.as_tensor(e_np, device=dev)
+    mt = torch.as_tensor(m_np, device=dev)
+    ep = torch.zeros((2, 1, 24), dtype=torch.int32, device=dev)
+    ep[:, :, 0] = 50000
+    ep[:, :, 3:7] = torch.tensor([15, 25, 35, 45], dtype=torch.int32, device=dev)
+    ep[:, :, 8:16] = torch.tensor([15, 25, 35, 45, 55, 65, 75, 85], dtype=torch.int32, device=dev)
+
+    with torch.no_grad():
+        v_ref, _ = critic_ref.forward_state(ht, et, mt, enemy_priv=ep)
+        v_new, _ = critic_v19.forward_state(ht, et, mt, enemy_priv=ep)
+        assert torch.equal(v_ref, v_new)
+        sb2, mid2, _, _ = critic_v19.critic_dual_head.extract_all_features(
+            ht.reshape(2, -1), ep.reshape(2, -1), flat_entities=et.reshape(2, 16, -1), flat_entity_mask=mt.reshape(2, 16)
+        )
+        assert mid2.shape == (2, 20)
+        assert torch.equal(mid2[0], mid2[1])
+
+    # Optimizer migration preserves V18 moments and inserts empty moments for V19 mid20_*
+    groups_v19 = _build_critic_param_groups(
+        critic_v19, base_lr=1e-6, head_lr_scale=15.0, trunk_weight_decay=0.03, head_weight_decay=0.04, dual_head_lr_scale=30.0
+    )
+    opt_v19 = torch.optim.AdamW(groups_v19, lr=1e-6, fused=(dev.type == "cuda"))
+    restore_critic_optimizer(opt_v19, v18_opt_sd, critic_v19)
+    assert len(opt_v19.state_dict()["state"]) >= 4
+
+
+def test_smooth_tac_gate_and_2d_splash_cone_head():
+    """Verify Critic smooth tac_gate bridge continuity & Actor 2D spatial splash cone + unconfounded f0."""
+    from cr_rl.data.observations import CrForgeObservationAdapter
+    from cr_rl.models.closed_loop_head import ClosedLoopMacroHead
+    from cr_rl.models.state_policy import state_model_from_checkpoint
+
+    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    schema = _MockSchema()
+    adapter = CrForgeObservationAdapter(schema, vocabulary_size=1466, entity_bucket=0)
+    cfg = ModelConfig(
+        entity_layers=1,
+        entity_dim=32,
+        entity_heads=4,
+        temporal_layers=2,
+        temporal_dim=64,
+        temporal_heads=4,
+        header_dim=S.HEADER_INTS,
+        entity_feature_dim=S.ENTITY_INTS,
+        representation_version=2,
+        entity_fields=schema.entity_fields,
+        header_fields=schema.header_fields,
+    )
+    tcfg = StateTemporalConfig(width=64, heads=4, kv_heads=2, head_dim=16, pattern=("kda", "gqa"))
+    actor = StateActorCritic(cfg, tcfg).to(dev).eval()
+    critic = StateValueNetwork(cfg, tcfg).to(dev).eval()
+
+    # 1. Legacy checkpoint without splash_tile_scale loads strictly with splash_tile_scale == 0.0
+    leg_sd = {k: v.clone() for k, v in actor.state_dict().items() if k != "closed_loop_head.splash_tile_scale"}
+    ckpt_actor = {
+        "model_architecture_version": 3,
+        "decision_ticks": 8,
+        "config": cfg.__dict__,
+        "temporal_config": tcfg.__dict__,
+        "model": leg_sd,
+    }
+    actor_loaded = state_model_from_checkpoint(ckpt_actor, device=dev).eval()
+    assert float(actor_loaded.closed_loop_head.splash_tile_scale.item()) == 0.0
+
+    # 2. Critic tac_gate: 0.0 on t=4s calm opening banking, 1.0 continuously when enemy Wizard is at bridge y=0.453 OR y=0.391 OR killed!
+    raw3 = np.zeros((3, 1, schema.seat_ints), dtype=np.int32)
+    raw3[0, 0, S.H_ELIXIR] = 50000
+    raw3[0, 0, S.H_TIME_MS] = 4000
+    raw3[1, 0, S.H_ELIXIR] = 85000
+    raw3[1, 0, S.H_TIME_MS] = 10000  # even at t=10s (<12s), live enemy troop turns tac_gate ON continuously!
+    raw3[2, 0, S.H_ELIXIR] = 45000
+    raw3[2, 0, S.H_TIME_MS] = 28000  # post-counter after Wizard killed at t=28s: tac_gate stays 1.0!
+    for k in range(0, 12, 2):
+        mhp = 4837 if k in (0, 6) else 3041
+        raw3[:, 0, S.H_TOWERS + k : S.H_TOWERS + k + 2] = [mhp, mhp]
+    h_np, e_np, m_np = adapter(raw3)
+    ht = torch.as_tensor(h_np, device=dev)
+    et = torch.as_tensor(e_np, device=dev).clone()
+    mt = torch.as_tensor(m_np, device=dev).clone()
+
+    # Inject live enemy Wizard (1-based idx 1396 -> 0-based row_id 1395) at left bridge (x=0.20, y=0.453) on row 1
+    clh = actor_loaded.closed_loop_head
+    wiz_1idx = int(((clh.unit_physics[:, 6] >= 0.9) & (clh.unit_physics[:, 7] >= 0.9) & (clh.unit_physics[:, 1] == 0) & (clh.unit_worth == 5.0)).nonzero()[0].item())
+    wiz_row0 = wiz_1idx - 1
+    et[1, 0, 0, clh.kind_idx] = 1.0 / 8.0   # char
+    et[1, 0, 0, clh.side_idx] = 1.0 / 2.0   # enemy
+    et[1, 0, 0, clh.row_idx] = float(wiz_row0) / float(cfg.vocab_size)
+    et[1, 0, 0, clh.x_idx] = 0.20
+    et[1, 0, 0, clh.y_idx] = 0.453
+    et[1, 0, 0, clh.hp_idx] = 0.75
+    et[1, 0, 0, clh.max_hp_idx] = 0.75
+    mt[1, 0, 0] = True
+
+    ep3 = torch.zeros((3, 1, 24), dtype=torch.int32, device=dev)
+    ep3[0, 0, 0] = 50000
+    ep3[1, 0, 0] = 40000
+    ep3[2, 0, 0] = 40000
+    sb3, mid3, tac_gate3, _ = critic.critic_dual_head.extract_all_features(
+        ht.reshape(3, -1), ep3.reshape(3, -1), flat_entities=et.reshape(3, 16, -1), flat_entity_mask=mt.reshape(3, 16)
+    )
+    # tac_gate is 0.0 on t=4s calm opening banking, and 1.0 continuously once live enemy troop enters or time >= 24s!
+    assert float(tac_gate3[0].item()) == 0.0 and float(sb3[0, 22].item()) == 0.0
+    assert float(tac_gate3[1].item()) == 1.0 and float(sb3[1, 21].item()) > 0.80
+    assert float(tac_gate3[2].item()) == 1.0 and float(sb3[2, 22].item()) > 0.03
+
+    # 3. ClosedLoopMacroHead 2D spatial splash cone & unconfounded f0_splash_danger
+    horde_row0 = 918 - 1     # 5e MinionHorde
+    skel_row0 = 1209 - 1     # 1e Skeletons
+    rage_row0 = 1058 - 1     # 2e Rage
+    single_melee_1idx = int(((clh.unit_physics[:, 12] < 0.30) & (clh.unit_physics[:, 1] == 0) & (clh.unit_physics[:, 0] == 0) & (clh.unit_worth == 4.0)).nonzero()[0].item())
+    mpekka_row0 = single_melee_1idx - 1
+
+    hands = torch.tensor([[horde_row0, mpekka_row0, skel_row0, rage_row0]], dtype=torch.long, device=dev)
+    tok = torch.zeros((1, 16, cfg.entity_dim), dtype=torch.float32, device=dev)
+    st, bsp = clh.eager_board_features(et[1, 0:1], mt[1, 0:1], tok, hands, actor_loaded.row_embedding_module())
+    assert bsp.shape == (1, ClosedLoopMacroHead.BOARD_SP_DIM, 576)
+    matchup = st[0, :, clh.ATTN_DIM : clh.ATTN_DIM + clh.MATCHUP_DIM]
+    f0 = matchup[:, 0]
+    assert float(f0[0].item()) > 0.85   # MinionHorde vs bridge Wizard!
+    assert float(f0[1].item()) == 0.0   # 4e single melee unit -> 0!
+    assert float(f0[2].item()) == 0.0   # 1e Skeletons cycle -> 0!
+    assert float(f0[3].item()) == 0.0   # 2e Rage spell -> 0!
+
+    ctx = torch.zeros((1, cfg.temporal_dim), dtype=torch.float32, device=dev)
+    cf = torch.zeros((1, 4, cfg.entity_dim), dtype=torch.float32, device=dev)
+    t_leg = torch.ones((1, 4, 576), dtype=torch.bool, device=dev)
+    with torch.no_grad():
+        ds0, dw0, zc0 = clh.macro_and_coarse_tiles(ctx, cf, st, bsp, hands, t_leg)
+        assert float(ds0.abs().max().item()) == 0.0
+        assert float(dw0.abs().max().item()) == 0.0
+        assert float(zc0.abs().max().item()) == 0.0
+
+        clh.splash_tile_scale.fill_(-2.0)
+        _, _, zc1 = clh.macro_and_coarse_tiles(ctx, cf, st, bsp, hands, t_leg)
+        left_bridge_tile = 13 * 18 + 3    # (r=13, c=3) right in front of left-bridge Wizard (x=0.20, y=0.453)
+        right_bridge_tile = 13 * 18 + 14  # (r=13, c=14) opposite lane
+        assert float(zc1[0, 0, left_bridge_tile].item()) < -1.4
+        assert abs(float(zc1[0, 0, right_bridge_tile].item())) < 1e-4
+        assert float(zc1[0, 1].abs().max().item()) == 0.0
+        assert float(zc1[0, 2].abs().max().item()) == 0.0
+        assert float(zc1[0, 3].abs().max().item()) == 0.0
+

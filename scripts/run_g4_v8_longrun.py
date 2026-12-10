@@ -298,9 +298,9 @@ def bootstrap_v8_from_v3_u80() -> None:
     )
 
 
-V82_BASE_LR_CAP = 1.2e-6
-V83_ADAPTIVE_LR_MIN = 5.0e-7
-V83_ADAPTIVE_LR_MAX = 1.2e-6
+V82_BASE_LR_CAP = 2.0e-7
+V83_ADAPTIVE_LR_MIN = 1.5e-7
+V83_ADAPTIVE_LR_MAX = 2.0e-7
 V83_TURBO_ENVS = 512
 V10_MIN_CRITIC_WARMUP_UPDATES = 24
 
@@ -459,13 +459,39 @@ def run_block(target: int, base_lr_override: float | None = None, seed_offset: i
             print(f"[v10_critic_first] Extending Critic-only phase at u={current} -> {target}: {gate_rep}", flush=True)
         write_json(piton_meta_path, piton_meta)
 
-    critic_warmup = 0 if gate_passed else max(v10_min_warmup_u, target)
+    if not piton_meta.get("v19_clean_replay_restored"):
+        pre_slab_ckpt = resolve_checkpoint_path(RUN / "checkpoints/update_002116.safetensors")
+        if pre_slab_ckpt.is_file() and pre_slab_ckpt != checkpoint:
+            src_c = load_checkpoint(pre_slab_ckpt, map_location="cpu", mmap=True)
+            cur_c = load_checkpoint(checkpoint, map_location="cpu", mmap=True)
+            if isinstance(src_c.get("critic"), dict):
+                cur_c["critic"] = src_c["critic"]
+                cur_c.pop("critic_optimizer", None)
+                cur_c.pop("critic_amp_scaler", None)
+                tmp_c = checkpoint.with_name(checkpoint.name + ".v19clean.tmp")
+                save_safetensors_checkpoint(cur_c, tmp_c)
+                os.replace(tmp_c, checkpoint)
+                print(
+                    f"[v19_clean_replay] Restored clean pre-slab-alias Critic from {pre_slab_ckpt.name} "
+                    f"(keeping Actor & u={current} 100% untouched)!",
+                    flush=True,
+                )
+            del src_c, cur_c
+        piton_meta["v19_clean_replay_restored"] = True
+        piton_meta["v19_mid_critic_warmup_target"] = current + 3
+        write_json(piton_meta_path, piton_meta)
+    elif "v19_mid_critic_warmup_target" not in piton_meta:
+        piton_meta["v19_mid_critic_warmup_target"] = current + 3
+        write_json(piton_meta_path, piton_meta)
+    v19_warmup_u = int(piton_meta.get("v19_mid_critic_warmup_target", 0) or 0)
+    v20_warmup_u = int(piton_meta.get("v20_mh_critic_warmup_target", 0) or 0)
+    in_v19_warmup = current < max(v19_warmup_u, v20_warmup_u)
+
+    critic_warmup = (max(v19_warmup_u, v20_warmup_u) if in_v19_warmup else 0) if gate_passed else max(v10_min_warmup_u, target)
     critic_post_cold_init = bool(gate_passed or current >= v16b_start_u + 12)
 
     bc_anchor_path = resolve_checkpoint_path(PREP / "anchor_actor.safetensors")
-    magnet_anchor_path = resolve_checkpoint_path(RUN / "magnet_anchor.safetensors")
-    if not magnet_anchor_path.is_file():
-        magnet_anchor_path = bc_anchor_path
+    magnet_anchor_path = bc_anchor_path
 
     saved.update(
         out=str(RUN),
@@ -489,45 +515,51 @@ def run_block(target: int, base_lr_override: float | None = None, seed_offset: i
         turbo_rollout=True,
         rollout_target_games=0,
         gradient_checkpointing=False,
-        critic_gradient_checkpointing=False,
-        frame_microbatch=8192,
+        critic_gradient_checkpointing=True,
+        frame_microbatch=4096,
         tbptt_chunk=64,
         temporal_checkpoint_mode="block",
         cache_state_frames=True,
         cache_reference=True,
-        # v10 OOM-safe 151-deck microbatching + Multi-Wave Critic Replay Buffer
+        # v20 Unfrozen 130M Multi-Head MSE-Calibrated Critic + Low-Reuse Streaming Replay
         batch_size=12,
         actor_batch_size=12,
-        critic_batch_size=24,
+        critic_batch_size=16,
         actor_effective_batch_size=36000,
-        critic_effective_batch_size=24000,
+        critic_effective_batch_size=4096,
         merge_small_tail_group=True,
         epochs=2,
-        critic_epochs=(1 if critic_post_cold_init else 2),
-        critic_warmup_epochs=(1 if critic_post_cold_init else 2),
-        critic_replay_max_segments=3200,
-        critic_replay_sample_segments=(480 if critic_post_cold_init else 960),
-        # Conservative Layered Actor LR [5.0e-7, 1.2e-6] + Bottlenecked Regularized Critic LR (Trunk 3e-6 / Heads 1.5e-5)
+        critic_epochs=1,
+        critic_warmup_epochs=1,
+        critic_replay_max_segments=1024,
+        critic_replay_sample_segments=256,
+        # Conservative Layered Actor LR (Trunk 1.5e-7..2e-7 / Heads 2x / Bridge+TacMLP+TacDirect 80x)
         learning_rate=base_lr,
-        resume_actor_learning_rate=(base_lr if force_lr_reanchor else None),
-        actor_head_lr_scale=3.0,
-        actor_bridge_lr_scale=12.0,
+        resume_actor_learning_rate=base_lr,
+        actor_head_lr_scale=2.0,
+        actor_bridge_lr_scale=80.0,
+        actor_tactical_direct_lr_scale=250.0,
         adam_beta1=0.9,
         adam_beta2=0.99,
         adaptive_actor_lr=True,
         adaptive_actor_lr_min=V83_ADAPTIVE_LR_MIN,
         adaptive_actor_lr_max=V83_ADAPTIVE_LR_MAX,
         override_adaptive_actor_lr=True,
-        critic_learning_rate=1.0e-6,
-        resume_critic_learning_rate=1.0e-6,
-        critic_head_lr_scale=15.0,
-        critic_dual_head_lr_scale=(45.0 if critic_post_cold_init else 200.0),
-        critic_trunk_weight_decay=0.03,
-        critic_head_weight_decay=0.040,
+        # Validated E4_unmasked_MultiHead_MSECalib Critic (Bench_V2 Test EV*=0.5961, online slope=0.960)
+        use_multi_head_critic=True,
+        critic_unfreeze_top_layers=4,
+        freeze_critic_encoder=False,
+        critic_learning_rate=3.0e-6,
+        resume_critic_learning_rate=3.0e-6,
+        critic_head_lr_scale=1.0,
+        critic_dual_head_lr_scale=20.0,
+        critic_trunk_weight_decay=0.01,
+        critic_head_weight_decay=0.01,
         critic_privileged_dropout=0.0,
-        freeze_critic_encoder=True,
         critic_warmup_updates=critic_warmup,
-        # Redline 4: Pure Reverse KL Trust-Region Anchor to 208/320 Piton Magnet (zero Forward-KL straitjacket)
+        # Pure Native Actor Reverse KL Trust-Region (detach_reserved=False verified +8.2% over True)
+        detach_reserved_in_wait=False,
+        anchor_cond_play_kl_weight=0.0,
         anchor_kl_coef=0.012,
         anchor_card_forward_weight=0.0,
         anchor_per_frame_deadzone=True,
@@ -537,7 +569,7 @@ def run_block(target: int, base_lr_override: float | None = None, seed_offset: i
         target_card_kl=0.025,
         target_tile_kl=0.030,
         continue_after_kl_reject=True,
-        # Symmetric Decoupled Dual-Clip + Long-Horizon Unbiased Critic (HL-Gauss 81 + JueWu V_short + 50% MC Anchor)
+        # Symmetric Decoupled Dual-Clip + Unbiased Multi-Head MSE Critic (V_win + V_tower, w_combat=0 in Actor)
         decoupled_action_clip=True,
         clip_coef=0.16,
         clip_coef_high=0.16,
@@ -545,16 +577,16 @@ def run_block(target: int, base_lr_override: float | None = None, seed_offset: i
         gamma=0.9997,
         gae_lambda=0.975,
         critic_gae_lambda=0.995,
-        critic_mc_mix=0.85,
-        critic_hl_gauss=True,
+        critic_mc_mix=1.0,
+        critic_hl_gauss=False,
         critic_short_gamma=0.975,
-        critic_short_coef=0.25,
-        upgo_coef=0.25,
+        critic_short_coef=0.0,
+        upgo_coef=0.0,
         per_role_advantage_norm=True,
         # Redline 2: ZERO heuristic card-entropy or slot-barrier band-aids!
         entropy_coef=0.0,
         card_entropy_coef=0.0,
-        tile_entropy_coef=0.0005,
+        tile_entropy_coef=0.0,
         play_slot_entropy_coef=0.0,
         hand_card_barrier_coef=0.0,
         hand_card_min_share=0.10,
@@ -569,6 +601,15 @@ def run_block(target: int, base_lr_override: float | None = None, seed_offset: i
         ppo_only=True,
         lookahead_distill=False,
         macro_search=False,
+        # Online Contested-Frame H=20 (8.0s) x K=4 Paired-CRN All-Action Branching (VinePPO)
+        vine_ppo=False,
+        vine_max_probes=24,
+        vine_wave_probes=12,
+        vine_horizon_steps=20,
+        vine_k_rollouts=4,
+        vine_pg_epochs=2,
+        vine_pg_loss_weight=0.35,
+        vine_max_step_kl=0.008,
         decks=str(ROOT / "configs/decks_curated_100.yaml"),
         expand_decks=str(ROOT / "configs/decks_expansion_full_meta.yaml"),
         uniform_decks=True,
@@ -588,9 +629,9 @@ def run_block(target: int, base_lr_override: float | None = None, seed_offset: i
         historical_cohort_size=6,
         historical_cohort_updates=2,
         pfsp_variance_mix=0.35,
-        current_opponent_fraction=0.35,
-        historical_opponent_fraction=0.55,
-        anchor_opponent_fraction=0.10,
+        current_opponent_fraction=0.38,
+        historical_opponent_fraction=0.57,
+        anchor_opponent_fraction=0.05,
         opponent_cache_size=10,
         training_opponent_cache_size=6,
         continuous_pool_admission=True,
@@ -911,6 +952,8 @@ def supervise(max_target: int = 800, block_step: int = 8, skip_eval: bool = Fals
     if first_target - cur_u < max(4, block_step // 2):
         first_target += block_step
     targets = list(range(first_target, max_target + 1, block_step))
+    if cur_u > 0 and cur_u % block_step == 0 and not (RUN / f"full_eval/update_{cur_u:06d}/decision.json").is_file():
+        targets = [cur_u] + targets
 
     for target in targets:
         local_eval_out = RUN / f"full_eval/update_{target:06d}"
@@ -959,41 +1002,98 @@ def supervise(max_target: int = 800, block_step: int = 8, skip_eval: bool = Fals
                 shutil.copyfile(src_actor, eval_policy)
 
             piton_meta = read_json(piton_meta_path) if piton_meta_path.is_file() else piton_meta
-            actor_live = bool(piton_meta.get("v10_critic_gate_passed", False))
-            # Redline 4: Even when --skip-eval is requested, enforce 320-game gating every 16-update block once Actor unfreezes!
-            effective_skip_eval = bool(skip_eval and (not actor_live or (target % 16 != 0 and target % 24 != 0)))
+            # User mandate (2026-12-08): Skip closed-pool 320-game self-play simulator eval when --skip-eval is active;
+            # save milestone exports & monitor Critic out-of-sample reward prediction (`ev_mc / mc_mae / mc_calib_slope`) + `anchor_kl` health.
+            effective_skip_eval = bool(skip_eval)
             if effective_skip_eval:
                 if _drive_mounted():
                     try:
                         publish_snapshot(RUN, DRIVE, target)
                     except Exception as exc:
                         print(f"[v8_largebatch] Drive latest snapshot warning: {exc}", flush=True)
-                last_prog = {}
+                recent_ppo: list[dict] = []
                 prog_path = RUN / "progress.jsonl"
                 if prog_path.is_file():
                     try:
-                        lines = [ln for ln in prog_path.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip()]
-                        if lines:
-                            last_prog = json.loads(lines[-1])
+                        sz = prog_path.stat().st_size
+                        with prog_path.open("rb") as pf:
+                            pf.seek(max(0, sz - 900_000))
+                            chunk = pf.read().decode("utf-8", errors="replace")
+                        for ln in chunk.splitlines():
+                            if '"phase": "state_ppo"' in ln:
+                                recent_ppo.append(json.loads(ln))
                     except Exception:
-                        last_prog = {}
+                        recent_ppo = []
+                tail_8 = recent_ppo[-8:] if recent_ppo else []
+
+                def _avg8(fn) -> float | None:
+                    vals = [v for r in tail_8 if (v := fn(r)) is not None and isinstance(v, (int, float))]
+                    return round(float(sum(vals) / len(vals)), 4) if vals else None
+
+                mean_ev_mc = _avg8(lambda r: (r.get("metrics") or {}).get("ev_mc"))
+                mean_mid_ev = _avg8(lambda r: ((r.get("metrics") or {}).get("phase_ev_mc") or {}).get("mid_60_120s"))
+                mean_anc_ev = _avg8(lambda r: ((r.get("metrics") or {}).get("role_ev_mc") or {}).get("anchor"))
+                mean_mae = _avg8(lambda r: (r.get("metrics") or {}).get("mc_mae"))
+                mean_slope = _avg8(lambda r: (r.get("metrics") or {}).get("mc_calib_slope"))
+                mean_anc_kl = _avg8(lambda r: (r.get("metrics") or {}).get("anchor_kl"))
+                archived_milestone = False
+                if (
+                    target % 32 == 0
+                    and mean_ev_mc is not None
+                    and mean_ev_mc >= 0.30
+                    and (mean_anc_kl is None or mean_anc_kl <= 0.11)
+                ):
+                    try:
+                        ms_dir = RUN / f"snapshots/milestone_u{target:06d}"
+                        ms_dir.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(eval_policy, ms_dir / "actor_export.safetensors")
+                        archived_milestone = True
+                    except Exception as exc:
+                        print(f"[v8_largebatch] Milestone snapshot warning: {exc}", flush=True)
+
+                v20_eval_summary = None
+                v20_eval_script = Path(__file__).resolve().with_name("run_v20_block_eval.py")
+                if v20_eval_script.is_file():
+                    ppo_snap = local_eval_out / f"ppo_u{target:06d}.safetensors"
+                    src_ppo = resolve_checkpoint_path(RUN / "ppo_latest.safetensors")
+                    if src_ppo.is_file() and not ppo_snap.exists():
+                        try:
+                            os.link(src_ppo, ppo_snap)
+                        except OSError:
+                            shutil.copyfile(src_ppo, ppo_snap)
+                    cmd_v20_eval = [
+                        sys.executable, "-u", str(v20_eval_script),
+                        "--run-dir", str(RUN),
+                        "--actor", str(eval_policy),
+                        "--ppo", str(ppo_snap if ppo_snap.is_file() else src_ppo),
+                        "--update", str(target),
+                    ]
+                    with (RUN / f"v20_eval_{target:06d}.log").open("a", encoding="utf-8") as elog:
+                        subprocess.run(cmd_v20_eval, cwd=ROOT, env=env, stdout=elog, stderr=subprocess.STDOUT, check=True)
+                    v20_eval_json = local_eval_out / "v20_fixed_eval.json"
+                    if not v20_eval_json.is_file():
+                        raise RuntimeError(f"v20 block eval failed to produce {v20_eval_json}; halting before next block!")
+                    v20_eval_summary = read_json(v20_eval_json)
+
                 status = dict(
                     update=target,
                     evaluated_checkpoint="actor_export.safetensors",
-                    eval_skipped=True,
+                    eval_skipped=(v20_eval_summary is None),
+                    v20_fixed_pool_score=(v20_eval_summary or {}).get("fixed_pool_score_rate"),
+                    v20_delta_vs_u2336=(v20_eval_summary or {}).get("delta_vs_u2336"),
+                    v20_fixed_pool_ci95=(v20_eval_summary or {}).get("fixed_pool_ci95"),
+                    v20_test_mc_ev_star=((v20_eval_summary or {}).get("frozen_test_mc") or {}).get("ev_star"),
+                    archived_milestone=archived_milestone,
                     promoted_magnet=False,
                     rolled_back=False,
                     active_piton_update=int(piton_meta.get("piton_update", 80)),
                     active_base_lr=float(piton_meta.get("base_lr", 1.0e-6)),
-                    consecutive_misses=stalls,
-                    best_total_320=best_total,
-                    best_panel_a=best_a,
-                    best_blind=best_blind,
-                    best_hero=best_hero,
-                    best_bc_holdout=best_bc_ho,
-                    train_ev=last_prog.get("explained_variance"),
-                    train_anchor_kl=last_prog.get("anchor_kl"),
-                    train_hist_ema=last_prog.get("historical_ema_winrate"),
+                    mean_ev_mc_8u=mean_ev_mc,
+                    mean_mid_ev_mc_8u=mean_mid_ev,
+                    mean_anchor_role_ev_mc_8u=mean_anc_ev,
+                    mean_mc_mae_8u=mean_mae,
+                    mean_mc_calib_slope_8u=mean_slope,
+                    mean_anchor_kl_8u=mean_anc_kl,
                     stopped=(target >= targets[-1]),
                     timestamp=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 )
@@ -1072,7 +1172,8 @@ def supervise(max_target: int = 800, block_step: int = 8, skip_eval: bool = Fals
             best_total = max(best_total, total_320)
             best_bc_ho = max(best_bc_ho, bc_ho)
             eval_actor = local_eval_out / "actor_export.safetensors"
-            shutil.copyfile(eval_actor, RUN / "magnet_anchor.safetensors")
+            if not (RUN / "baseline_u0976_actor.safetensors").is_file():
+                shutil.copyfile(eval_actor, RUN / "magnet_anchor.safetensors")
             shutil.copyfile(
                 resolve_checkpoint_path(RUN / "ppo_latest.safetensors"),
                 RUN / "piton/ppo_piton.safetensors",
@@ -1108,8 +1209,10 @@ def supervise(max_target: int = 800, block_step: int = 8, skip_eval: bool = Fals
             _safe_publish("best_hero")
 
         rolled_back = False
-        # v10 Tight Anti-Regression Guard around 208/320 Piton (rollback Actor if Total < 188/320 or bc_holdout < 34/66):
-        if (total_320 < 188.0 or bc_ho < 34.0) and (RUN / "piton/ppo_piton.safetensors").is_file():
+        # User mandate (2026-12-08): Do NOT roll back live Actor based on noisy self-play 320-game simulator scores;
+        # evaluate progress primarily via Critic's actual out-of-sample reward prediction & real tactical play.
+        enable_selfplay_eval_rollback = False
+        if enable_selfplay_eval_rollback and (total_320 < 188.0 or bc_ho < 34.0) and (RUN / "piton/ppo_piton.safetensors").is_file():
             # Auto-rollback ONLY Actor weights/optimizer/LR-controller to piton, preserving the live warm Critic!
             rolled_back = True
             piton_ckpt = load_checkpoint(RUN / "piton/ppo_piton.safetensors", map_location="cpu", mmap=True)
@@ -1175,8 +1278,8 @@ def supervise(max_target: int = 800, block_step: int = 8, skip_eval: bool = Fals
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", type=int)
-    parser.add_argument("--max-target", type=int, default=800)
-    parser.add_argument("--block-step", type=int, default=8)
+    parser.add_argument("--max-target", type=int, default=3200)
+    parser.add_argument("--block-step", type=int, default=32)
     parser.add_argument("--base-lr", type=float, default=None)
     parser.add_argument("--seed-offset", type=int, default=0)
     parser.add_argument("--skip-eval", action="store_true", help="Skip 320-game simulator eval between blocks (+28%% throughput); still exports actor & syncs to Drive every block.")

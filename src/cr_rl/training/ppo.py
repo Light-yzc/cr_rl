@@ -249,8 +249,22 @@ def factorized_metrics_single_pass(
         else:
             ap = torch.where(v_ac, sa.exp(), torch.zeros_like(sa))
             anc_card_kl = (1.0 - w_fwd) * rev_ac + w_fwd * (ap * (sa - sc)).sum(-1)
+        play_both = v_ac[..., 1:5]
+        multi_play = play_both.sum(dim=-1) >= 2
+        if bool(multi_play.any()):
+            n_pl = torch.where(play_both, new_card[..., 1:5], torch.full_like(new_card[..., 1:5], -1e9))
+            a_pl = torch.where(play_both, anc_card[..., 1:5], torch.full_like(anc_card[..., 1:5], -1e9))
+            n_cond = torch.log_softmax(n_pl, dim=-1)
+            a_cond = torch.log_softmax(a_pl, dim=-1)
+            n_cs = torch.where(play_both, n_cond, torch.zeros_like(n_cond))
+            a_cs = torch.where(play_both, a_cond, torch.zeros_like(a_cond))
+            n_cp = torch.where(play_both, n_cs.exp(), torch.zeros_like(n_cs))
+            anc_cond_play_kl = torch.where(multi_play, (n_cp * (n_cs - a_cs)).sum(dim=-1), zero_vec)
+        else:
+            anc_cond_play_kl = zero_vec
     else:
         anc_card_kl = zero_vec
+        anc_cond_play_kl = zero_vec
 
     # 3) Tile entropy & tile KLs: play-only compact [n_play, 576] vs full [N, 4, 576]
     if play_only_actions is not None:
@@ -338,6 +352,7 @@ def factorized_metrics_single_pass(
         "ref_card_kl": ref_card_kl,
         "ref_tile_kl": ref_tile_kl,
         "anc_card_kl": anc_card_kl,
+        "anc_cond_play_kl": anc_cond_play_kl,
         "anc_tile_kl": anc_tile_kl,
     }
 
@@ -532,6 +547,20 @@ def factorized_metrics_compact(
         else:
             anc_card_kl = rev_card
         out["anc_card_kl"] = anc_card_kl
+        play_both_c = c_both_a[..., 1:5]
+        multi_play_c = play_both_c.sum(dim=-1) >= 2
+        if bool(multi_play_c.any()):
+            n_pl = torch.where(play_both_c, new_card_logp[..., 1:5], torch.full_like(new_card_logp[..., 1:5], -1e9))
+            a_pl = torch.where(play_both_c, anc_card_lp[..., 1:5], torch.full_like(anc_card_lp[..., 1:5], -1e9))
+            n_cond = torch.log_softmax(n_pl, dim=-1)
+            a_cond = torch.log_softmax(a_pl, dim=-1)
+            n_cs = torch.where(play_both_c, n_cond, torch.zeros_like(n_cond))
+            a_cs = torch.where(play_both_c, a_cond, torch.zeros_like(a_cond))
+            n_cp = torch.where(play_both_c, n_cs.exp(), torch.zeros_like(n_cs))
+            cond_kl_c = (n_cp * (n_cs - a_cs)).sum(dim=-1)
+            out["anc_cond_play_kl"] = torch.where(multi_play_c, cond_kl_c, torch.zeros_like(cond_kl_c))
+        else:
+            out["anc_cond_play_kl"] = new_card_logp.new_zeros(new_card_logp.shape[0])
         anc_tile_kl = new_card_logp.new_zeros(new_card_logp.shape[0])
         if has_play:
             anc_t_lp = anc_tile_lp.float()

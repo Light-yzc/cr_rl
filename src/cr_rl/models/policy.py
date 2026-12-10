@@ -539,9 +539,22 @@ class ActorCritic(HistoryEncoder):
 
     def load_state_dict(self, state_dict, strict=True, assign=False):
         # Additive zero-output gate / closed-loop head migrations for legacy checkpoints.
+        own_sd = self.state_dict()
         missing_whg = not any(k.startswith("wait_hand_gate.") for k in state_dict)
         missing_clh = not any(k.startswith("closed_loop_head.") for k in state_dict)
-        if missing_whg or missing_clh:
+        clh_tac_keys = [
+            k
+            for k in own_sd
+            if k.startswith(
+                (
+                    "closed_loop_head.tactical_direct.",
+                    "closed_loop_head.tactical_mlp.",
+                    "closed_loop_head.splash_tile_scale",
+                )
+            )
+        ]
+        missing_clh_tac = (not missing_clh) and any(k not in state_dict for k in clh_tac_keys)
+        if missing_whg or missing_clh or missing_clh_tac:
             state_dict = dict(state_dict)
             if missing_whg:
                 self.wait_hand_gate[0].reset_parameters()
@@ -551,6 +564,12 @@ class ActorCritic(HistoryEncoder):
             if missing_clh:
                 self.closed_loop_head.reset_zero_residual_parameters()
                 state_dict.update({k: v for k, v in self.state_dict().items() if k.startswith("closed_loop_head.")})
+            elif missing_clh_tac:
+                self.closed_loop_head.reset_tactical_skip_parameters()
+                cur_sd = self.state_dict()
+                for k in clh_tac_keys:
+                    if k not in state_dict:
+                        state_dict[k] = cur_sd[k]
         return super().load_state_dict(state_dict, strict=strict, assign=assign)
 
     def row_embedding_module(self):
@@ -571,7 +590,7 @@ class ActorCritic(HistoryEncoder):
             if n_val == 0:
                 return (
                     entities.new_zeros((total, 4, self.closed_loop_head.TACTICAL_DIM), dtype=torch.float32),
-                    entities.new_zeros((total, self.closed_loop_head.SPATIAL_CHANNELS, 576), dtype=torch.float32),
+                    entities.new_zeros((total, self.closed_loop_head.BOARD_SP_DIM, 576), dtype=torch.float32),
                 )
             if n_val == total and total <= chunk:
                 return self._activation_forward(
@@ -596,7 +615,7 @@ class ActorCritic(HistoryEncoder):
                 0, valid_idx, st_all
             )
             board_sp = entities.new_zeros(
-                (total, self.closed_loop_head.SPATIAL_CHANNELS, 576), dtype=torch.float32
+                (total, self.closed_loop_head.BOARD_SP_DIM, 576), dtype=torch.float32
             ).index_copy(0, valid_idx, bs_all)
             return slot_tac, board_sp
         if total <= chunk:
@@ -767,6 +786,7 @@ class ActorCritic(HistoryEncoder):
     def _joint_log_probs(
         card_logits: torch.Tensor, tile_logits: torch.Tensor, legal: torch.Tensor, *,
         hand_present_mask: torch.Tensor | None = None,
+        detach_reserved: bool = False,
     ) -> torch.Tensor:
         """Compose log p(slot) + log p(tile|slot) in the simulator's flat action codec."""
         # The policy body may run in native FP16 on Volta.  Keep the
@@ -785,12 +805,16 @@ class ActorCritic(HistoryEncoder):
         if not (legal.is_cuda and torch.cuda.is_current_stream_capturing()) and not torch.all(card_legal.any(dim=-1)):
             raise ValueError("Every state must have at least one legal action (WAIT)")
         compete = card_legal
+        reserved = None
         if hand_present_mask is not None:
             compete = torch.cat((legal[..., :1], (hand_present_mask.bool() & legal[..., :1]) | card_legal[..., 1:5],
                                  legal[..., 2305:2307]), -1)
-        card_logp = torch.log_softmax(card_logits.masked_fill(~compete, -1e9), dim=-1)
-        if hand_present_mask is not None:
             reserved = hand_present_mask.bool() & ~card_legal[..., 1:5] & legal[..., :1]
+            if detach_reserved and torch.is_grad_enabled():
+                slots_eff = torch.where(reserved, card_logits[..., 1:5].detach(), card_logits[..., 1:5])
+                card_logits = torch.cat((card_logits[..., :1], slots_eff, card_logits[..., 5:7]), dim=-1)
+        card_logp = torch.log_softmax(card_logits.masked_fill(~compete, -1e9), dim=-1)
+        if reserved is not None:
             wait = torch.cat((card_logp[..., :1],
                 card_logp[..., 1:5].masked_fill(~reserved, float("-inf"))), -1).logsumexp(-1, keepdim=True)
             card_logp = torch.cat((wait, card_logp[..., 1:5].masked_fill(reserved, -1e9),

@@ -72,9 +72,19 @@ if prog.is_file():
                     "rejected_groups": int(d.get("rejected_groups", 0) or 0),
                     "sec": round(float(d.get("seconds", 0) or 0), 1),
                     "ev_mc": round(float(m.get("ev_mc", 0) or 0), 4),
+                    "ev_mc_games": int(m.get("ev_mc_games", 0) or 0),
+                    "mc_rmse": round(float(m.get("mc_rmse", 0) or 0), 4),
+                    "mc_mae": round(float(m.get("mc_mae", 0) or 0), 4),
+                    "mc_corr": round(float(m.get("mc_corr", 0) or 0), 4),
+                    "mc_spearman": round(float(m.get("mc_spearman", 0) or 0), 4),
+                    "mc_calib_slope": round(float(m.get("mc_calib_slope", 0) or 0), 4),
+                    "mc_bias": round(float(m.get("mc_bias", 0) or 0), 4),
+                    "mc_sign_acc": round(float(m.get("mc_sign_acc", 0) or 0), 4),
+                    "td_err_rms": round(float(m.get("td_err_rms", 0) or 0), 4),
                     "phase_ev_mc": {k: round(float(v), 4) for k, v in (m.get("phase_ev_mc") or {}).items()},
                     "role_ev_mc": {k: round(float(v), 4) for k, v in (m.get("role_ev_mc") or {}).items()},
                     "bias_span": round(float(m.get("role_mc_bias_span", 0) or 0), 4),
+                    "vine_ppo": d.get("vine_ppo") or {},
                     "v_loss": round(float(m.get("value_loss", 0) or 0), 5),
                     "dist_loss": round(float(m.get("critic_dist_loss", 0) or 0), 5),
                     "card_kl": round(float(m.get("card_kl", 0) or 0), 5),
@@ -154,15 +164,17 @@ if not tables.is_dir():
     tables = next(Path("/root/.crforge/tables").glob("*"))
 vocab = Vocabulary.from_tables(tables)
 
-actor_p = resolve_checkpoint_path(RUN / "actor_export.safetensors")
-ppo_p = resolve_checkpoint_path(RUN / "ppo_latest.safetensors")
+actor_p = resolve_checkpoint_path(RUN / "ppo_latest.safetensors")
+ppo_p = actor_p
 ckpt_a = load_checkpoint(actor_p, map_location="cpu", mmap=True)
 u_actor = int(ckpt_a.get("updates", 0) or 0)
 
 device = "cuda:0" if torch.cuda.is_available() else "cpu"
 model, infer, _ = build_policy_inference(ckpt_a, device, compute_value=False, precision="fp16", use_cuda_graph=False)
 clh = model.closed_loop_head
-bridge_norm = float(clh.slot_out.weight[:, :-2].norm().item())
+td_w = clh.tactical_direct.weight[0].detach().float().cpu().numpy().round(4).tolist() if hasattr(clh, "tactical_direct") else []
+splash_tile_scale = round(float(clh.splash_tile_scale.item()), 4) if hasattr(clh, "splash_tile_scale") else 0.0
+bridge_norm = float(clh.slot_out.weight[:, :-2].norm().item() + (clh.tactical_direct.weight.norm().item() if hasattr(clh, "tactical_direct") else 0.0))
 spatial_norm = float(clh.spatial_query.weight.norm().item())
 
 CARDS_8 = [
@@ -289,7 +301,7 @@ def _srid(nm):
 own_hand = [vocab.row_id(n) for n in ("Elixir Collector", "ZapMachine", "Giant", "MiniPekka")]
 own_deck = [vocab.row_id(n) for n in [c[0] for c in CARDS_8]]
 ene_hand = [vocab.row_id(n) for n in ("Golem", "Wizard", "Zap", "MiniPekka")]
-ene_deck = [vocab.row_id(n) for n in ("Golem", "Wizard", "Zap", "MiniPekka", "BabyDragon", "MegaMinion", "Tornado", "Lumberjack")]
+ene_deck = [vocab.row_id(n) for n in ("Golem", "Wizard", "Zap", "MiniPekka", "BabyDragon", "MegaMinion", "Tornado", "RageBarbarian")]
 
 def _mk_obs(elix, extras=()):
     obs = np.zeros(S.SEAT_INTS, dtype=np.int32)
@@ -390,6 +402,8 @@ print("MAC_PROBE_JSON:" + json.dumps({
     "ppo_update": u_ppo,
     "bridge_norm": round(bridge_norm, 4),
     "spatial_norm": round(spatial_norm, 4),
+    "splash_tile_scale": splash_tile_scale,
+    "tactical_direct_w": td_w,
     "empty_priors_8card": empty_priors,
     "min_empty_prior": min_empty_prior,
     "tactical": {
@@ -428,26 +442,39 @@ from pathlib import Path
 
 RUN = Path("/content/crrl_training/runs/longrun_plan_b_bc1264_v8_largebatch")
 REMOTE_BASE = "gdrive:cr_rl_ppo/training/longrun_plan_b_bc1264_v8_largebatch"
-rclone_bin = shutil.which("rclone") or "/usr/bin/rclone"
+rclone_bin = shutil.which("rclone") or "/usr/local/bin/rclone"
 
-synced = []
+# Avoid piling up concurrent rclone uploads under shared OAuth client rate limits;
+# run_g4_v8_longrun.py also spawns async rclone backups at the end of every 16-update block.
+ps_out = subprocess.check_output(["ps", "-eo", "args"], text=True)
+active_rclone = sum(1 for ln in ps_out.splitlines() if "rclone copy" in ln and "python3 -u -c" not in ln)
+if active_rclone > 0:
+    print("MAC_SYNC_JSON:" + json.dumps({"status": "already_running_in_background", "active_rclone": active_rclone}))
+else:
+    script_p = RUN / "_daemon_rclone_sync.py"
+    script_p.write_text(f"""import subprocess
+from pathlib import Path
+RUN = Path({str(RUN)!r})
+REMOTE_BASE = {REMOTE_BASE!r}
+rclone_bin = {rclone_bin!r}
 for src_rel, dst_rel in [
-    ("piton", "piton"),
+    ("piton/piton_meta.json", "piton/piton_meta.json"),
     ("progress.jsonl", "logs/progress.jsonl"),
+    ("full_eval", "full_eval"),
     ("actor_export.safetensors", "latest/actor_export.safetensors"),
     ("ppo_latest.safetensors", "latest/ppo_latest.safetensors"),
-    ("full_eval", "full_eval"),
 ]:
     sp = RUN / src_rel
     if not sp.exists():
         continue
-    cmd = [rclone_bin, "copyto" if sp.is_file() else "copy", str(sp), f"{REMOTE_BASE}/{dst_rel}", "--drive-chunk-size", "64M"]
+    cmd = [rclone_bin, "copyto" if sp.is_file() else "copy", str(sp), f"{{REMOTE_BASE}}/{{dst_rel}}", "--drive-chunk-size", "64M", "--retries", "2"]
     if sp.is_dir() and src_rel == "full_eval":
         cmd.extend(["--include", "*/scores.json", "--include", "*/decision.json"])
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
-    synced.append({"item": src_rel, "rc": r.returncode})
-
-print("MAC_SYNC_JSON:" + json.dumps({"synced": synced}))
+    subprocess.run(cmd, check=False, timeout=900)
+""", encoding="utf-8")
+    with (RUN / "rclone_daemon.log").open("a", encoding="utf-8") as rlog:
+        p = subprocess.Popen(["/usr/bin/python3", str(script_p)], stdin=subprocess.DEVNULL, stdout=rlog, stderr=subprocess.STDOUT, start_new_session=True)
+    print("MAC_SYNC_JSON:" + json.dumps({"status": "spawned_async_remote_sync", "pid": p.pid}))
 '''
 
 
@@ -512,7 +539,7 @@ import subprocess
 from pathlib import Path
 RUN = Path("/content/crrl_training/runs/longrun_plan_b_bc1264_v8_largebatch")
 if not (RUN / "PAUSE_SUPERVISOR").exists():
-    cmd = "nohup /usr/bin/python3 -u /content/crrl_training/scripts/run_g4_v8_longrun.py --max-target 2400 --block-step 16 --skip-eval >> /content/crrl_training/runs/longrun_plan_b_bc1264_v8_largebatch/supervisor.log 2>&1 &"
+    cmd = "nohup /usr/bin/python3 -u /content/crrl_training/scripts/run_g4_v8_longrun.py --max-target 3200 --block-step 32 --skip-eval >> /content/crrl_training/runs/longrun_plan_b_bc1264_v8_largebatch/supervisor.log 2>&1 &"
     subprocess.run(["bash", "-lc", cmd], check=False)
     print("RESTARTED_SUPERVISOR")
 '''
@@ -521,10 +548,11 @@ if not (RUN / "PAUSE_SUPERVISOR").exists():
                 # Every 30 minutes, persist Cloud G4 state directly to Google Drive (0 Mac disk used!)
                 if time.time() - last_drive_sync >= 1800.0:
                     try:
-                        payload["drive_backup"] = _run_remote_tagged(conn, REMOTE_SYNC_DRIVE_SNIPPET, "MAC_SYNC_JSON:", timeout_sec=360)
-                        last_drive_sync = time.time()
+                        payload["drive_backup"] = _run_remote_tagged(conn, REMOTE_SYNC_DRIVE_SNIPPET, "MAC_SYNC_JSON:", timeout_sec=30)
                     except Exception as exc:
                         payload["drive_backup_warn"] = str(exc)
+                    finally:
+                        last_drive_sync = time.time()
             status_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
             latest_u = (payload.get("recent_updates") or [{}])[-1].get("u")
             print(f"[{payload.get('checked_at')}] acc={payload.get('accelerator')} latest_u={latest_u} procs={len(payload.get('ps') or [])}", flush=True)
@@ -533,11 +561,67 @@ if not (RUN / "PAUSE_SUPERVISOR").exists():
         time.sleep(max(30, int(interval_sec)))
 
 
+def cmd_report() -> str:
+    st = cmd_status()
+    pr = cmd_probe()
+    rows = st.get("recent_updates") or []
+    ep = pr.get("empty_priors_8card") or {}
+    tac = pr.get("tactical") or {}
+    u_a = pr.get("actor_update")
+
+    lines = ["### 1. Critic 在线估值准确度 (Out-of-Sample MC)"]
+    lines.append("| Update | 状态 | `ev_mc` | `Early` | `Mid` | `Late` | `slope` | `bias` | `mc_mae` | `anchor_kl` | `card_ent` |")
+    lines.append("| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |")
+    for r in rows[-4:]:
+        ph = r.get("phase_ev_mc") or {}
+        mode = "Actor 解冻" if r.get("actor_enabled") else "冻 Actor 对齐"
+        lines.append(
+            f"| `{r['u']}` | {mode} | **{r['ev_mc']:.4f}** | {ph.get('early_0_60s', 0):.4f} | "
+            f"**{ph.get('mid_60_120s', 0):.4f}** | {ph.get('late_120s_plus', 0):.4f} | "
+            f"{r['mc_calib_slope']:.4f} | {r['mc_bias']:+.4f} | {r['mc_mae']:.4f} | "
+            f"{r['anchor_kl']:.5f} | {r['card_ent']:.4f} |"
+        )
+
+    def _pct(v: float) -> str:
+        return f"{100.0 * float(v):.1f}%"
+
+    lines.append("")
+    lines.append("### 2. Actor 8 卡坍塌监控 & 关键战术概率对比")
+    lines.append("| 模型版本 | 采集器 | 狂暴 | 苍蝇海 (空场) | 电车 | 巨人 | 法师 | 小皮卡 | 黑王 | 对法师送苍蝇海 | 5费憋牌率 |")
+    lines.append("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |")
+    lines.append("| `Human_BC` (`anchor_actor`) | 36.5% | 21.6% | 30.0% | 26.9% | 15.0% | 13.6% | 15.8% | 40.6% | 29.8% | 95.8% |")
+    lines.append("| 旧 `u=976` 锚点 (`baseline_u0976`) | 10.8% | 1.1% (已死) | 58.4% (已歪) | 50.7% | 37.3% | 8.7% | 13.1% | 19.8% | 52.9% (已歪) | 95.8% |")
+    lines.append("| 旧 `Live u=2240` (重置前) | 3.2% | 0.3% | 56.5% | 62.7% | 33.7% | 8.1% | 7.3% | 28.1% | 55.5% | 90.7% |")
+    lines.append(
+        f"| **`Live u={u_a}` (当前最新)** | **{_pct(ep.get('Elixir Collector', 0))}** | "
+        f"**{_pct(ep.get('Rage', 0))}** | **{_pct(ep.get('MinionHorde', 0))}** | "
+        f"**{_pct(ep.get('ZapMachine', 0))}** | **{_pct(ep.get('Giant', 0))}** | "
+        f"**{_pct(ep.get('Wizard', 0))}** | **{_pct(ep.get('MiniPekka', 0))}** | "
+        f"**{_pct(ep.get('DarkPrince', 0))}** | **{_pct(tac.get('horde_suicide_vs_wizard', 0))}** | "
+        f"**{_pct(tac.get('wait_at_5e_with_pump_sparky', 0))}** |"
+    )
+    lines.append(
+        f"\n- 闭环头参数进度：`tactical_direct_w = {pr.get('tactical_direct_w')}`, "
+        f"`splash_tile_scale = {pr.get('splash_tile_scale')}`, `bridge_norm = {pr.get('bridge_norm')}`, `spatial_norm = {pr.get('spatial_norm')}`"
+    )
+    if rows:
+        lr = rows[-1]
+        vp = lr.get("vine_ppo") or {}
+        lines.append(
+            f"- 补充指标 (`u={lr.get('u')}`)：`Pearson r = {lr.get('mc_corr', 0):.4f}`, "
+            f"`Spearman rho = {lr.get('mc_spearman', 0):.4f}`, `TD_Err_RMS = {lr.get('td_err_rms', 0):.4f}`, "
+            f"`VinePPO` (`ran={vp.get('ran')}, probes={vp.get('probes', 0)}, q_span={vp.get('mean_q_span', 0)}, "
+            f"pg_steps={vp.get('pg_steps', 0)}, pg_kl={vp.get('pg_step_kl', 0)}, sec={vp.get('eval_seconds', 0)}`)"
+        )
+    return "\n".join(lines)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("status", help="Fetch lightweight (<15KB) JSON status from Cloud G4")
     sub.add_parser("probe", help="Run 8-card Actor & 6-state Critic probes REMOTELY on Cloud G4 (0 local weights)")
+    sub.add_parser("report", help="Print standard Critic + 10-column Actor collapse/tactical Markdown table")
     sub.add_parser("sync-drive", help="Backup checkpoints from Cloud G4 directly to Google Drive via remote rclone")
     p_d = sub.add_parser("daemon", help="Lightweight Cloud G4 keepalive & remote-Drive-backup daemon (0 local weights)")
     p_d.add_argument("--interval", type=int, default=120)
@@ -547,6 +631,8 @@ def main() -> None:
         print(json.dumps(cmd_status(), indent=2))
     elif args.cmd == "probe":
         print(json.dumps(cmd_probe(), indent=2))
+    elif args.cmd == "report":
+        print(cmd_report())
     elif args.cmd == "sync-drive":
         print(json.dumps(cmd_sync_drive(), indent=2))
     elif args.cmd == "daemon":

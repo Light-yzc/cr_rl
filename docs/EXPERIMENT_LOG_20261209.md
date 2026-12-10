@@ -1,0 +1,317 @@
+# Critic & Actor-Critic Controlled Experimental Log (`2026-12-09`)
+
+## 1. Locked Experimental Environment & Sanity Audit (Step 1)
+All experiments strictly comply with the 6-point experimental protocol (fixed policy/simulator/reward, single-variable ablations, disjoint Train/Val/Test splits by source match & RNG seed, Val-only checkpoint/hyperparameter selection, unclipped metrics with bootstrap 95% CIs, and fixed-opponent-pool winrate verification before modifying production).
+
+| Artifact / Parameter | Locked Value / SHA256 |
+| :--- | :--- |
+| Local Git Commit | `5e1be9f1f830261b5e1b22df935f75690d416557` |
+| Simulator JAR (`env-1.0-SNAPSHOT.jar`) | `9903f5fa5d066d5e` (identical on Mac & Cloud G4) |
+| Locked Actor (`Human_BC`, `opponent_000000.safetensors`) | `adcfc54c811f7725` |
+| Reference Live Checkpoint (`ppo_latest.safetensors`, `u=2340`) | `63d6d42b8dd3668f` |
+| GPU / Precision | `NVIDIA RTX PRO 6000 Blackwell Server Edition`, `CRRL_ALLOW_TF32=0`, `torch 2.14.1+cu130` |
+| Reward Config | Pure zero-sum `RewardConfig(enabled=True, princess=0.15, king=0.20, crown=0.15, overflow=0.0, army=0.0)`, `gamma=0.9997` |
+
+**Pre-Experiment Engineering Sanity Verification (`scripts/verify_env_and_state.py`)**:
+- Simulator determinism (identical seed across 2 lanes, 140 steps): init diff = `0`, trajectory max diff = `0`.
+- Zero-sum reward check: `max |r_seat0 + r_seat1| = 0.0`.
+- Exact tower potential cancellation (`CriticDualDistributionalHead` vs `rewards.py`): `max diff = 0.0`.
+- Recurrent `KDA/GQA` equivalence: `step()` vs full `forward_state()` max diff = `9e-7`; `burn_in + clone + slice` vs full max diff = `3e-7`.
+- `E_ID` 8-second (`H=20` steps) persistence: `471` unit samples, `50.32%` survival rate (naturally balanced).
+- `reserve_to_wait` `WAIT`-frame gradient leak verified on `52/140` real mixed-affordability frames: `mean ∂log π(WAIT)/∂z_unaffordable = +0.00783 > 0`, `mean ∂log π(WAIT)/∂z_affordable = -0.06180 < 0`.
+
+---
+
+## 2. Frozen Disjoint Benchmark (`Bench_V2`, Step 2)
+Built by `scripts/build_critic_benchmark_v2.py` under locked `Human_BC` symmetric 151-deck self-play with zero match overlap and strictly disjoint RNG seed spaces:
+
+| Split | Seed Base | Independent Games / Root States | Frames / Rollouts | Split-Half Reliability |
+| :--- | :---: | :--- | :--- | :--- |
+| `Train_Stream` | `10_000_000` | `1,024` complete games (`1,864` seat episodes) | **`802,580` chronological frames** (`1.0×` single-pass reuse) | — |
+| `Val_MC` | `20_000_000` | `256` root states (**1 state/match**) | `K = 32` (`8,192` full games) | `16v16 r = 0.9069` (`SB R² = 0.9047`) |
+| `Test_MC` | `30_000_000` | `256` root states (**1 state/match**) | `K = 32` (`8,192` full games) | `16v16 r = 0.8818` (`SB R² = 0.8783`) |
+| `Val_CFQ_v2` | `60_000_000` | `48` high-leverage combat choice states | Seed A `K_gt=48` CRN-paired + indep Seed B `K_est=4×H20` | `24v24 r = 0.1946`, `pair08 = 62.6%` |
+| `Test_CFQ_v2` | `70_000_000` | `48` high-leverage combat choice states | Seed A `K_gt=48` CRN-paired + indep Seed B `K_est=4×H20` | `24v24 r = 0.0549`, `pair08 = 58.9%` |
+
+*Metric Hygiene*: All `EV_raw` and `EV*` values are **unclipped** (`true_err = err_var - rem_noise`, no `max(0, ...)` clamp); denoised `EV*` is NEVER computed on training sets; checkpoints & Scheme-2 weights are selected strictly on Validation and evaluated once on Test.
+
+---
+
+## 3. Single-Variable Critic Ablation Results (Steps 3 & 4)
+All trained arms started from the exact same encoder (`u=2340`) with freshly initialized value head, trained for **1.0× single-pass streaming** over `802,580` chronological frames (`backbone_lr=5e-6`, `head_lr=3e-4`, `AdamW wd=0.01`) across two independent random seeds (`101`, `202`):
+
+| Arm (Single-Variable Chain) | `s=101` Test `EV*` [95% CI] | `s=202` Test `EV*` [95% CI] | **Mean Test `EV*`** | **Mean `Mid EV*`** | **Mean `Spearman ρ`** | `CFQ_v2 td1 pair08 / adv_ρ` | `CFQ_v2 h20 pair08 / adv_ρ` | Val-Tuned `[w_t, w_c, w_e]` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `M0_Live_ZeroShot` (2340u / 400M fr) | `0.4849` `[0.341, 0.611]` | — | `0.4849` | `0.4236` | `0.7149` | `45.3%` / `-0.025` | `46.2%` / `-0.074` | — |
+| `E0_Frozen_V19_MC` (Frozen + V19 + MC) | `0.4166` `[0.282, 0.539]` | `0.4081` `[0.272, 0.529]` | `0.4124` | `0.4488` | `0.6469` | `46.7%` / `-0.121` | `56.7%` / `+0.060` | — |
+| `E0_TD_Frozen_V19_TDlam` (1 var: 50/50 TDλ) | `0.4099` `[0.297, 0.510]` | `0.3672` `[0.223, 0.497]` | `0.3885` | `0.4144` | `0.6459` | `44.0%` / `-0.089` | `54.2%` / `+0.035` | — |
+| `E1a_Unfrozen_V19_Unmasked` (1 var: Unfreeze 130M) | `0.4768` `[0.360, 0.583]` | `0.4158` `[0.285, 0.530]` | `0.4463` | `0.4503` | `0.6621` | `43.3%` / `-0.127` | `53.3%` / `+0.012` | — |
+| `E1b_Unfrozen_V19_DeckMasked` (1 var: Mask deck IDs) | `0.4481` `[0.332, 0.552]` | `0.3991` `[0.264, 0.515]` | `0.4236` | `0.4321` | `0.6464` | `45.6%` / `-0.089` | `52.7%` / `+0.024` | — |
+| `E2_Unfrozen_V19_Aux8s` (Scheme 1 on `E1b`) | `0.4072` `[0.267, 0.536]` | `0.4199` `[0.289, 0.537]` | `0.4135` | `0.4234` | `0.6439` | `45.8%` / `-0.089` | `55.1%` / `+0.029` | — |
+| `E3_ctrl_SingleHead` (Same MLP as `E3`, 1 scalar head) | `0.0775` `[-0.141, 0.285]` | `0.1221` `[-0.100, 0.307]` | `0.0998` | `0.1844` | `0.6226` | `48.0%` / `-0.028` | `56.4%` / `+0.025` | `[1.0, 0.0, 0.0]` |
+| `E3_MultiHead_Decomp` (Scheme 2, masked) | `0.4992` `[0.399, 0.591]` | `0.4840` `[0.362, 0.595]` | `0.4916` | `0.5141` | `0.6988` | `53.6%` / `+0.102` | `56.2%` / `+0.016` | `[0.5–1.5, 0.0, 0.5]` |
+| **`E3_unmasked_MultiHead` (Scheme 2, unmasked)** | **`0.5568`** `[0.463, 0.644]` | **`0.5594`** `[0.444, 0.659]` | **`0.5581`** | **`0.5384`** | **`0.7398`** | **`51.1%` / `+0.043`** | **`58.2%` / `+0.054`** | `[1.5, 0.0, 0.25–0.5]` |
+| **`E4_unmasked_MultiHead_MSECalib` (1 var: MSE on `win/tower/tot`)** | **`0.5961`** `[0.506, 0.679]` | **`0.5536`** `[0.452, 0.652]` | **`0.5749`** | **`0.5351`** | **`0.7427`** | **`55.4%` / `-0.000`** | **`50.6%` / `+0.108`** | `[0.5, 0.0, 0.25–1.0]` |
+| `E3_unmasked_MultiHead_Aux8s` (Scheme 1 + 2) | `0.5495` `[0.452, 0.640]` | `0.5286` `[0.429, 0.632]` | `0.5390` | `0.4903` | `0.7235` | `51.1%` / `+0.064` | `58.0%` / `+0.008` | `[1.5, 0.0, 0.5]` |
+
+### Empirical Facts vs. Interpretations
+- **Fact 1 (Unfreezing 130M Backbone on Realistic Streaming Data)**: With `1.0×` single-pass streaming over 802K frames, unfreezing `frame + top-4 temporal + privileged_encoder` (`E1a`) beat freezing (`E0`) on both seeds (`+0.034 EV*`) with zero overfitting. The earlier `A2` failure was an artifact of 768 static states, not model capacity.
+- **Fact 2 (Statistically Significant Scheme-2 Multi-Head Gain — Non-Overlapping 95% CIs)**: Comparing identical MLP/dropout/unfreezing architectures, `E3_MultiHead_Decomp` (`0.4916`) outperformed `E3_ctrl_SingleHead` (`0.0998`) by **`+0.3918 EV*`** with completely non-overlapping 95% CIs (`[0.399, 0.591]` vs `[-0.141, 0.285]`).
+- **Fact 3 (Unmasking Static Deck IDs Helps Across 151 Decks)**: Removing deck-ID masking improved both `V19` (`E1a 0.4463` vs `E1b 0.4236`) and `MultiHead` (`E3_unmasked 0.5581` vs `E3 0.4916`, **`+0.0665 EV*`** on both seeds).
+- **Fact 4 (Huber-Median Slope Drift Discovery & `E4_MSECalib` Fix)**: Replacing `smooth_l1_loss(beta=0.25)` on bimodal `r_win ∈ {-1, +1}` and `r_tower` (which biases regression toward the L1 median `±1.0` instead of expected value `2p-1`, causing `slope = 0.818 → 0.676` during live updates) with exact proper-scoring-rule **MSE on `win`, `tower`, and joint `V_win + V_tower`** (`E4_unmasked_MultiHead_MSECalib`) lifted `slope` (`0.8178 → 0.9135 / 0.8632`), pushed `Test_MC EV*` to a new high of **`0.5749`** (`s=101: 0.5961 [0.506, 0.679]`, `Early=0.6359 / Mid=0.5380 / Late=0.6598`, `r=0.7509`, `ρ=0.7577`), and raised 1-step `CFQ td1 pair08` from `51.1%` to **`55.4%`**.
+- **Fact 5 (Zero Combat Reward-Hacking Needed in Actor)**: Across all **8/8** Multi-Head Val-tuning runs (`E3` + `E4`), **`w_combat == 0.0`** was selected 8/8 times — meaning `V_combat` gives its representation gain inside the Critic backbone while Actor keeps pure zero-sum `r_win + r_tower` (`army=0, overflow=0`).
+- **Caveat on `CFQ_v2`**: Even with `K_gt=48` CRN-paired rollouts, `test_cfq_v2` ground-truth split-half `adv_r` was `0.055` (`pair08 = 58.9%`), confirming single-0.4s-step counterfactual gaps are high-variance in 3-minute games; therefore Step 5 uses **Symmetric Mirror Fixed-Opponent-Pool Winrate** (`Human_BC`, `v3_u80`, `v7l_u112`, `u2080`) as the ultimate arbiter.
+
+---
+
+## 4. Step 5: Controlled Single-Variable Actor Anti-Collapse & Live Critic Convergence Verification
+All experiments ran in isolated `/tmp/actor_ablation_v2` against the exact same pruned 14-opponent League (`Human_BC`, `v3_u80`, `v7l_u112`, `u2080`, etc.):
+
+### 4.1 2×2 Factorial Actor Ablation (12 Updates from `Human_BC` + `E3_unmasked_MultiHead`, 128-Game FixedPool) + `A4_E4MSE_Live` (16 Updates, 256-Game FixedPool)
+
+| Arm | `detach_reserved` | `cond_play_kl` / `dz` | Updates | Games | **FixedPool Winrate** `[95% CI]` | `vs BC / v3 / v7l / u2080` | `Pump / Rage / HordeVsWiz / Wait5e` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `Human_BC` (128g) | — | — | 0 | 128 | `39.45%` `[32.81%, 46.48%]` | — | `36.5% / 21.5% / 29.8% / 95.8%` |
+| `Human_BC` (256g) | — | — | 0 | 256 | `39.06%` `[33.59%, 44.14%]` | `53.1 / 43.0 / 39.1 / 21.1%` | `36.5% / 21.5% / 29.8% / 95.8%` |
+| `A0_Base` | `False` | `0.0 / 0.003` | 12 | 128 | `42.58%` `[33.59%, 50.39%]` | `59.4 / 43.8 / 43.8 / 23.4%` | `36.3% / 20.5% / 30.0% / 95.3%` |
+| `A1_DetachReserved` | `True` | `0.0 / 0.003` | 12 | 128 | `34.38%` `[26.95%, 41.41%]` | `54.7 / 32.8 / 37.5 / 12.5%` | `36.3% / 20.5% / 29.9% / 95.2%` |
+| `A2_DetachAndCondKL` | `True` | `0.25 / 0.0` | 12 | 128 | `44.92%` `[37.50%, 52.34%]` | `64.1 / 45.3 / 42.2 / 28.1%` | `36.3% / 20.4% / 30.0% / 95.1%` |
+| `A3_CondKLOnly` | `False` | `0.25 / 0.0` | 12 | 128 | `35.16%` `[27.73%, 42.97%]` | `60.9 / 28.1 / 34.4 / 17.2%` | `36.4% / 20.5% / 30.0% / 95.0%` |
+| `A4_E4MSE_Live` | `False` | `0.0 / 0.003` | 16 | 256 | `35.16%` `[29.88%, 40.04%]` | `48.4 / 35.2 / 31.3 / 25.8%` | `36.2% / 19.9% / 30.0% / 94.5%` |
+| **`Live_u2340` (Prod Actor)** | `False` | `0.0 / 0.003` | 2340 | 256 | **`50.39%`** `[44.92%, 55.66%]` | **`54.7 / 53.1 / 59.4 / 34.4%`** | `29.8% / 11.7% / 33.7% / 91.5%` |
+
+### 4.2 Frozen `Bench_V2 Test_MC` Non-Degradation Audit (After 12–16 Live Actor-Unfrozen Updates!)
+Testing whether the Multi-Head Critic maintains accuracy and calibration after live self-play updates (with 3 online fixes in `state_ppo.py`: proper-scoring-rule `MSE + joint total calibration`, exact `raw_rewards`/`reward_components` decomposition, non-terminal `_gae_1d_np` bootstrap, and steady-state LR `backbone=3e-6 / head=6e-5`):
+
+| Checkpoint | `raw_EV` | **`Test_MC EV*`** `[95% CI]` | **`Pearson r`** | **`Spearman ρ`** | **`SLOPE`** | `Early / Mid / Late EV*` | Online `SLOPE` Mean |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `E3_Base (u=0, SmoothL1)` | `0.5194` | `0.5542` `[0.437, 0.659]` | `0.7393` | `0.7403` | `0.8178` | — | — |
+| `A0_Base (u=12, SmoothL1)` | `0.3976` | `0.4242` `[0.275, 0.551]` | `0.7182` | `0.7211` | `0.6763` | — | `0.869` |
+| `A3_CKL (u=12, SmoothL1)` | `0.4624` | `0.4934` `[0.353, 0.613]` | `0.7396` | `0.7432` | `0.7177` | `0.606 / 0.467 / 0.438` | `0.845` |
+| **`E4_Base (u=0, MSECalib)`** | `0.5587` | **`0.5961`** `[0.498, 0.681]` | **`0.7509`** | **`0.7577`** | **`0.9135`** | `0.636 / 0.538 / 0.660` | — |
+| **`A4_E4MSE (u=16, MSECalib+Fixes)`** | **`0.5184`** | **`0.5532`** `[0.434, 0.649]` | **`0.7504`** | **`0.7510`** | **`0.7803`** | **`0.613 / 0.484 / 0.576`** | **`0.960`** |
+
+- **Empirical Conclusion**:
+  1. `E4_MSECalib` + 3 `state_ppo.py` fixes completely cured online Critic calibration collapse: across 16 live Actor-unfrozen updates, online `slope` stayed locked around **`0.960`** (`0.89–1.04`), `bias` averaged `+0.017`, `mae` dropped monotonically `0.6308 → 0.5035`, and on frozen `Test_MC` **`Pearson r = 0.7504` vs `0.7509` (zero degradation)** and **`EV* = 0.5532`** (`+0.129` above `A0_Base` and `+0.068` above 400M-frame `M0`).
+  2. In the 2×2 Actor ablation, `detach_reserved_in_wait=True` alone dropped FixedPool winrate (`-8.20%`) and neither experimental Actor flag showed statistically significant gain beyond 128-game binomial CI noise; therefore production retains the clean pure native v8 Actor (`detach_reserved_in_wait=False`, `anchor_cond_play_kl_weight=0.0`, `army=0, overflow=0, entropy=0`).
+  3. Crucially, 256-game FixedPool evaluation revealed `Live_u2340` (`50.39% [44.92%, 55.66%]`) is **`+11.33%` stronger** than `Human_BC` (`39.06% [33.59%, 44.14%]`) with non-overlapping 95% CIs and non-collapsed 8-card distribution.
+
+---
+
+## 5. Step 6: Production `v20` Convergent Long-Run Upgrade & Verified Live Launch
+- Archived pre-upgrade `u=2336` (`50.39%` FixedPool) to `gdrive:cr_rl_ppo/training/longrun_plan_b_bc1264_v8_largebatch/archive_pre_v20_u2340/ppo_latest.safetensors`.
+- Grafted validated **`E4_unmasked_MultiHead_MSECalib_s101`** Critic into `u=2336` (preserving its `50.39%` Actor 100% untouched), pruned dead entries from `opponent_pool.json` (`14` verified core opponents), set 4-update Critic-only on-policy alignment (`u=2337..2340`, Actor auto-unfreezes at `u=2341`), and wired all verified `v20` settings (`use_multi_head_critic=True`, `critic_unfreeze_top_layers=4`, `critic_epochs=1`, `critic_learning_rate=3e-6`, `critic_dual_head_lr_scale=20.0`, `critic_replay_max_segments=1024`, `critic_replay_sample_segments=256`, `critic_gradient_checkpointing=True`, `frame_microbatch=4096`) into `scripts/run_g4_v8_longrun.py`.
+- **Verified Live Production Convergence (`u=2337..2343`, Cloud G4 RTX PRO 6000 Blackwell, `132–134s/update`, `59.1 GiB` peak VRAM, keepalive daemon active)**:
+
+| Update | `actor_enabled` | `ev_mc` | `Early` | `Mid` | `Late` | `Pearson r` | `Spearman ρ` | `slope` | `bias` | `mc_mae` | `anchor_kl` | `card_ent` |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `2337` | `False` | `0.2389` | `0.2087` | `0.2251` | `0.3164` | `0.4889` | `0.3275` | `0.9857` | `-0.0414` | `0.6108` | `0.00000` | — |
+| `2338` | `False` | `0.3266` | `0.2838` | `0.3036` | `0.4137` | `0.5726` | `0.4200` | `1.0667` | `-0.0020` | `0.5610` | `0.00000` | — |
+| `2339` | `False` | `0.3190` | `0.2733` | `0.2747` | `0.4427` | `0.5656` | `0.4185` | `1.0568` | `+0.0215` | `0.5703` | `0.00000` | — |
+| `2340` | `False` | `0.3057` | `0.2734` | `0.2687` | `0.4007` | `0.5529` | `0.4051` | `1.0044` | `+0.0403` | `0.5700` | `0.00000` | — |
+| `2341` | `True` | `0.3071` | `0.2702` | `0.2593` | `0.4187` | `0.5547` | `0.4136` | `0.9585` | `+0.0298` | `0.5652` | `0.08718` | `0.4090` |
+| `2342` | `True` | `0.3003` | `0.2556` | `0.2641` | `0.4079` | `0.5483` | `0.4152` | `0.9701` | `+0.0378` | `0.5717` | `0.08483` | `0.3986` |
+| `2343` | `True` | **`0.4154`** | **`0.3622`** | **`0.4174`** | **`0.4986`** | **`0.6491`** | **`0.5153`** | `1.1359` | `+0.0510` | **`0.5169`** | `0.08606` | `0.3965` |
+
+---
+
+## 6. Post-v20 Actor Drift Diagnostics (`u=2336 → u=2400`, Zero-Mutation Read-Only Audits)
+
+### 6.1 Paired 512-Game Fixed-Opponent-Pool Progression & Critic Non-Degradation
+- 512-game exact same-seed paired FixedPool (`Human_BC`, `v3_u80`, `v7l_u112`, `u2080`):
+  - `u=2336`: `49.02% [45.2%, 52.8%]`
+  - `u=2368`: **`63.28% [59.6%, 66.9%]`** (`+14.26%` vs `u=2336`; note: local-only checkpoint lost on old G4 reclaim — synchronous Drive byte-size verification mandatory going forward)
+  - `u=2400`: **`62.79% [59.2%, 66.4%]`** (`+13.77%` vs `u=2336`, `u2400 - u2368 = -0.49% [-5.27%, +4.10%]`, 128g H2H = `51.17%`)
+- True Multi-Head `Bench_V2 Test_MC`: `u=2368 EV* = 0.5013`, `u=2400 EV* = 0.4963` (zero global Critic degradation, yet 10-col probe still drifted: `Collector 29.8% → 13.9%`, `Rage 11.7% → 2.9%`, `Giant 27.3% → 50.0%`, `HordeVsWiz 33.7% → 46.2%`).
+
+### 6.2 Zero-Training Level Handicap Stress Test (`3,072` games, CrForge `setSideLevels` JAR `fec703650d74908d`)
+Backed up to `gdrive:cr_rl_ppo/benchmarks/bench_v2/level_handicap_and_cfq.json`.
+
+| Model | Equal (`+0`) | Enemy `+1` (`+1` Retention) | Enemy `+2` | Enemy `+3` |
+| :--- | :---: | :---: | :---: | :---: |
+| `Human_BC` | `39.06%` | `14.06%` (`36.0%`) | `5.08%` | `0.39%` |
+| `u=2336` | `50.39%` | `21.09%` (`41.9%`) | `6.45%` | `2.34%` |
+| **`u=2400`** | **`58.79%`** | **`31.84%`** (`54.2%`) | **`13.28%`** | **`4.30%`** |
+
+### 6.3 4-Seed $\lambda$-Sweep Gradient Attribution (`u=2396`, Fixed $\gamma=0.9997$, 4 Seeds × 64 Eps/Seed)
+Backed up to `gdrive:cr_rl_ppo/benchmarks/bench_v2/lambda_sweep_4seed.json` (`12,793 bytes`). Same all-frame advantage standardization and same `total_all_frames` denominator across `ALL FRAMES` and `PLAY ONLY` (`grad_all = grad_play + grad_wait`).
+
+| Mode / $\lambda$ | `Elixir Collector` (`n_pos/4`) | `Rage` (`n_pos/4`) | `Giant` (`n_pos/4`) | `MinionHorde` | `HordeVsWiz` | `Wait5e` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `PLAY λ=0.95` | `-0.0655 ± 0.0040` (0/4) | `-0.0285 ± 0.0016` (0/4) | `+0.1193 ± 0.0058` (4/4) | `+0.0617 ± 0.0059` | `+0.0697 ± 0.0082` | — |
+| `PLAY λ=0.975` | **`-0.0300 ± 0.0069` (0/4)** | **`-0.0135 ± 0.0030` (0/4)** | **`+0.0535 ± 0.0107` (4/4)** | `+0.0402 ± 0.0049` | `+0.0475 ± 0.0081` | — |
+| `PLAY λ=0.99` | `+0.0025 ± 0.0086` (2/4) | `+0.0002 ± 0.0038` (1/4) | `-0.0040 ± 0.0135` (2/4) | `+0.0170 ± 0.0045` | `+0.0230 ± 0.0080` | — |
+| `PLAY λ=0.995` | **`+0.0200 ± 0.0088` (4/4)** | **`+0.0080 ± 0.0041` (4/4)** | **`-0.0348 ± 0.0153` (0/4)** | `+0.0032 ± 0.0056` | `+0.0068 ± 0.0090` | — |
+| `PLAY λ=1.0` | **`+0.0445 ± 0.0079` (4/4)** | **`+0.0192 ± 0.0035` (4/4)** | **`-0.0800 ± 0.0151` (0/4)** | `-0.0187 ± 0.0046` | `-0.0203 ± 0.0077` | — |
+| `ALL λ=0.975` | `-0.0335 ± 0.0296` (2/4) | `-0.0148 ± 0.0125` (2/4) | `+0.0570 ± 0.0592` (2/4) | `+0.0220 ± 0.0231` | `+0.0228 ± 0.0242` | `-0.0678 ± 0.1237` |
+| `ALL λ=0.995` | `-0.0002 ± 0.0225` (2/4) | `-0.0000 ± 0.0092` (1/4) | `-0.0075 ± 0.0461` (2/4) | `-0.0050 ± 0.0174` | `-0.0082 ± 0.0173` | `+0.0600 ± 0.0913` |
+| `ALL λ=1.0` | `+0.0118 ± 0.0204` (2/4) | `+0.0052 ± 0.0084` (2/4) | `-0.0320 ± 0.0399` (2/4) | `-0.0213 ± 0.0153` | `-0.0298 ± 0.0162` | `+0.0980 ± 0.0894` |
+
+- **Interpretation & Caveats**: By $A_t^\lambda - A_t^1 = \gamma(1-\lambda)\sum_{k\ge 1}(\gamma\lambda)^{k-1}[V_\phi(s_{t+k}) - G_{t+k}]$, the monotonic `0/4 → 4/4` sign flip on `PLAY ONLY` diagnoses **local conditional Critic bootstrap bias** on Collector/Rage/Giant/HordeVsWiz trajectories. `WAIT` frames inflate cross-seed `SE` by `4.2×–5.5×` (`18×–30×` variance). Single-step unclipped diagnostic only; requires live controlled PPO verification (`λ ∈ {0.975, 0.995, 1.0}`).
+
+### 6.4 48-Root Follow-Up Actor Counterfactual $Q^{\pi_{\text{follow}}, u2080}(s, a)$ (`K=16` CRN-Paired)
+Backed up to `gdrive:cr_rl_ppo/benchmarks/bench_v2/followup_actor_cfq_48roots.json` (`5,116 bytes`, `2471.0s`).
+*Methodological caveat*: `WAIT` forced `action=0` for `1` frame (`0.4s`) only (`st == 0`), so this measures **immediate play vs deferring 0.4s to $\pi_{\text{follow}}$**.
+
+| Panel / Action (`n`) | `Human_BC` (`Q_win`, `dQ [95% CI]`, `dmg12`) | `u=2336` (`Q_win`, `dQ [95% CI]`, `dmg12`) | `u=2400` (`Q_win`, `dQ [95% CI]`, `dmg12`) | `BC - u2400` `[95% CI]` |
+| :--- | :---: | :---: | :---: | :---: |
+| `pump_macro` `WAIT` (48) | `Q=-0.0039` | `Q=+0.1176` | `Q=+0.2443` | — |
+| `pump_macro` `Collector` (48) | `Q=-0.0369`, `-0.0330 [-0.111, +0.047]` (`-102`) | `Q=+0.0730`, `-0.0446 [-0.112, +0.025]` (`-144`) | `Q=+0.2234`, `-0.0209 [-0.111, +0.068]` (`-217`) | `-0.0120 [-0.129, +0.105]` |
+| `pump_macro` `Giant` (33) | `Q=-0.0241`, `+0.0172 [-0.081, +0.111]` (`+29`) | `Q=+0.0417`, `-0.0439 [-0.122, +0.031]` (`+8`) | `Q=+0.1958`, `-0.0421 [-0.127, +0.042]` (`-50`) | `+0.0593 [-0.072, +0.192]` |
+| `pump_macro` `ZapMachine` (34) | `Q=+0.1443`, `+0.1624 [+0.067, +0.252]` (`-71`) | `Q=+0.1992`, `+0.0793 [-0.041, +0.188]` (`-122`) | `Q=+0.3822`, `+0.1436 [+0.036, +0.257]` (`-189`) | `+0.0188 [-0.094, +0.125]` |
+| `rage_synergy` `WAIT` (48) | `Q=+0.0072` | `Q=+0.1575` | `Q=+0.2720` | — |
+| **`rage_synergy` `Rage` (48)** | `Q=-0.0130`, `-0.0202 [-0.096, +0.059]` (`+60`) | `Q=+0.0704`, `-0.0871 [-0.153, -0.022]` (`+54`) | `Q=+0.1414`, **`-0.1305 [-0.205, -0.060]`** (`+63`) | **`+0.1103 [+0.017, +0.193]`** |
+
+---
+
+## 7. Phase 1 Overnight Autonomous Controlled Ablation: 3-Arm Online PPO Actor $\lambda$ (`u=2396 → u=2428`)
+
+### 7.1 Pre-Launch Smoke Test & Shared `u=2396` Baseline (`2026-12-10 01:41 +08:00`)
+- **Locked Shared Starting Checkpoint (`ppo_u2396.safetensors`)**:
+  - Size: `3,717,676,828` bytes | SHA256: `1605e26ed29ff897d667f0e057b8ce86a2f094a29b660fcdd63cd78acbffe9c9`
+  - Completed training updates: `2396` (`210,506,662` learner samples, `380,376` completed games)
+  - Locked opponent pool: `14` verified core opponents (`continuous_pool_admission=False` across all arms to guarantee zero pool-divergence confounding); `current=0.38 / historical=0.57 / anchor=0.05`.
+  - Locked Critic & Reward: `E4` Unfrozen-130M Multi-Head MSE Critic (`critic_gae_lambda=0.995, critic_mc_mix=1.0, critic_lr=3e-6, head_scale=20.0`), pure zero-sum `win + tower` (`army=0, overflow=0, entropy=0`), `100%` equal level (`11v11`).
+- **1-Update Correctness, Resume & Drive-MD5 Verification Smoke Test (`SMOKE_TEST_PASSED`)**:
+  - `u=2396 → u=2397` (`λ=0.995`): `150.55s` cold-start (`64.3s` PPO opt), `48.57 GiB` peak VRAM (`97.9 GiB` total), `initial_logp_max_error = 1.57e-5`.
+  - Verified read-only WAIT/PLAY Advantage telemetry: `adv_std=0.3892`, `play_raw_adv_std=0.3952`, `wait_raw_adv_std=0.3883`, `play_norm_adv_mean=+0.0591`, `wait_norm_adv_mean=-0.0081`, `play_adv_mc_sign_agree=90.36%`.
+  - **Built-in Causal Critic Banking Probe Discovery at `u=2396`**: `v_calm_4e = +0.4120` vs `v_with_pump = +0.3225` (**`pump_minus_4e = -0.0895`**, Critic directly values a calm board with an active Collector lower than a 4-elixir empty board!) and `v_heavy_push = +0.7277` (`push_minus_6e = +0.2672`).
+  - Verified server-side `Size + MD5` Drive integrity check on all 5 uploaded artifacts and 0-update resume idempotence.
+- **Shared Zero-Update `u=2396` Baseline (`u2396_baseline_eval.json`, Drive MD5 verified)**:
+  - **Selection FixedPool-4 (`512` games, `n_pairs=64`, `seed=20261209`)**: **`63.38%` `[59.57%, 66.99%]`**
+    - `vs Human_BC`: `73.05%` `[66.41%, 78.52%]` | `vs v3_u80`: `64.84%` `[57.80%, 72.66%]` | `vs v7l_u112`: `63.28%` `[56.64%, 69.53%]` | `vs u2080`: `52.34%` `[44.91%, 59.38%]`
+  - **10-Column Tactical Probe (`u=2396`)**: `Collector 14.4%`, `Rage 3.2%`, `Giant 49.1%`, `ZapMachine 33.3%`, `MinionHorde 43.8%`, `Wizard 8.7%`, `MiniPekka 9.4%`, `DarkPrince 38.2%`, `HordeVsWiz 45.3%`, `Wait5e 95.9%`.
+  - **`Bench_V2 Val_MC` (`val_mc.pt`, 256 roots × K=32)**: `EV_raw = 0.4374`, **`EV* = 0.4611 [0.3346, 0.5758]`**, `Pearson r = 0.7268`, `Spearman ρ = 0.7254`, `slope = 0.7068`, `bias = +0.1192`, `Early/Mid/Late EV* = 0.4312 / 0.4470 / 0.5118` (`Test_MC` strictly withheld until final holdout verification).
+
+### 7.2 Arm A (`arm_A_lam0975_s1`, Actor $\lambda = 0.975$ Control, `u=2396 → u=2428`) — COMPLETED & MD5-VERIFIED (`04:12 +08:00`)
+- **Drive Persistence**: `gdrive:cr_rl_ppo/experiments/exp_lambda_20261210/arm_A_lam0975_s1/` (`12/12` artifacts server-side `Size + MD5` verified).
+- **Engineering Note**: Initial run experienced an in-process sidecar GC/CUDA stream race at `u=2414`; resumed cleanly from `u=2408` under isolated child-process `_train-worker` (`20/20` updates zero faults, `mean 135.93s/update`).
+- **Selection FixedPool-4 (`512` games, `seed=20261209`)**: **`67.58%` `[64.26%, 71.00%]`**
+  - Paired vs `u=2396` (`63.38%`): **`+4.20%` `[-0.20%, +8.50%]`** (`256` mirrored pairs, `P(Δ > 0) = 96.8%`)
+  - Per-opponent: `Human_BC 73.44%` (`+0.39%`), `v3_u80 68.36%` (`+3.52%`), `v7l_u112 72.66%` (`+9.38%`), `u2080 55.86%` (`+3.52%`)
+- **`Bench_V2 Val_MC` (`u=2428`)**: `EV_raw = 0.5013`, **`EV* = 0.5285 [0.4184, 0.6342]`** (`+0.0674` vs `u=2396`), `Mid EV* = 0.5475` (`+0.1005`), `Pearson r = 0.7415`, `Spearman ρ = 0.7406`, `slope = 0.7711`, `bias = +0.0853`.
+- **Actor 10-Column Probe Trajectory (`u=2396 → u=2412 → u=2420 → u=2428`)**:
+  - `Collector`: `14.4% → 12.8% → 12.0% → 11.8%` | `Rage`: `3.2% → 2.5% → 2.3% → 2.1%`
+  - `Giant`: `49.1% → 52.2% → 53.3% → 54.2%` | `ZapMachine`: `33.3% → 32.6% → 32.5% → 31.9%`
+  - `MinionHorde`: `43.8% → 46.2% → 46.4% → 46.7%` | `HordeVsWiz`: `45.3% → 47.7% → 50.3% → 51.6%` | `Wait5e`: `95.9% → 96.2%`
+- **Real Online PPO Update Diagnostics (32-update mean, `first → last`)**:
+  - `ev_mc = 0.3454` (`0.3279 → 0.3586`), `mid_ev = 0.3268`, online `slope = 0.9244` (`0.8732 → 0.9622`)
+  - `adv_std = 0.1854` (`play_raw_adv_std = 0.1998`, `wait_raw_adv_std = 0.1833`), `play_norm_adv_mean = +0.0252`, **`play_adv_mc_sign_agree = 71.27%`**
+  - `clip_fraction = 0.00049`, `card_kl = 0.00010`, `anchor_kl = 0.1342 → 0.1811`, `card_ent = 0.2817 → 0.2405`, `pump_minus_4e = -0.0881` (`-0.0890 → -0.1045`)
+
+### 7.3 Arm B (`arm_B_lam0995_s1`, Actor $\lambda = 0.995$, `u=2396 → u=2428`) — COMPLETED & MD5-VERIFIED (`05:31 +08:00`)
+- **Drive Persistence**: `gdrive:cr_rl_ppo/experiments/exp_lambda_20261210/arm_B_lam0995_s1/` (`10/10` synchronous artifacts server-side `Size + MD5` verified + background `ppo_u002428` upload active; `32/32` continuous updates in `attempt 1/4`, zero faults, `mean 138.30s/update`).
+- **Selection FixedPool-4 (`512` games, `seed=20261209`)**: **`66.60%` `[62.89%, 70.41%]`**
+  - Paired vs `u=2396` (`63.38%`): **`+3.22%` `[-1.27%, +7.81%]`** (`256` mirrored pairs, `P(Δ > 0) = 91.1%`)
+  - Paired vs `Arm A (λ=0.975, 67.58%)`: **`-0.98%` `[-5.47%, +3.22%]`** (`256` mirrored pairs, `P(Δ > 0) = 31.8%` — statistically indistinguishable at 512g!)
+  - Per-opponent: **`Human_BC 76.17%`** (`+2.73%` vs Arm A), `v3_u80 65.62%` (`-2.74%` vs Arm A), `v7l_u112 67.19%` (`-5.47%` vs Arm A), **`u2080 57.42%`** (`+1.56%` vs Arm A — highest score against strongest opponent!)
+- **`Bench_V2 Val_MC` (`u=2428`)**: `EV_raw = 0.4513`, **`EV* = 0.4757 [0.3460, 0.5947]`** (`+0.0146` vs `u=2396`), `Mid EV* = 0.4781`, `Pearson r = 0.7314`, `Spearman ρ = 0.7348`, `slope = 0.7166`, `bias = +0.0782`.
+- **Actor 10-Column Probe Trajectory (`u=2396 → u=2404 → u=2412 → u=2420 → u=2428`) — CHRONIC DRIFT 100% HALTED**:
+  - `Collector`: `14.4% → 14.3% → 14.9% → 14.7% → 14.6%` (`+0.2%`, vs Arm A `11.8%`)
+  - `Rage`: `3.2% → 3.0% → 3.1% → 2.9% → 2.9%` (vs Arm A `2.1%`)
+  - `Giant`: `49.1% → 49.5% → 48.2% → 49.2% → 49.2%` (`+0.1%`, vs Arm A `54.2%`)
+  - `ZapMachine`: `33.3% → 33.3% → 33.7% → 33.2% → 33.3%` (vs Arm A `31.9%`)
+  - `MinionHorde`: **`43.8% → 43.0% → 42.7% → 41.6% → 41.1%`** (`-2.7%` reversal, vs Arm A `46.7%`)
+  - `HordeVsWiz`: **`45.3% → 45.8% → 45.9% → 44.5% → 44.9%`** (`-0.4%`, vs Arm A `51.6%`) | `Wait5e`: `95.9% → 96.7%`
+- **Real Online PPO Update Diagnostics (32-update mean, `first → last`)**:
+  - `ev_mc = 0.3542` (`0.3279 → 0.3633`), `mid_ev = 0.3380` (`0.3180 → 0.3520`), online `slope = 0.9308` (`0.8732 → 0.9675`)
+  - `adv_std = 0.3839` (`2.07×` Arm A; `play_raw_adv_std = 0.3957`, `wait_raw_adv_std = 0.3822`), `play_norm_adv_mean = +0.0231`, **`play_adv_mc_sign_agree = 90.08%`** (`+18.81%` over Arm A!)
+  - `clip_fraction = 0.00018`, `card_kl = 0.00008`, **`anchor_kl = 0.1315 → 0.1311`** (zero runaway vs Arm A `0.1811`!), **`card_ent = 0.2789 → 0.2787`** (zero entropy collapse vs Arm A `0.2405`!), `pump_minus_4e = -0.0831` (`-0.1034 → -0.0961`).
+
+### 7.4 Arm C (`arm_C_lam1000_s1`, Actor $\lambda = 1.0$, `u=2396 → u=2428`) — COMPLETED & MD5-VERIFIED (`06:50 +08:00`)
+- **Drive Persistence**: `gdrive:cr_rl_ppo/experiments/exp_lambda_20261210/arm_C_lam1000_s1/` (`32/32` continuous updates in `attempt 1/4`, zero faults, `mean 136.42s/update`).
+- **Selection FixedPool-4 (`512` games, `seed=20261209`)**: **`64.75%` `[61.04%, 68.36%]`**
+  - Paired vs `u=2396` (`63.38%`): **`+1.37%` `[-3.22%, +5.67%]`** (`256` pairs, `P(Δ > 0) = 71.8%`)
+  - Paired vs `Arm A (λ=0.975, 67.58%)`: **`-2.83%` `[-7.13%, +1.56%]`** (`P(Δ > 0) = 10.0%`)
+  - Paired vs `Arm B (λ=0.995, 66.60%)`: **`-1.86%` `[-6.54%, +2.93%]`** (`P(Δ > 0) = 21.7%`)
+  - Per-opponent: `Human_BC 74.61%`, `v3_u80 61.72%`, `v7l_u112 67.97%`, `u2080 54.69%`
+- **`Bench_V2 Val_MC` (`u=2428`)**: `EV_raw = 0.4499`, **`EV* = 0.4743 [0.3517, 0.5868]`**, `Mid EV* = 0.4720`, `Pearson r = 0.7190`, `Spearman ρ = 0.7182`, `slope = 0.7353`, `bias = +0.0672`.
+- **Actor 10-Column Probe Trajectory (`u=2396 → u=2404 → u=2412 → u=2420 → u=2428`) — ACTIVE DIRECTION REVERSAL**:
+  - `Collector`: **`14.4% → 14.6% → 15.6% → 16.2% → 16.9%`** (`+2.5pp` active upward recovery!)
+  - `Rage`: **`3.2% → 3.4% → 3.7% → 3.8% → 4.2%`** (`+1.0pp` active upward recovery!)
+  - `Giant`: **`49.1% → 48.1% → 47.2% → 45.3% → 43.8%`** (`-5.3pp` active downward reversal!)
+  - `ZapMachine`: **`33.3% → 33.9% → 33.5% → 34.7% → 35.1%`** (`+1.8pp`)
+  - `MinionHorde`: `43.8% → 43.1% → 43.4% → 42.7% → 42.8%` (`-1.0pp`) | `HordeVsWiz`: `45.3% → 43.8%` (`-1.5pp`) | `Wait5e`: `95.9% → 98.1%` (`+2.2pp`)
+- **Real Online PPO Update Diagnostics (32-update mean, `first → last`)**:
+  - `ev_mc = 0.3585`, `mid_ev = 0.3426`, online `slope = 0.9200`
+  - `adv_std = 0.6926` (`3.74×` Arm A; `play_raw_adv_std = 0.6779`, `wait_raw_adv_std = 0.6943`), `play_norm_adv_mean = +0.0201`, `play_adv_mc_sign_agree = 100.0%`
+  - `clip_fraction = 0.00026`, `approx_kl = 0.000088`, `card_kl = 0.000085`, **`actor_grad_norm = 0.1311`**, **`anchor_kl = 0.1309 → 0.0971`**, `card_ent = 0.2783 → 0.2778`, `pump_minus_4e = -0.0962`.
+
+### 7.5 Complete 3-Arm Summary Table (`u=2396 → u=2428`, 32 Updates, Seed 1)
+
+| Metric | `u=2396` (Start) | `Arm A` (`λ=0.975`) | `Arm B` (`λ=0.995`) | `Arm C` (`λ=1.000`) |
+| :--- | :---: | :---: | :---: | :---: |
+| **FixedPool-4 (`512g` Paired)** | `63.38%` `[59.6, 67.0]` | **`67.58%`** `[64.3, 71.0]` | **`66.60%`** `[62.9, 70.4]` | `64.75%` `[61.0, 68.4]` |
+| **Paired $\Delta$ vs `u=2396` `[95% CI]`** | — | `+4.20pp` `[-0.20, +8.50]` | `+3.22pp` `[-1.27, +7.81]` | `+1.37pp` `[-3.22, +5.67]` |
+| **Paired $\Delta$ vs `Arm A` `[95% CI]`** | `-4.20pp` | — | `-0.98pp` `[-5.47, +3.22]` | `-2.83pp` `[-7.13, +1.56]` |
+| **`Bench_V2 Val_MC EV*` `[95% CI]`** | `0.4611` `[0.335, 0.576]` | **`0.5285`** `[0.418, 0.634]` | `0.4757` `[0.346, 0.595]` | `0.4743` `[0.352, 0.587]` |
+| **Online `ev_mc` / `slope` (32u mean)** | — | `0.3454` / `0.9244` | `0.3542` / `0.9308` | `0.3585` / `0.9200` |
+| **Raw `adv_std` (`play` / `wait`)** | — | `0.1854` (`0.200 / 0.183`) | `0.3839` (`0.396 / 0.382`) | `0.6926` (`0.678 / 0.694`) |
+| **`update_kl` (`approx_kl` / `card_kl`)** | — | `1.06e-4` / `1.02e-4` | `0.86e-4` / `0.83e-4` | `0.88e-4` / `0.85e-4` |
+| **`actor_grad_norm` / `clip_fraction`** | — | `0.1278` / `0.00049` | `0.1245` / `0.00018` | `0.1311` / `0.00026` |
+| **End `card_ent` / `anchor_kl`** | `~0.280` / `~0.131` | `0.2405` / `0.1811` | **`0.2787` / `0.1311`** | `0.2778` / `0.0971` |
+| **End `Collector` / `Rage` / `Giant` / `HordeVsWiz`** | `14.4 / 3.2 / 49.1 / 45.3%` | `11.8 / 2.1 / 54.2 / 51.6%` | **`14.6 / 2.9 / 49.2 / 44.9%`** | **`16.9 / 4.2 / 43.8 / 43.8%`** |
+
+### 7.6 Expanded 1,024-Game FixedPool-4, 6-Model PFSP-Pool (`384g`), & Dynamic On-Policy MC Audit (`07:17 +08:00`)
+Backed up & MD5-verified on Drive: `gdrive:cr_rl_ppo/experiments/exp_lambda_20261210/phase2_expanded_eval_s1.json` (note: `Arm C` final `ppo_u002428.safetensors` also passed `10/10` Drive MD5 verification).
+*Transparency note on `Pool6_384g`*: All 6 opponents (`v3_u21, v7f_u100, v7g_u100, v7h_u100, u2140, hist_2753`) belong to the active 14-opponent PFSP training pool (`opponent_pool_clean.json`), NOT truly out-of-distribution opponents (`u=2396` started at `46.88%` vs `v7g_u100`, making `v7g_u100` a top-weighted PFSP target during training).
+
+| Model (`u=2428`) | `FixedPool-4` Seed 2 (`512g`) | **`FixedPool-4` Combined (`1,024g`)** | Paired $\Delta$ vs `u2396` (`1,024g`) | In-Pool `PFSP-6` (`384g`) | Paired $\Delta$ vs `Arm A` (`PFSP-6`) | **Dynamic On-Policy MC (`64×K16`) `EV*` / `slope` / `Mid EV*`** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `u=2396` (Start) | `65.62%` `[62.2, 69.4]` | `64.50%` | — | `62.76%` `[58.5, 67.1]` | `-5.99pp` `[-11.1, -0.9]` | `0.5344` `[0.298, 0.702]` / `0.7452` / `0.4706` |
+| **`Arm A` (`λ=0.975`)** | `65.72%` `[62.2, 69.4]` | `66.65%` | `+2.15pp` `[-1.07, +5.42]` | **`68.75%`** `[64.5, 72.9]` | — | **`0.2204`** `[-0.175, 0.541]` / **`0.6224`** / `0.4601` |
+| **`Arm B` (`λ=0.995`)** | **`67.68%`** `[64.1, 71.2]` | **`67.14%`** | **`+2.64pp`** `[-0.44, +5.91]` | `62.24%` `[58.1, 66.2]` | **`-6.51pp`** `[-11.6, -2.0]` | **`0.7103`** `[0.568, 0.833]` / **`0.8879`** / `0.5249` |
+| **`Arm C` (`λ=1.000`)** | **`67.68%`** `[64.1, 71.1]` | `66.21%` | `+1.71pp` `[-1.71, +4.98]` | `62.24%` `[58.1, 66.3]` | **`-6.51pp`** `[-11.9, -1.2]` | **`0.7852`** `[0.657, 0.886]` / **`0.8585`** / **`0.8338`** |
+
+- **Key Unfiltered Findings**:
+  1. **On `1,024` paired `FixedPool-4` games**, `Arm B (67.14%)`, `Arm A (66.65%)`, and `Arm C (66.21%)` are tightly clustered (`B - A = +0.49pp [-2.69, +3.52]`).
+  2. **Negative/Mixed Result on `PFSP-6` (`384g`)**: Against the 6 PFSP training-pool opponents (led by `v7g_u100`, where `Arm A` jumped `46.88% → 75.00%` vs `Arm B` `64.06%`), `Arm A` beat `Arm B` and `Arm C` by **`+6.51pp`** (`95% CI [+1.95, +11.59]`). Thus higher $\lambda$ (`0.995 / 1.0`) slowed down 32-update exploitation of specific PFSP nemeses (`v7g_u100, v3_u21`) even while stabilizing policy entropy. `Arm D1` (`λ=0.975, LR=1.7e-7`, currently running) will test how much of this comes from update step size vs $\lambda$.
+  3. **Dynamic On-Policy MC Calibration Divergence**: Under each Actor's own fresh state distribution (`64 roots × K=16`), `Arm B` (`EV* = 0.7103, slope = 0.8879`) and `Arm C` (`EV* = 0.7852, slope = 0.8585`) achieved much stronger Critic alignment than `Arm A` (`EV* = 0.2204, slope = 0.6224`, `Late EV* = -0.4335`), consistent with `Arm A`'s rapid policy drift (`anchor_kl → 0.1811`) outrunning its Critic.
+
+### 7.7 Phase 2A Low-LR Control (`arm_D_lam0975_lr14e8_s1`, $\lambda = 0.975$, Pinned `Actor LR = 1.4e-7`) — IN PROGRESS
+- **Critical Early Telemetry Catch (`adaptive_kl.py:234` LR-Ratcheting Bug)**:
+  - During the initial launch of `arm_D1` (`Actor LR = 1.7e-7, adaptive_actor_lr = False`), live inspection of `learning_rates.actor` at `u=2398` caught that `restore_actor_lr_controller` (`src/cr_rl/training/adaptive_kl.py:234`) ignores `enabled=False` whenever `saved_state["adaptive_actor_lr"]` exists in the resumed checkpoint (`ppo_u2396` carries `min_lr=1.0e-7, max_lr=2.0e-7`), causing `AdaptiveActorLearningRate` to ratchet `1.7e-7` right back up to the `2.0e-7` ceiling after 1 update!
+  - Immediately terminated the ratcheted run at `u=2402` (saving ~55 minutes of duplicate `2.0e-7` GPU compute), fixed `scripts/run_controlled_lambda_ppo_ablation.py` to pin `adaptive_actor_lr = True, adaptive_actor_lr_min = actor_lr, adaptive_actor_lr_max = actor_lr, override_adaptive_actor_lr = True`, and relaunched clean **`arm_D_lam0975_lr14e8_s1`** (`Actor LR = 1.4e-7` = `0.70×` of `2.0e-7`).
+  - **Live Verification (`u=2397 → u=2398`)**: Confirmed `actor_lrs` remained 100% locked at `[1.4e-7, 2.8e-7, 1.12e-5, 3.5e-5]` (`reason = at_ceiling`) across updates, cutting `u=2397` `approx_kl` from `8.641e-5` (`Arm A`) to **`4.257e-5`** (`0.493×`, matching `(1.4/2.0)^2 = 0.49` and strictly below `Arm B`'s `0.86e-4`). Upon completing `u=2428`, `run_phase2_holdout_and_armD.py` automatically runs `1,024g FixedPool-4 + 384g PFSP-6 + 64×16 OnPolicy_MC` and hands over with zero idle gap to `run_sim2real_master_pipeline.py`.
+
+---
+
+## 8. Phase 2B: Sim-to-Real Mainline Audit, 8-Tick Human Replay Reconstruction, & Chained Master Pipeline
+
+### 8.1 Five Audited & Fixed Sim-to-Real / Search Bugs
+1. **Bug #1 — Dead `V19` Head in `evaluate_lookahead_search.py:27`**: `state_value_model_from_checkpoint` leaves `critic.use_multi_head_critic = False`, evaluating the uncalibrated legacy `V19` dual head instead of `E4` (`V_win + V_tower`). Fixed in `scripts/run_sim2real_zero_train_search.py` (`critic.use_multi_head_critic = True`, `critic.tower_phi_weights = (0.15, 0.20, 0.15)`).
+2. **Bug #2 — Blind Leaf `privileged_encoder` in `test_time_search.py:1372`**: `_eval_critic_sequence_leaf` called `critic.forward_state(...)` with `enemy_priv=None`, zeroing out `E4`'s privileged opponent representation at every search leaf. Fixed in `scripts/run_sim2real_zero_train_search.py` (passing exact `opp_raw[:, enemy_priv_idx]`, plus logging an explicit `S2_BlindPriv` ablation arm on identical `H=60` trajectories to isolate Bug #2's effect).
+3. **Bug #3 — `3×–5×` Leaf Potential Mismatch in `test_time_search.py:48, 1312`**: Defaulted to `gamma=0.9995` and `RewardConfig(0.05, 0.04, 0.10)` instead of v20's `gamma=0.9997` and `RewardConfig(0.15, 0.20, 0.15)`, breaking $-\Phi_{\text{tower}}(s_t)$ cancellation across candidates. Fixed in `scripts/run_sim2real_zero_train_search.py`.
+4. **Bug #4 — Omniscient Search vs Independent Verification**: Existing search scripts pass hidden opponent deck/state (`omniscient counterfactual branching`) and lacked independent-seed rollout verification. `scripts/run_sim2real_zero_train_search.py` explicitly frames the experiment as **Training-Time Omniscient Counterfactual Search** (`S0` Raw vs `S1` `3×K2×H20` vs `S2` `3×K2×H60` vs `S3` `4×K2×H60` two-card macro combo search) and judges every chosen action/option strictly via **disjoint-RNG-seed (`seed_eval != seed_search`) `K_eval = 16` full-to-terminal CRN rollouts**.
+5. **Bug #5 (NEWLY DISCOVERED) — Silent `set_hand_order` No-Op + Unseeded Prefix Corruption in `crforge.py:362` & `state_selfplay.py:2146`**:
+   - Live CPU testing on Cloud G4 revealed that `crforge_env.VectorBattle` has **no `set_hand_order` method**, so `if hasattr(self.lanes[index], "set_hand_order"):` in `crforge.py:362` was a **silent no-op**, while `state_selfplay.py:2146` passed a fresh random `seed` on every replay takeover! As a result, the simulator dealt a random opening hand instead of the human opening hand, causing **`23.31%` of replayed human prefix card plays to become illegal and drop to `WAIT`** (`76.69%` legality)!
+   - **Fix (`src/cr_rl/training/replay_starts.py`, `src/cr_rl/training/state_selfplay.py:2145`)**: Propagated `seed = initial_simulator_seed` (which pairs with the latent-cycle-permuted `deck0, deck1, slots0, slots1` to deal the exact opening hand + queue in CrForge) through `ReplayEpisode` and `ReplayStartPlan` into `reset_env`. Verified Stage-B prefix playback legality jumped from **`76.69% → 100.0000%` (`3,172 / 3,172` plays legal, `0` faults)**!
+
+### 8.2 Native `decision_ticks=8` Human Replay Dataset & 2-Stage Fidelity Audit (`human_replays_8tick_v1_292g`)
+Backed up & MD5-verified on Drive: `gdrive:cr_rl_ppo/experiments/sim2real_20261210/human_replays_8tick_v1.tar.gz` and `human_fidelity_audit_8tick.json` (local copy: `docs/benchmark_results_20261209/human_replays_8tick_fidelity_audit.json`).
+
+| Audit Metric | Value | Notes |
+| :--- | :---: | :--- |
+| **Accepted Dual-Seat Human Matches** | **`292 / 292` (`100%`)** | `247` unique 8-card human ladder decks, `120` unique cards |
+| **Leak-Free Match-Level Split (`SHA256`)** | **`175` Train / `58` Val / `59` Heldout** | Both seats of a match share `canonical_game_signature` (`0` match leakage) |
+| **Held-Out Seats with Unseen Ladder Decks** | **`60 / 118` (`50.85%`)** | Strictly outside all `151` PPO training decks (`200/350 = 57.1%` in Train) |
+| **Card Play Execution Rate (`5-tick → 8-tick`)** | **`91.65%` (`15,220 / 16,606`)** | **`91.41%` exact card + exact `(col, row)` tile**; `0.11%` r3 snap; `2.03%` omitted (`6.32%` post-early-terminal) |
+| **Champion Ability Execution Rate** | **`89.00%` (`688 / 773`)** | Native `2305 / 2306` ability slots |
+| **Tick Quantization Shift (`|t_8 - t_5|`)** | **Median `2.0` ticks (`0.10s`)** | Mean `2.19` ticks (`0.11s`), P95 `4.0` ticks (`0.20s`) |
+| **Synchronous `400`-Tick Tower HP Error** | **Median AE `69.58 HP` (`2.28%`)** | Mean AE `172.20 HP` (`5.64%` of `3052` HP); `t=20s: 1.99`, `t=60s: 105.9`, `t=100s: 189.2` |
+| **Synchronous Elixir / Board Troop MAE** | **`0.207` elixir / `0.351` troops** | `241 / 292` (`82.5%`) games have mean Tower HP MAE $\le 300$ HP |
+| **`ReplayStartPool` Prefix Playback Legality** | **`100.0000%` (`3,172 / 3,172`)** | Up from `76.69%` under old unseeded bug; `0` simulator faults across `32,688` steps |
+
+### 8.3 Chained Zero-Idle Sim-to-Real Execution Queue (`scripts/run_sim2real_master_pipeline.py`)
+Automatically chained behind `arm_D_lam0975_lr14e8_s1` (`chain_after_arm_d.sh`):
+1. **Step 1**: Generate 1-to-1 covariate-matched self-play dataset `selfplay_replays_8tick_v1` (`174` train episodes matched to `Train_Human_Starts` on `steps`, mid-game `|own_hp - ene_hp|`, and combat density) + Drive MD5 backup.
+2. **Step 2**: Evaluate `u2396, Arm A, Arm B, Arm C, Arm D` on **Tier-2 Held-Out Human Mid-Game Takeover (`512` CRN-paired takeovers across `59` held-out human matches + Unseen Human Ladder Decks)**.
+3. **Step 3**: Execute 4-bug-fixed **Zero-Training Counterfactual Search Benchmark** (`S0` Raw vs `S1` `H=20` vs `S2` `H=60` vs `S2_BlindPriv` vs `S3` `Macro2Card_H60`) on `64` held-out human roots × `K_eval = 16` independent full-game rollouts.
+4. **Step 4 & 5**: Execute **3-Arm Controlled Replay Start PPO Ablation** (`RS_A` `0%` normal vs `RS_B` `20%` matched self-play vs `RS_C` `20%` real human `Train_Human_Starts`, locked `u=2396`, `E4` Critic, `Actor λ = 0.995`), saving both `u=2408` (`12u` equal-update/compute) and `u=2410` (`14u` equal-effective-PPO-frame) checkpoints for full Tier-1 (`1,024g FixedPool-4`) + Tier-2 (`512` Holdout Human Takeovers) evaluation.
+
+
+
+
+
+
+

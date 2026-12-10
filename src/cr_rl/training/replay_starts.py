@@ -47,6 +47,7 @@ class ReplayEpisode:
     counter_cutpoints_seat0: np.ndarray  # int32 sorted valid cut steps for seat 0
     counter_cutpoints_seat1: np.ndarray  # int32 sorted valid cut steps for seat 1
     max_cut_step: int = 0
+    seed: int | None = None
 
 
 @dataclass(frozen=True)
@@ -69,6 +70,7 @@ class ReplayStartPlan:
     actions0: np.ndarray  # int32 [cut_step]
     actions1: np.ndarray  # int32 [cut_step]
     is_late_cut: bool = False
+    seed: int | None = None
 
 
 def _extract_opening_order(
@@ -313,6 +315,8 @@ class ReplayStartPool:
                 pref = tuple(int(s) for s in pref_raw if int(s) in (0, 1)) or (0, 1)
                 c0 = _find_counter_cutpoints(acts1, min_step=self.min_steps, max_step=max_cut)
                 c1 = _find_counter_cutpoints(acts0, min_step=self.min_steps, max_step=max_cut)
+                raw_seed = shard.get("seed") if shard.get("seed") is not None else record.get("initial_simulator_seed")
+                ep_seed = int(raw_seed) if raw_seed is not None else None
                 ep = ReplayEpisode(
                     shard_index=shard_idx,
                     identity=identity,
@@ -322,7 +326,7 @@ class ReplayStartPool:
                     slots0=open0[1],
                     slots1=open1[1],
                     hand_order0=open0[2],
-                    hand_order1=open1[2],
+                    hand_order1=open0[2],
                     towers=(PRINCESS_TOWER_GROUP, PRINCESS_TOWER_GROUP),
                     actions0=acts0[: max_cut + 4],
                     actions1=acts1[: max_cut + 4],
@@ -330,6 +334,7 @@ class ReplayStartPool:
                     counter_cutpoints_seat0=c0,
                     counter_cutpoints_seat1=c1,
                     max_cut_step=int(max_cut),
+                    seed=ep_seed,
                 )
                 self.episodes.append(ep)
                 self.by_cohort.setdefault(cohort, []).append(ep)
@@ -441,4 +446,5 @@ class ReplayStartPool:
             towers=ep.towers,
             actions0=ep.actions0[:cut_step],
             actions1=ep.actions1[:cut_step],
+            seed=ep.seed,
         )

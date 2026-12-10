@@ -69,6 +69,8 @@ class StatePPOConfig:
     anchor_card_forward_weight: float = 0.5
     anchor_per_frame_deadzone: bool = False
     anchor_wait_tile_kl_weight: float = 1.0
+    anchor_cond_play_kl_weight: float = 0.0
+    detach_reserved_in_wait: bool = False
     clip_coef_high: float | None = None
     dual_clip_coef: float | None = None
     decoupled_action_clip: bool = False
@@ -91,6 +93,7 @@ class StatePPOConfig:
     critic_short_gamma: float = 0.975
     critic_short_coef: float = 0.25
     critic_hl_gauss: bool = True
+    use_multi_head_critic: bool = False
     cache_reference: bool = True
     defer_scalar_metrics: bool = True
     play_only_placement: bool = False
@@ -802,6 +805,7 @@ def prepare_state_rollout_targets(
             batched_adv[seg_i] = adv_b[:tl, col].clone()
             batched_ret[seg_i] = ret_b_np[:tl, col].astype(np.float32, copy=True)
 
+    all_td_sq: list[np.ndarray] = []
     for seg_idx, seg in enumerate(segments):
         t_len = len(seg["raw_obs"])
         role_name = str(seg.get("opponent_role", "default") or "default")
@@ -937,6 +941,12 @@ def prepare_state_rollout_targets(
         seg["actor_mask"] = actor_mask
         seg["critic_mask"] = critic_mask
 
+        vine_ov = seg.get("_vine_adv_overrides")
+        if vine_ov:
+            adv_1d = adv_1d.clone()
+            for v_step_idx, v_raw_adv in vine_ov.items():
+                if 0 <= int(v_step_idx) < t_len:
+                    adv_1d[int(v_step_idx)] = float(v_raw_adv)
         all_raw_adv.append(adv_1d)
         actor_masks.append(actor_mask)
         critic_masks.append(critic_mask)
@@ -948,6 +958,19 @@ def prepare_state_rollout_targets(
             rp_ov, rp_tg = role_val_pairs.setdefault(role_name, ([], []))
             rp_ov.append(ov_sel)
             rp_tg.append(tg_sel)
+            ov_full = np.asarray(seg["old_values"], dtype=np.float32)
+            rw_full = np.asarray(seg["rewards"], dtype=np.float32)
+            dn_full = (
+                np.asarray(seg["dones"], dtype=bool)
+                if "dones" in seg
+                else np.logical_or(seg["terminated"], seg.get("truncated", False))
+            )
+            nxt_full = np.empty_like(ov_full)
+            if t_len > 1:
+                nxt_full[:-1] = ov_full[1:]
+            nxt_full[-1] = float(seg.get("bootstrap_value", 0.0))
+            td_1d = rw_full + float(gamma) * (~dn_full).astype(np.float32) * nxt_full - ov_full
+            all_td_sq.append(np.square(td_1d[critic_mask]))
 
     flat_adv = torch.cat(all_raw_adv, dim=0)
     flat_actor_mask = np.concatenate(actor_masks, axis=0)
@@ -978,10 +1001,48 @@ def prepare_state_rollout_targets(
         adv_std = 0.0
 
     offset = 0
+    raw_np = flat_adv.numpy()
+    norm_np = normalized.numpy()
+    play_raw_list: list[np.ndarray] = []
+    wait_raw_list: list[np.ndarray] = []
+    play_norm_list: list[np.ndarray] = []
+    wait_norm_list: list[np.ndarray] = []
+    play_mc_agree_hits = 0
+    play_mc_agree_tot = 0
     for seg in segments:
         t_len = len(seg["raw_obs"])
-        seg["advantages"] = normalized[offset : offset + t_len].numpy().astype(np.float32)
+        seg_norm = norm_np[offset : offset + t_len].astype(np.float32)
+        seg_raw = raw_np[offset : offset + t_len]
+        seg["advantages"] = seg_norm
+        if t_len > 0 and "actions" in seg and "actor_mask" in seg:
+            am = np.asarray(seg["actor_mask"], dtype=bool)
+            is_play = am & (np.asarray(seg["actions"]) > 0)
+            is_wait = am & (np.asarray(seg["actions"]) == 0)
+            if is_play.any():
+                play_raw_list.append(seg_raw[is_play])
+                play_norm_list.append(seg_norm[is_play])
+                if seg.get("mc_returns") is not None and "old_values" in seg:
+                    mc_a = np.asarray(seg["mc_returns"], dtype=np.float32)[is_play] - np.asarray(seg["old_values"], dtype=np.float32)[is_play]
+                    nz = (np.abs(seg_raw[is_play]) > 1e-6) & (np.abs(mc_a) > 1e-6)
+                    if nz.any():
+                        play_mc_agree_hits += int((np.sign(seg_raw[is_play][nz]) == np.sign(mc_a[nz])).sum())
+                        play_mc_agree_tot += int(nz.sum())
+            if is_wait.any():
+                wait_raw_list.append(seg_raw[is_wait])
+                wait_norm_list.append(seg_norm[is_wait])
         offset += t_len
+
+    p_raw_all = np.concatenate(play_raw_list) if play_raw_list else np.zeros(0, dtype=np.float32)
+    w_raw_all = np.concatenate(wait_raw_list) if wait_raw_list else np.zeros(0, dtype=np.float32)
+    p_nrm_all = np.concatenate(play_norm_list) if play_norm_list else np.zeros(0, dtype=np.float32)
+    w_nrm_all = np.concatenate(wait_norm_list) if wait_norm_list else np.zeros(0, dtype=np.float32)
+    tot_pw = len(p_raw_all) + len(w_raw_all)
+    play_raw_adv_std = float(np.std(p_raw_all)) if len(p_raw_all) > 1 else 0.0
+    wait_raw_adv_std = float(np.std(w_raw_all)) if len(w_raw_all) > 1 else 0.0
+    play_norm_adv_mean = float(np.mean(p_nrm_all)) if len(p_nrm_all) > 0 else 0.0
+    wait_norm_adv_mean = float(np.mean(w_nrm_all)) if len(w_nrm_all) > 0 else 0.0
+    play_frac = float(len(p_raw_all) / tot_pw) if tot_pw > 0 else 0.0
+    play_adv_mc_sign_agree = float(play_mc_agree_hits / play_mc_agree_tot) if play_mc_agree_tot > 0 else float("nan")
 
     explained_var = float("nan")
     if all_targets:
@@ -1001,12 +1062,45 @@ def prepare_state_rollout_targets(
                 role_ev[r_name] = float(1.0 - np.var(ry_true - ry_pred) / rvar)
 
     ev_mc = float("nan")
+    mc_rmse = float("nan")
+    mc_mae = float("nan")
+    mc_corr = float("nan")
+    mc_spearman = float("nan")
+    mc_calib_slope = float("nan")
+    mc_bias = float("nan")
+    mc_sign_acc = float("nan")
+    td_err_rms = float(np.sqrt(np.mean(np.concatenate(all_td_sq)))) if all_td_sq else float("nan")
     if all_mc_targets:
         mc_y_true = np.concatenate(all_mc_targets)
         mc_y_pred = np.concatenate(all_mc_old_values)
+        mc_err = mc_y_pred - mc_y_true
+        mc_rmse = float(np.sqrt(np.mean(np.square(mc_err))))
+        mc_mae = float(np.mean(np.abs(mc_err)))
+        mc_bias = float(np.mean(mc_err))
         mc_var = float(np.var(mc_y_true))
+        pred_var = float(np.var(mc_y_pred))
         if mc_var > 1e-8:
             ev_mc = float(1.0 - np.var(mc_y_true - mc_y_pred) / mc_var)
+        if mc_var > 1e-8 and pred_var > 1e-8:
+            cov_yp = float(np.mean((mc_y_true - np.mean(mc_y_true)) * (mc_y_pred - np.mean(mc_y_pred))))
+            mc_corr = float(cov_yp / np.sqrt(mc_var * pred_var))
+            mc_calib_slope = float(cov_yp / pred_var)
+            if len(mc_y_true) >= 4:
+                ord_t = np.argsort(mc_y_true, kind="mergesort")
+                rk_t = np.empty(len(mc_y_true), dtype=np.float64)
+                rk_t[ord_t] = np.arange(len(mc_y_true), dtype=np.float64)
+                ord_p = np.argsort(mc_y_pred, kind="mergesort")
+                rk_p = np.empty(len(mc_y_pred), dtype=np.float64)
+                rk_p[ord_p] = np.arange(len(mc_y_pred), dtype=np.float64)
+                vt_r = float(np.var(rk_t))
+                vp_r = float(np.var(rk_p))
+                if vt_r > 1e-8 and vp_r > 1e-8:
+                    mc_spearman = float(
+                        np.mean((rk_t - np.mean(rk_t)) * (rk_p - np.mean(rk_p))) / np.sqrt(vt_r * vp_r)
+                    )
+        decisive = (np.abs(mc_y_pred) >= 0.10) & (np.abs(mc_y_true) >= 0.10)
+        if decisive.any():
+            mc_sign_acc = float(np.mean(np.sign(mc_y_pred[decisive]) == np.sign(mc_y_true[decisive])))
 
     role_ev_mc: dict[str, float] = {}
     role_mc_bias: dict[str, float] = {}
@@ -1036,12 +1130,26 @@ def prepare_state_rollout_targets(
         "explained_variance": explained_var,
         "ev_mc": ev_mc,
         "ev_mc_games": int(mc_games_total),
+        "mc_rmse": mc_rmse,
+        "mc_mae": mc_mae,
+        "mc_corr": mc_corr,
+        "mc_spearman": mc_spearman,
+        "mc_calib_slope": mc_calib_slope,
+        "mc_bias": mc_bias,
+        "mc_sign_acc": mc_sign_acc,
+        "td_err_rms": td_err_rms,
         "role_explained_variance": role_ev,
         "role_ev_mc": role_ev_mc,
         "role_mc_bias": role_mc_bias,
         "role_mc_bias_span": role_mc_bias_span,
         "phase_ev_mc": phase_ev_mc,
         "advantage_std": adv_std,
+        "play_raw_adv_std": play_raw_adv_std,
+        "wait_raw_adv_std": wait_raw_adv_std,
+        "play_norm_adv_mean": play_norm_adv_mean,
+        "wait_norm_adv_mean": wait_norm_adv_mean,
+        "play_frac": play_frac,
+        "play_adv_mc_sign_agree": play_adv_mc_sign_agree,
         "warmup_mc_games": int(warmup_games),
     }
 
@@ -1636,6 +1744,9 @@ def _actor_run_items(
 
             if has_anc:
                 anc_card_kl_t = fm["anc_card_kl"]
+                cond_play_w = float(getattr(cfg, "anchor_cond_play_kl_weight", 0.0) or 0.0)
+                if cond_play_w > 0.0 and "anc_cond_play_kl" in fm:
+                    anc_card_kl_t = anc_card_kl_t + cond_play_w * fm["anc_cond_play_kl"]
                 anc_tile_kl_t = fm["anc_tile_kl"]
                 anc_card_kl_mean = anc_card_kl_t.mean()
                 anc_tile_kl_mean = anc_tile_kl_t.mean()
@@ -1977,6 +2088,9 @@ def _run_actor_optimization(
 ) -> dict:
     raw_actor = actor.module if hasattr(actor, "module") else actor
     raw_peer = (peer_actor.module if hasattr(peer_actor, "module") else peer_actor) if peer_actor is not None else None
+    raw_actor.detach_reserved_in_wait = bool(getattr(cfg, "detach_reserved_in_wait", False))
+    if raw_peer is not None:
+        raw_peer.detach_reserved_in_wait = bool(getattr(cfg, "detach_reserved_in_wait", False))
     hand_indices = np.asarray(adapter.schema.header["hand_card"], dtype=np.int64)
     began = time.perf_counter()
     actor.train()
@@ -2385,6 +2499,159 @@ def _run_actor_optimization(
     }
 
 
+def _gae_1d_np(
+    rewards: np.ndarray,
+    values: np.ndarray,
+    terminated: np.ndarray,
+    gamma: float,
+    lam: float,
+    bootstrap_val: float = 0.0,
+) -> np.ndarray:
+    T = len(rewards)
+    adv = np.zeros(T, dtype=np.float64)
+    last = 0.0
+    for t in range(T - 1, -1, -1):
+        nt = 0.0 if terminated[t] else 1.0
+        if terminated[t]:
+            nv = 0.0
+        elif t == T - 1:
+            nv = float(bootstrap_val)
+        else:
+            nv = float(values[t + 1])
+        delta = float(rewards[t]) + gamma * nt * nv - float(values[t])
+        last = delta + gamma * lam * nt * last
+        adv[t] = last
+    return (adv + values.astype(np.float64)).astype(np.float32)
+
+
+@torch.no_grad()
+def _populate_multi_head_segment_targets(
+    raw_critic,
+    adapter,
+    segments: list[dict],
+    *,
+    gamma: float,
+    device: torch.device,
+    precision: str,
+    hand_indices: np.ndarray,
+) -> None:
+    """Populate per-channel multi-lambda `(win, tower, combat, elixir)` targets on each segment."""
+    from cr_rl.models.unit_physics_v4 import get_unit_worth_tensor
+    from cr_rl.training.multitask_targets import compute_decomposed_rewards
+    from cr_rl.training.rewards import RewardConfig, tower_potentials
+
+    active_segs = [s for s in segments if len(s.get("raw_obs", ())) > 0 and s["critic_mask"].any()]
+    if not active_segs:
+        return
+
+    schema = adapter.schema
+    vocab_size = int(raw_critic.cfg.vocab_size)
+    worth_np = get_unit_worth_tensor(vocab_size).numpy()
+    phi_w = getattr(raw_critic, "tower_phi_weights", (0.15, 0.20, 0.15))
+    rcfg = RewardConfig(
+        enabled=True,
+        princess=float(phi_w[0]),
+        king=float(phi_w[1]),
+        crown=float(phi_w[2]),
+        overflow=0.0,
+        army_potential_weight=0.0,
+    )
+
+    # 1) Cache exact zero-sum decomposed rewards once per segment (0 ms on replay reuse!)
+    for seg in active_segs:
+        if seg.get("_dec_rewards") is not None:
+            continue
+        raw_obs = np.asarray(seg["raw_obs"], dtype=np.int32)
+        if seg.get("terminated") is not None:
+            term_b = np.asarray(seg["terminated"], dtype=bool)
+        else:
+            term_b = np.zeros(len(raw_obs), dtype=bool)
+            if len(term_b) > 0:
+                term_b[-1] = True
+        rew_arr = np.asarray(seg.get("rewards", np.zeros(len(raw_obs), dtype=np.float32)), dtype=np.float32)
+        ep_arr = seg.get("enemy_priv")
+        rc = seg.get("reward_components")
+        if seg.get("raw_rewards") is not None and isinstance(rc, dict) and "hp" in rc and "crown" in rc:
+            r_win_rec = np.asarray(seg["raw_rewards"], dtype=np.float32)
+            r_tower_exact = (np.asarray(rc["hp"], dtype=np.float32) + np.asarray(rc["crown"], dtype=np.float32)).astype(np.float32)
+        else:
+            hp_pot, cr_pot = tower_potentials(raw_obs, schema, rcfg)
+            phi_t = (hp_pot + cr_pot).astype(np.float64)
+            phi_n = np.zeros_like(phi_t)
+            if len(phi_t) > 1:
+                phi_n[:-1] = phi_t[1:]
+            r_tower_exact = (float(gamma) * np.where(term_b, 0.0, phi_n) - phi_t).astype(np.float32)
+            r_win_rec = (rew_arr - r_tower_exact).astype(np.float32)
+        dec_d = compute_decomposed_rewards(
+            raw_obs, r_win_rec, term_b, schema, worth_np, enemy_priv=ep_arr, gamma=gamma, reward_cfg=rcfg
+        )
+        dec_d["r_tower"] = r_tower_exact
+        seg["_dec_rewards"] = dec_d
+
+    # 2) Single no-grad forward pass to obtain current multi-head baselines for multi-lambda TD(lambda) targets
+    was_train = raw_critic.training
+    raw_critic.eval()
+    lam_map = {"win": 0.99, "tower": 0.96, "combat": 0.92, "elixir": 0.96}
+    bs = 16
+    chunk = 128
+    for off in range(0, len(active_segs), bs):
+        sub = active_segs[off : off + bs]
+        b_sz = len(sub)
+        lens = [len(s["raw_obs"]) for s in sub]
+        max_l = max(lens)
+        v_buf = {ch: np.zeros((b_sz, max_l), dtype=np.float32) for ch in lam_map}
+        mem = rebind_memory(
+            stack_memories(
+                [s["h0_critic"] if s.get("h0_critic") is not None else raw_critic.initial_state(1, device=device) for s in sub],
+                device=device,
+            ),
+            raw_critic,
+        )
+        opp_ctx_t = torch.as_tensor(np.stack([_segment_opp_context(s) for s in sub]), dtype=torch.float32, device=device)
+        use_priv = all(s.get("enemy_priv") is not None for s in sub)
+        for t0 in range(0, max_l, chunk):
+            t1 = min(max_l, t0 + chunk)
+            ht, et, emt, tmt, _, _ = _adapt_segment_batch(
+                sub, adapter, start=t0, end=t1, device=device, hand_indices=hand_indices
+            )
+            ep_t = None
+            if use_priv:
+                ep_np = np.zeros((b_sz, t1 - t0, sub[0]["enemy_priv"].shape[-1]), dtype=np.int32)
+                for j, s in enumerate(sub):
+                    if t0 < lens[j]:
+                        sp = min(lens[j], t1) - t0
+                        ep_np[j, :sp] = s["enemy_priv"][t0 : t0 + sp]
+                ep_t = torch.as_tensor(ep_np, dtype=torch.int32, device=device)
+            with _amp_context(device, precision):
+                mh_out, mem = raw_critic.forward_state(
+                    ht, et, emt, state=mem, time_mask=tmt, enemy_priv=ep_t, opp_context=opp_ctx_t, return_multi_head=True
+                )
+            for ch in lam_map:
+                v_buf[ch][:, t0:t1] = mh_out[ch].float().cpu().numpy()
+        for j, seg in enumerate(sub):
+            ln = lens[j]
+            if seg.get("terminated") is not None:
+                term_b = np.asarray(seg["terminated"], dtype=bool)
+            else:
+                term_b = np.zeros(ln, dtype=bool)
+                if ln > 0:
+                    term_b[-1] = True
+            dec_r = seg["_dec_rewards"]
+            seg["mh_returns"] = {
+                ch: _gae_1d_np(
+                    dec_r[f"r_{ch}"],
+                    v_buf[ch][j, :ln],
+                    term_b,
+                    gamma,
+                    lam,
+                    bootstrap_val=(0.0 if (ln == 0 or bool(term_b[-1])) else float(v_buf[ch][j, ln - 1])),
+                )
+                for ch, lam in lam_map.items()
+            }
+    if was_train:
+        raw_critic.train()
+
+
 def _critic_run_items(
     model,
     optimizer,
@@ -2405,8 +2672,13 @@ def _critic_run_items(
     sum_obj_t = torch.zeros((), dtype=torch.float64, device=device)
     raw_model = model.module if hasattr(model, "module") else model
     dev_key = str(device)
+    can_multi_head = (
+        bool(getattr(raw_model, "use_multi_head_critic", False))
+        and hasattr(raw_model, "critic_multi_head")
+    )
     can_dual_hl = (
-        bool(use_hl_gauss)
+        (not can_multi_head)
+        and bool(use_hl_gauss)
         and bool(getattr(raw_model, "use_dual_distributional_head", False))
         and hasattr(raw_model, "critic_dual_head")
     )
@@ -2483,7 +2755,48 @@ def _critic_run_items(
 
         val_mask = torch.as_tensor(mask_np, device=device)
         v_ret = torch.as_tensor(ret_np[mask_np], dtype=torch.float32, device=device)
-        if can_dual_hl:
+        if can_multi_head:
+            with _amp_context(device, precision):
+                mh_out, next_c = model.forward_state(
+                    ht,
+                    et,
+                    emt,
+                    state=c_state,
+                    time_mask=tmt,
+                    enemy_priv=ep_t,
+                    opp_context=opp_ctx_t,
+                    return_multi_head=True,
+                )
+            if end >= eff_max:
+                batch_states.pop(b_key, None)
+            else:
+                batch_states[b_key] = raw_model.detach_state(next_c)
+            ch_names = ("win", "tower", "combat", "elixir")
+            v_obj = ht.new_zeros((), dtype=torch.float32)
+            ch_tgts: dict[str, torch.Tensor] = {}
+            for ch in ch_names:
+                ch_np = np.zeros((len(batch_segs), span_max), dtype=np.float32)
+                for pos, seg in enumerate(batch_segs):
+                    if start < len(seg["raw_obs"]):
+                        seg_end = min(len(seg["raw_obs"]), end)
+                        span = seg_end - start
+                        mh_d = seg.get("mh_returns")
+                        if mh_d is not None and ch in mh_d:
+                            ch_np[pos, :span] = mh_d[ch][start:seg_end]
+                        elif ch == "win":
+                            ch_np[pos, :span] = seg["returns"][start:seg_end]
+                ch_tgt = torch.as_tensor(ch_np[mask_np], dtype=torch.float32, device=device)
+                ch_tgts[ch] = ch_tgt
+                pred_ch = mh_out[ch][val_mask].float()
+                if ch in ("win", "tower"):
+                    v_obj = v_obj + 0.5 * (pred_ch - ch_tgt).square().mean()
+                else:
+                    v_obj = v_obj + 0.5 * torch.nn.functional.smooth_l1_loss(pred_ch, ch_tgt, beta=0.5)
+            v_pred_tot = (mh_out["win"] + mh_out["tower"])[val_mask].float()
+            v_tot_tgt = ch_tgts["win"] + ch_tgts["tower"]
+            v_obj = v_obj + 0.5 * (v_pred_tot - v_tot_tgt).square().mean()
+            v_mse = 0.5 * (v_pred_tot - v_ret).square().mean()
+        elif can_dual_hl:
             with _amp_context(device, precision):
                 (values, logits_l, phi_t, v_short), next_c = model.forward_state(
                     ht,
@@ -2537,6 +2850,291 @@ def _critic_run_items(
     return samples, float(sum_mse_t.item()), float(sum_obj_t.item())
 
 
+def _run_frozen_encoder_dual_head_optimization(
+    critic,
+    raw_critic,
+    critic_optimizer,
+    adapter,
+    segments: list[dict],
+    cfg: StatePPOConfig,
+    *,
+    device: torch.device,
+    rng: np.random.Generator,
+    hand_indices: np.ndarray,
+    short_coef: float,
+    began: float,
+) -> dict:
+    """Single-pass frozen-encoder feature extraction + multi-epoch i.i.d. frame-shuffled dual-head optimization."""
+    cached_segs = [s for s in segments if s.get("_frozen_dual_cache") is not None]
+    fresh_segs = [s for s in segments if s.get("_frozen_dual_cache") is None]
+    extract_groups = (
+        _build_microbatch_groups(
+            fresh_segs,
+            mask_key="critic_mask",
+            batch_segments=cfg.critic_batch_size,
+            tbptt_chunk=0 if cfg.full_episode_bptt else cfg.tbptt_chunk,
+            effective_batch_samples=max(1, cfg.critic_effective_batch_size),
+            rng=rng,
+        )
+        if fresh_segs
+        else []
+    )
+    if not extract_groups and not cached_segs:
+        return {
+            "critic_steps": 0,
+            "critic_overflow_steps": 0,
+            "critic_samples": 0,
+            "critic_update_seconds": time.perf_counter() - began,
+            "metrics": {"value_loss": 0.0, "critic_dist_loss": 0.0, "critic_grad_norm": 0.0},
+        }
+
+    raw_critic.eval()
+    dev_key = str(device)
+    batch_states: dict[tuple[int, ...], object] = {}
+    ctx_parts: list[torch.Tensor] = []
+    sb_parts: list[torch.Tensor] = []
+    mid_parts: list[torch.Tensor] = []
+    tg_parts: list[torch.Tensor] = []
+    phi_parts: list[torch.Tensor] = []
+    ret_parts: list[torch.Tensor] = []
+    short_parts: list[torch.Tensor] = []
+
+    buf_dev = device
+    if device.type == "cuda":
+        free_b, _ = torch.cuda.mem_get_info(device)
+        est_frames = sum(int(s["critic_mask"].sum()) for s in segments)
+        if est_frames * 3000 + (4 * 1024**3) > int(free_b):
+            buf_dev = torch.device("cpu")
+
+    for cs in cached_segs:
+        c_ctx, c_sb, c_mid, c_tg, c_phi, c_ret, c_short = cs["_frozen_dual_cache"]
+        if int(c_ctx.shape[0]) > 0:
+            ctx_parts.append(c_ctx.to(buf_dev, non_blocking=True))
+            sb_parts.append(c_sb.to(buf_dev, non_blocking=True))
+            mid_parts.append(c_mid.to(buf_dev, non_blocking=True))
+            tg_parts.append(c_tg.to(buf_dev, non_blocking=True))
+            phi_parts.append(c_phi.to(buf_dev, non_blocking=True))
+            ret_parts.append(c_ret.to(buf_dev, non_blocking=True))
+            short_parts.append(c_short.to(buf_dev, non_blocking=True))
+
+    per_seg_chunks: dict[int, tuple[dict, list[tuple[torch.Tensor, ...]]]] = {}
+
+    with torch.no_grad():
+        for group in extract_groups:
+            for batch_segs, start, end, eff_max, _ in group:
+                b_key = tuple(id(s) for s in batch_segs)
+                if b_key not in batch_states:
+                    batch_states[b_key] = rebind_memory(
+                        stack_memories(
+                            [
+                                s["h0_critic"]
+                                if s.get("h0_critic") is not None
+                                else raw_critic.initial_state(1, device=device)
+                                for s in batch_segs
+                            ],
+                            device=device,
+                        ),
+                        raw_critic,
+                    )
+                c_state = rebind_memory(batch_states[b_key], raw_critic)
+                ht, et, emt, tmt, _, _ = _adapt_segment_batch(
+                    batch_segs, adapter, start=start, end=end, device=device, hand_indices=hand_indices
+                )
+                span_max = end - start
+                mask_np = np.zeros((len(batch_segs), span_max), dtype=bool)
+                ret_np = np.zeros((len(batch_segs), span_max), dtype=np.float32)
+                mc_np = np.zeros((len(batch_segs), span_max), dtype=np.float32)
+                short_np = np.zeros((len(batch_segs), span_max), dtype=np.float32)
+                use_priv = bool(batch_segs) and all(s.get("enemy_priv") is not None for s in batch_segs)
+                ep_rows = [s.get("_enemy_priv_cache", {}).get(dev_key) for s in batch_segs] if use_priv else []
+                ep_from_gpu = use_priv and all(r is not None for r in ep_rows)
+                priv_np = (
+                    np.zeros((len(batch_segs), span_max, batch_segs[0]["enemy_priv"].shape[-1]), dtype=np.int32)
+                    if (use_priv and not ep_from_gpu)
+                    else None
+                )
+                for pos, seg in enumerate(batch_segs):
+                    if start < len(seg["raw_obs"]):
+                        seg_end = min(len(seg["raw_obs"]), end)
+                        span = seg_end - start
+                        mask_np[pos, :span] = seg["critic_mask"][start:seg_end]
+                        ret_np[pos, :span] = seg["returns"][start:seg_end]
+                        mc_arr = seg.get("mc_returns")
+                        mc_np[pos, :span] = (mc_arr if mc_arr is not None else seg["returns"])[start:seg_end]
+                        s_arr = seg.get("short_returns")
+                        short_np[pos, :span] = (s_arr if s_arr is not None else seg["returns"])[start:seg_end]
+                        if priv_np is not None:
+                            priv_np[pos, :span] = seg["enemy_priv"][start:seg_end]
+
+                opp_ctx_t = torch.as_tensor(
+                    np.stack([_segment_opp_context(s) for s in batch_segs]),
+                    dtype=torch.float32,
+                    device=device,
+                )
+                c_cnt = int(mask_np.sum())
+                if c_cnt == 0:
+                    with _amp_context(device, cfg.precision):
+                        _, next_c = raw_critic.forward_state(
+                            ht, et, emt, state=c_state, time_mask=tmt, opp_context=opp_ctx_t
+                        )
+                    if end >= eff_max:
+                        batch_states.pop(b_key, None)
+                    else:
+                        batch_states[b_key] = raw_critic.detach_state(next_c)
+                    continue
+
+                if ep_from_gpu:
+                    lengths = [max(0, min(end, int(r.shape[0])) - start) for r in ep_rows]
+                    if min(lengths) == span_max:
+                        ep_t = torch.stack([r[start:end] for r in ep_rows], dim=0)
+                    else:
+                        ep_t = torch.zeros(
+                            (len(ep_rows), span_max, ep_rows[0].shape[-1]), dtype=torch.int32, device=device
+                        )
+                        for pos, (r, ln) in enumerate(zip(ep_rows, lengths, strict=True)):
+                            if ln > 0:
+                                ep_t[pos, :ln] = r[start : start + ln]
+                else:
+                    ep_t = torch.as_tensor(priv_np, device=device) if priv_np is not None else None
+
+                val_mask = torch.as_tensor(mask_np, device=device)
+                with _amp_context(device, cfg.precision):
+                    ctx_s, sb_s, mid_s, tg_s, phi_s, sel_2d, next_c = raw_critic.extract_frozen_dual_head_features(
+                        ht,
+                        et,
+                        emt,
+                        val_mask=val_mask,
+                        state=c_state,
+                        time_mask=tmt,
+                        enemy_priv=ep_t,
+                        opp_context=opp_ctx_t,
+                    )
+                if end >= eff_max:
+                    batch_states.pop(b_key, None)
+                else:
+                    batch_states[b_key] = raw_critic.detach_state(next_c)
+                if ctx_s is None or sel_2d is None or int(ctx_s.shape[0]) == 0:
+                    continue
+                sel_cpu = sel_2d.cpu().numpy()
+                ctx_parts.append(ctx_s.to(buf_dev, non_blocking=True))
+                sb_parts.append(sb_s.to(buf_dev, non_blocking=True))
+                mid_parts.append(mid_s.to(buf_dev, non_blocking=True))
+                tg_parts.append(tg_s.to(buf_dev, non_blocking=True))
+                phi_parts.append(phi_s.to(buf_dev, non_blocking=True))
+                ret_parts.append(torch.as_tensor(ret_np[sel_cpu], dtype=torch.float32, device=buf_dev))
+                short_parts.append(torch.as_tensor(short_np[sel_cpu], dtype=torch.float32, device=buf_dev))
+
+                row_off = 0
+                row_counts = sel_cpu.sum(axis=1)
+                for pos, seg in enumerate(batch_segs):
+                    rc = int(row_counts[pos])
+                    if rc > 0 and seg.get("mc_returns") is not None:
+                        _, ch_list = per_seg_chunks.setdefault(id(seg), (seg, []))
+                        ch_list.append(
+                            (
+                                ctx_s[row_off : row_off + rc].to("cpu", dtype=torch.float16),
+                                sb_s[row_off : row_off + rc].to("cpu", dtype=torch.float32),
+                                mid_s[row_off : row_off + rc].to("cpu", dtype=torch.float32),
+                                tg_s[row_off : row_off + rc].to("cpu", dtype=torch.float32),
+                                phi_s[row_off : row_off + rc].to("cpu", dtype=torch.float32),
+                                torch.as_tensor(mc_np[pos, sel_cpu[pos]], dtype=torch.float32),
+                                torch.as_tensor(short_np[pos, sel_cpu[pos]], dtype=torch.float32),
+                            )
+                        )
+                    row_off += rc
+
+    for seg, ch_list in per_seg_chunks.values():
+        if len(ch_list) == 1:
+            seg["_frozen_dual_cache"] = ch_list[0]
+        elif len(ch_list) > 1:
+            seg["_frozen_dual_cache"] = tuple(torch.cat([c[f] for c in ch_list], dim=0) for f in range(7))
+    per_seg_chunks.clear()
+
+    batch_states.clear()
+    if not ctx_parts:
+        critic.train()
+        return {
+            "critic_steps": 0,
+            "critic_overflow_steps": 0,
+            "critic_samples": 0,
+            "critic_update_seconds": time.perf_counter() - began,
+            "metrics": {"value_loss": 0.0, "critic_dist_loss": 0.0, "critic_grad_norm": 0.0},
+        }
+
+    ctx_all = ctx_parts[0] if len(ctx_parts) == 1 else torch.cat(ctx_parts, dim=0)
+    sb_all = sb_parts[0] if len(sb_parts) == 1 else torch.cat(sb_parts, dim=0)
+    mid_all = mid_parts[0] if len(mid_parts) == 1 else torch.cat(mid_parts, dim=0)
+    tg_all = tg_parts[0] if len(tg_parts) == 1 else torch.cat(tg_parts, dim=0)
+    phi_all = phi_parts[0] if len(phi_parts) == 1 else torch.cat(phi_parts, dim=0)
+    ret_all = ret_parts[0] if len(ret_parts) == 1 else torch.cat(ret_parts, dim=0)
+    short_all = short_parts[0] if len(short_parts) == 1 else torch.cat(short_parts, dim=0)
+    del ctx_parts, sb_parts, mid_parts, tg_parts, phi_parts, ret_parts, short_parts
+
+    n_total = int(ctx_all.shape[0])
+    frame_bs = max(64, int(cfg.critic_effective_batch_size))
+    critic.train()
+    dual_head = raw_critic.critic_dual_head
+    critic_steps = 0
+    overflow_steps = 0
+    critic_samples = 0
+    sum_value_loss = 0.0
+    sum_critic_obj = 0.0
+    grad_norms: list[float] = []
+
+    try:
+        for _epoch in range(cfg.critic_epochs):
+            perm = torch.as_tensor(rng.permutation(n_total), dtype=torch.long, device=buf_dev)
+            for s_idx in range(0, n_total, frame_bs):
+                idx = perm[s_idx : min(n_total, s_idx + frame_bs)]
+                c_cnt = int(idx.numel())
+                if c_cnt == 0:
+                    continue
+                critic_optimizer.zero_grad(set_to_none=True)
+                vl, log_l, phi_b, vs = dual_head.forward_from_extracted(
+                    ctx_all.index_select(0, idx).to(device=device, dtype=torch.float32),
+                    sb_all.index_select(0, idx).to(device=device),
+                    mid_all.index_select(0, idx).to(device=device),
+                    tg_all.index_select(0, idx).to(device=device),
+                    phi_all.index_select(0, idx).to(device=device),
+                )
+                v_obj, v_mse = dual_head.compute_loss(
+                    vl,
+                    log_l,
+                    phi_b,
+                    vs,
+                    ret_all.index_select(0, idx).to(device=device),
+                    short_all.index_select(0, idx).to(device=device),
+                    short_coef=float(short_coef),
+                )
+                backward_loss(v_obj * float(c_cnt), critic_optimizer)
+                grad_norm = _optimizer_step(
+                    dual_head, critic_optimizer, float(c_cnt), cfg.critic_max_grad_norm
+                )
+                if grad_norm is None:
+                    overflow_steps += 1
+                    continue
+                raw_critic.mark_weights_updated()
+                critic_steps += 1
+                critic_samples += c_cnt
+                sum_value_loss += float(v_mse.detach().item()) * float(c_cnt)
+                sum_critic_obj += float(v_obj.detach().item()) * float(c_cnt)
+                grad_norms.append(float(grad_norm))
+    finally:
+        del ctx_all, sb_all, mid_all, tg_all, phi_all, ret_all, short_all
+
+    return {
+        "critic_steps": critic_steps,
+        "critic_overflow_steps": overflow_steps,
+        "critic_samples": critic_samples,
+        "critic_update_seconds": time.perf_counter() - began,
+        "metrics": {
+            "value_loss": sum_value_loss / float(max(1, critic_samples)) if critic_samples else 0.0,
+            "critic_dist_loss": sum_critic_obj / float(max(1, critic_samples)) if critic_samples else 0.0,
+            "critic_grad_norm": float(np.mean(grad_norms)) if grad_norms else 0.0,
+        },
+    }
+
+
 def _run_critic_optimization(
     critic,
     critic_optimizer,
@@ -2553,6 +3151,32 @@ def _run_critic_optimization(
     raw_peer = (peer_critic.module if hasattr(peer_critic, "module") else peer_critic) if peer_critic is not None else None
     hand_indices = np.asarray(adapter.schema.header["hand_card"], dtype=np.int64)
     began = time.perf_counter()
+    use_hl_gauss = bool(getattr(cfg, "critic_hl_gauss", True))
+    short_coef = float(getattr(cfg, "critic_short_coef", 0.25) or 0.0)
+    if (
+        peer_critic is None
+        and not (dist.is_available() and dist.is_initialized())
+        and use_hl_gauss
+        and not bool(getattr(raw_critic, "use_multi_head_critic", False))
+        and bool(getattr(raw_critic, "use_dual_distributional_head", False))
+        and bool(getattr(raw_critic, "freeze_encoder_for_dual_head", False))
+        and hasattr(raw_critic, "extract_frozen_dual_head_features")
+        and hasattr(raw_critic, "critic_dual_head")
+    ):
+        return _run_frozen_encoder_dual_head_optimization(
+            critic,
+            raw_critic,
+            critic_optimizer,
+            adapter,
+            segments,
+            cfg,
+            device=device,
+            rng=rng,
+            hand_indices=hand_indices,
+            short_coef=short_coef,
+            began=began,
+        )
+
     critic.train()
     if raw_peer is not None and peer_device is not None:
         ensure_cuda_linalg_initialized(device)
@@ -2573,6 +3197,10 @@ def _run_critic_optimization(
     scaler = getattr(critic_optimizer, "amp_scaler", None)
     use_hl_gauss = bool(getattr(cfg, "critic_hl_gauss", True))
     short_coef = float(getattr(cfg, "critic_short_coef", 0.25) or 0.0)
+    if bool(getattr(raw_critic, "use_multi_head_critic", False)) and hasattr(raw_critic, "critic_multi_head"):
+        _populate_multi_head_segment_targets(
+            raw_critic, adapter, segments, gamma=float(cfg.gamma), device=device, precision=cfg.precision, hand_indices=hand_indices
+        )
 
     for _epoch in range(cfg.critic_epochs):
         groups = _build_microbatch_groups(
@@ -2817,6 +3445,15 @@ def optimize_state_separate(
             "critic_grad_norm": actor_result["metrics"]["actor_grad_norm"],
             "explained_variance": targets_info["explained_variance"],
             "ev_mc": targets_info.get("ev_mc", float("nan")),
+            "ev_mc_games": targets_info.get("ev_mc_games", 0),
+            "mc_rmse": targets_info.get("mc_rmse", float("nan")),
+            "mc_mae": targets_info.get("mc_mae", float("nan")),
+            "mc_corr": targets_info.get("mc_corr", float("nan")),
+            "mc_spearman": targets_info.get("mc_spearman", float("nan")),
+            "mc_calib_slope": targets_info.get("mc_calib_slope", float("nan")),
+            "mc_bias": targets_info.get("mc_bias", float("nan")),
+            "mc_sign_acc": targets_info.get("mc_sign_acc", float("nan")),
+            "td_err_rms": targets_info.get("td_err_rms", float("nan")),
             "advantage_std": targets_info["advantage_std"],
         }
         metrics["loss"] = (
@@ -2948,6 +3585,15 @@ def optimize_state_separate(
         **critic_out["metrics"],
         "explained_variance": targets_info["explained_variance"],
         "ev_mc": targets_info.get("ev_mc", float("nan")),
+        "ev_mc_games": targets_info.get("ev_mc_games", 0),
+        "mc_rmse": targets_info.get("mc_rmse", float("nan")),
+        "mc_mae": targets_info.get("mc_mae", float("nan")),
+        "mc_corr": targets_info.get("mc_corr", float("nan")),
+        "mc_spearman": targets_info.get("mc_spearman", float("nan")),
+        "mc_calib_slope": targets_info.get("mc_calib_slope", float("nan")),
+        "mc_bias": targets_info.get("mc_bias", float("nan")),
+        "mc_sign_acc": targets_info.get("mc_sign_acc", float("nan")),
+        "td_err_rms": targets_info.get("td_err_rms", float("nan")),
         "role_explained_variance": targets_info.get("role_explained_variance", {}),
         "role_ev_mc": targets_info.get("role_ev_mc", {}),
         "role_mc_bias": targets_info.get("role_mc_bias", {}),
@@ -2955,6 +3601,12 @@ def optimize_state_separate(
         "phase_ev_mc": targets_info.get("phase_ev_mc", {}),
         "critic_replay_segments": len(critic_extra_segments) if critic_extra_segments else 0,
         "advantage_std": targets_info["advantage_std"],
+        "play_raw_adv_std": targets_info.get("play_raw_adv_std", 0.0),
+        "wait_raw_adv_std": targets_info.get("wait_raw_adv_std", 0.0),
+        "play_norm_adv_mean": targets_info.get("play_norm_adv_mean", 0.0),
+        "wait_norm_adv_mean": targets_info.get("wait_norm_adv_mean", 0.0),
+        "play_frac": targets_info.get("play_frac", 0.0),
+        "play_adv_mc_sign_agree": targets_info.get("play_adv_mc_sign_agree", float("nan")),
     }
     combined_metrics["loss"] = (
         combined_metrics["policy_loss"]
