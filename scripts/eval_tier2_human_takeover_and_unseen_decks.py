@@ -367,7 +367,8 @@ def eval_actor_on_heldout_plans(
                 acts_pair[ln, 1] = a1
 
         acts_pair[~live] = 0
-        env.step(acts_pair)
+        env.actions[:] = acts_pair
+        env.vector.step_lanes(np.flatnonzero(live))
 
         newly_done = env.dones.astype(bool) & live
         if newly_done.any():

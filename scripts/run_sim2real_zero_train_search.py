@@ -436,7 +436,9 @@ def run_zero_training_search_benchmark(
                 acts_2d[:, seat] = aa_np
                 acts_2d[:, opp_seat] = ao_np
                 acts_2d[~s_live] = 0
-                search_env.step(acts_2d)
+                if s_live.any():
+                    search_env.actions[:] = acts_2d
+                    search_env.vector.step_lanes(np.flatnonzero(s_live))
 
                 next_raw = search_env.observations
                 dones_now = search_env.dones.astype(bool) & s_live

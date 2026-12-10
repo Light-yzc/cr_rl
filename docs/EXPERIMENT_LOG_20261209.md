@@ -237,42 +237,46 @@ Backed up to `gdrive:cr_rl_ppo/benchmarks/bench_v2/followup_actor_cfq_48roots.js
   - `adv_std = 0.6926` (`3.74×` Arm A; `play_raw_adv_std = 0.6779`, `wait_raw_adv_std = 0.6943`), `play_norm_adv_mean = +0.0201`, `play_adv_mc_sign_agree = 100.0%`
   - `clip_fraction = 0.00026`, `approx_kl = 0.000088`, `card_kl = 0.000085`, **`actor_grad_norm = 0.1311`**, **`anchor_kl = 0.1309 → 0.0971`**, `card_ent = 0.2783 → 0.2778`, `pump_minus_4e = -0.0962`.
 
-### 7.5 Complete 3-Arm Summary Table (`u=2396 → u=2428`, 32 Updates, Seed 1)
+### 7.5 Complete 4-Arm Summary Table (`u=2396 → u=2428`, 32 Updates, Seed 1)
 
-| Metric | `u=2396` (Start) | `Arm A` (`λ=0.975`) | `Arm B` (`λ=0.995`) | `Arm C` (`λ=1.000`) |
-| :--- | :---: | :---: | :---: | :---: |
-| **FixedPool-4 (`512g` Paired)** | `63.38%` `[59.6, 67.0]` | **`67.58%`** `[64.3, 71.0]` | **`66.60%`** `[62.9, 70.4]` | `64.75%` `[61.0, 68.4]` |
-| **Paired $\Delta$ vs `u=2396` `[95% CI]`** | — | `+4.20pp` `[-0.20, +8.50]` | `+3.22pp` `[-1.27, +7.81]` | `+1.37pp` `[-3.22, +5.67]` |
-| **Paired $\Delta$ vs `Arm A` `[95% CI]`** | `-4.20pp` | — | `-0.98pp` `[-5.47, +3.22]` | `-2.83pp` `[-7.13, +1.56]` |
-| **`Bench_V2 Val_MC EV*` `[95% CI]`** | `0.4611` `[0.335, 0.576]` | **`0.5285`** `[0.418, 0.634]` | `0.4757` `[0.346, 0.595]` | `0.4743` `[0.352, 0.587]` |
-| **Online `ev_mc` / `slope` (32u mean)** | — | `0.3454` / `0.9244` | `0.3542` / `0.9308` | `0.3585` / `0.9200` |
-| **Raw `adv_std` (`play` / `wait`)** | — | `0.1854` (`0.200 / 0.183`) | `0.3839` (`0.396 / 0.382`) | `0.6926` (`0.678 / 0.694`) |
-| **`update_kl` (`approx_kl` / `card_kl`)** | — | `1.06e-4` / `1.02e-4` | `0.86e-4` / `0.83e-4` | `0.88e-4` / `0.85e-4` |
-| **`actor_grad_norm` / `clip_fraction`** | — | `0.1278` / `0.00049` | `0.1245` / `0.00018` | `0.1311` / `0.00026` |
-| **End `card_ent` / `anchor_kl`** | `~0.280` / `~0.131` | `0.2405` / `0.1811` | **`0.2787` / `0.1311`** | `0.2778` / `0.0971` |
-| **End `Collector` / `Rage` / `Giant` / `HordeVsWiz`** | `14.4 / 3.2 / 49.1 / 45.3%` | `11.8 / 2.1 / 54.2 / 51.6%` | **`14.6 / 2.9 / 49.2 / 44.9%`** | **`16.9 / 4.2 / 43.8 / 43.8%`** |
+| Metric | `u=2396` (Start) | `Arm A` (`λ=0.975, LR=2e-7`) | `Arm B` (`λ=0.995, LR=2e-7`) | `Arm C` (`λ=1.000, LR=2e-7`) | **`Arm D` (`λ=0.975, LR=1.4e-7`)** |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **FixedPool-4 (`512g` S1)** | `63.38%` `[59.6, 67.0]` | **`67.58%`** `[64.3, 71.0]` | `66.60%` `[62.9, 70.4]` | `64.75%` `[61.0, 68.4]` | `64.45%` `[60.9, 67.9]` |
+| **FixedPool-4 (`1,024g` S1+S2)** | `64.50%` | `66.65%` | **`67.14%`** | `66.21%` | **`66.65%`** |
+| **Paired $\Delta$ vs `u=2396` (`1,024g`)** | — | `+2.15pp` `[-1.07, +5.42]` | **`+2.64pp`** `[-0.44, +5.91]` | `+1.71pp` `[-1.71, +4.98]` | `+2.15pp` `[-0.83, +5.22]` |
+| **`Bench_V2 Val_MC EV*` `[95% CI]`** | `0.4611` `[0.335, 0.576]` | **`0.5285`** `[0.418, 0.634]` | `0.4757` `[0.346, 0.595]` | `0.4743` `[0.352, 0.587]` | `0.5181` `[0.407, 0.620]` |
+| **Online `ev_mc` / `slope` (32u mean)** | — | `0.3454` / `0.9244` | `0.3542` / `0.9308` | `0.3585` / `0.9200` | `0.3506` / `0.9185` |
+| **Raw `adv_std` (`play` / `wait`)** | — | `0.1854` (`0.200 / 0.183`) | `0.3839` (`0.396 / 0.382`) | `0.6926` (`0.678 / 0.694`) | `0.1851` (`0.200 / 0.183`) |
+| **`update_kl` (`approx_kl` / `card_kl`)** | — | `1.06e-4` / `1.02e-4` | `0.86e-4` / `0.83e-4` | `0.88e-4` / `0.85e-4` | **`0.75e-4` / `0.72e-4`** |
+| **`actor_grad_norm` / `clip_fraction`** | — | `0.1278` / `0.00049` | `0.1245` / `0.00018` | `0.1311` / `0.00026` | `0.1213` / `0.00009` |
+| **End `card_ent` / `anchor_kl`** | `~0.280` / `~0.131` | `0.2405` / `0.1811` | **`0.2787` / `0.1311`** | `0.2778` / `0.0971` | **`0.2625` / `0.1650`** |
+| **End `Collector / Rage / Giant / HordeVsWiz`** | `14.4 / 3.2 / 49.1 / 45.3%` | `11.8 / 2.1 / 54.2 / 51.6%` | **`14.6 / 2.9 / 49.2 / 44.9%`** | **`16.9 / 4.2 / 43.8 / 43.8%`** | **`12.7 / 2.3 / 50.6 / 47.2%`** |
 
-### 7.6 Expanded 1,024-Game FixedPool-4, 6-Model PFSP-Pool (`384g`), & Dynamic On-Policy MC Audit (`07:17 +08:00`)
-Backed up & MD5-verified on Drive: `gdrive:cr_rl_ppo/experiments/exp_lambda_20261210/phase2_expanded_eval_s1.json` (note: `Arm C` final `ppo_u002428.safetensors` also passed `10/10` Drive MD5 verification).
+### 7.6 Expanded 1,024-Game FixedPool-4, 6-Model PFSP-Pool (`384g`), & Dynamic On-Policy MC Audit (`08:55 +08:00`)
+Backed up & MD5-verified on Drive: `gdrive:cr_rl_ppo/experiments/exp_lambda_20261210/phase2_expanded_eval_s1.json` (local copy: `docs/benchmark_results_20261209/phase2_expanded_eval_s1.json`).
 *Transparency note on `Pool6_384g`*: All 6 opponents (`v3_u21, v7f_u100, v7g_u100, v7h_u100, u2140, hist_2753`) belong to the active 14-opponent PFSP training pool (`opponent_pool_clean.json`), NOT truly out-of-distribution opponents (`u=2396` started at `46.88%` vs `v7g_u100`, making `v7g_u100` a top-weighted PFSP target during training).
 
 | Model (`u=2428`) | `FixedPool-4` Seed 2 (`512g`) | **`FixedPool-4` Combined (`1,024g`)** | Paired $\Delta$ vs `u2396` (`1,024g`) | In-Pool `PFSP-6` (`384g`) | Paired $\Delta$ vs `Arm A` (`PFSP-6`) | **Dynamic On-Policy MC (`64×K16`) `EV*` / `slope` / `Mid EV*`** |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | `u=2396` (Start) | `65.62%` `[62.2, 69.4]` | `64.50%` | — | `62.76%` `[58.5, 67.1]` | `-5.99pp` `[-11.1, -0.9]` | `0.5344` `[0.298, 0.702]` / `0.7452` / `0.4706` |
-| **`Arm A` (`λ=0.975`)** | `65.72%` `[62.2, 69.4]` | `66.65%` | `+2.15pp` `[-1.07, +5.42]` | **`68.75%`** `[64.5, 72.9]` | — | **`0.2204`** `[-0.175, 0.541]` / **`0.6224`** / `0.4601` |
-| **`Arm B` (`λ=0.995`)** | **`67.68%`** `[64.1, 71.2]` | **`67.14%`** | **`+2.64pp`** `[-0.44, +5.91]` | `62.24%` `[58.1, 66.2]` | **`-6.51pp`** `[-11.6, -2.0]` | **`0.7103`** `[0.568, 0.833]` / **`0.8879`** / `0.5249` |
-| **`Arm C` (`λ=1.000`)** | **`67.68%`** `[64.1, 71.1]` | `66.21%` | `+1.71pp` `[-1.71, +4.98]` | `62.24%` `[58.1, 66.3]` | **`-6.51pp`** `[-11.9, -1.2]` | **`0.7852`** `[0.657, 0.886]` / **`0.8585`** / **`0.8338`** |
+| **`Arm A` (`λ=0.975, 2e-7`)** | `65.72%` `[62.2, 69.4]` | `66.65%` | `+2.15pp` `[-1.07, +5.42]` | **`68.75%`** `[64.5, 72.9]` | — | **`0.2204`** `[-0.175, 0.541]` / **`0.6224`** / `0.4601` |
+| **`Arm B` (`λ=0.995, 2e-7`)** | `67.68%` `[64.1, 71.2]` | **`67.14%`** | **`+2.64pp`** `[-0.44, +5.91]` | `62.24%` `[58.1, 66.2]` | `-6.51pp` `[-11.6, -2.0]` | **`0.7103`** `[0.568, 0.833]` / **`0.8879`** / `0.5249` |
+| **`Arm C` (`λ=1.000, 2e-7`)** | `67.68%` `[64.1, 71.1]` | `66.21%` | `+1.71pp` `[-1.71, +4.98]` | `62.24%` `[58.1, 66.3]` | `-6.51pp` `[-11.9, -1.2]` | **`0.7852`** `[0.657, 0.886]` / **`0.8585`** / **`0.8338`** |
+| **`Arm D` (`λ=0.975, 1.4e-7`)** | **`68.85%`** `[65.2, 72.5]` | `66.65%` | `+2.15pp` `[-0.83, +5.22]` | **`63.41%`** `[59.0, 67.7]` | **`-5.34pp`** `[-10.2, -0.5]` | `0.5840` `[0.319, 0.795]` / `0.8276` / `0.7402` |
 
-- **Key Unfiltered Findings**:
-  1. **On `1,024` paired `FixedPool-4` games**, `Arm B (67.14%)`, `Arm A (66.65%)`, and `Arm C (66.21%)` are tightly clustered (`B - A = +0.49pp [-2.69, +3.52]`).
-  2. **Negative/Mixed Result on `PFSP-6` (`384g`)**: Against the 6 PFSP training-pool opponents (led by `v7g_u100`, where `Arm A` jumped `46.88% → 75.00%` vs `Arm B` `64.06%`), `Arm A` beat `Arm B` and `Arm C` by **`+6.51pp`** (`95% CI [+1.95, +11.59]`). Thus higher $\lambda$ (`0.995 / 1.0`) slowed down 32-update exploitation of specific PFSP nemeses (`v7g_u100, v3_u21`) even while stabilizing policy entropy. `Arm D1` (`λ=0.975, LR=1.7e-7`, currently running) will test how much of this comes from update step size vs $\lambda$.
-  3. **Dynamic On-Policy MC Calibration Divergence**: Under each Actor's own fresh state distribution (`64 roots × K=16`), `Arm B` (`EV* = 0.7103, slope = 0.8879`) and `Arm C` (`EV* = 0.7852, slope = 0.8585`) achieved much stronger Critic alignment than `Arm A` (`EV* = 0.2204, slope = 0.6224`, `Late EV* = -0.4335`), consistent with `Arm A`'s rapid policy drift (`anchor_kl → 0.1811`) outrunning its Critic.
-
-### 7.7 Phase 2A Low-LR Control (`arm_D_lam0975_lr14e8_s1`, $\lambda = 0.975$, Pinned `Actor LR = 1.4e-7`) — IN PROGRESS
-- **Critical Early Telemetry Catch (`adaptive_kl.py:234` LR-Ratcheting Bug)**:
-  - During the initial launch of `arm_D1` (`Actor LR = 1.7e-7, adaptive_actor_lr = False`), live inspection of `learning_rates.actor` at `u=2398` caught that `restore_actor_lr_controller` (`src/cr_rl/training/adaptive_kl.py:234`) ignores `enabled=False` whenever `saved_state["adaptive_actor_lr"]` exists in the resumed checkpoint (`ppo_u2396` carries `min_lr=1.0e-7, max_lr=2.0e-7`), causing `AdaptiveActorLearningRate` to ratchet `1.7e-7` right back up to the `2.0e-7` ceiling after 1 update!
-  - Immediately terminated the ratcheted run at `u=2402` (saving ~55 minutes of duplicate `2.0e-7` GPU compute), fixed `scripts/run_controlled_lambda_ppo_ablation.py` to pin `adaptive_actor_lr = True, adaptive_actor_lr_min = actor_lr, adaptive_actor_lr_max = actor_lr, override_adaptive_actor_lr = True`, and relaunched clean **`arm_D_lam0975_lr14e8_s1`** (`Actor LR = 1.4e-7` = `0.70×` of `2.0e-7`).
-  - **Live Verification (`u=2397 → u=2398`)**: Confirmed `actor_lrs` remained 100% locked at `[1.4e-7, 2.8e-7, 1.12e-5, 3.5e-5]` (`reason = at_ceiling`) across updates, cutting `u=2397` `approx_kl` from `8.641e-5` (`Arm A`) to **`4.257e-5`** (`0.493×`, matching `(1.4/2.0)^2 = 0.49` and strictly below `Arm B`'s `0.86e-4`). Upon completing `u=2428`, `run_phase2_holdout_and_armD.py` automatically runs `1,024g FixedPool-4 + 384g PFSP-6 + 64×16 OnPolicy_MC` and hands over with zero idle gap to `run_sim2real_master_pipeline.py`.
+### 7.7 Phase 2A Low-LR Control (`arm_D_lam0975_lr14e8_s1`, $\lambda = 0.975$, Pinned `Actor LR = 1.4e-7`) — COMPLETED & MD5-VERIFIED (`08:55 +08:00`)
+- **Drive Persistence**: `gdrive:cr_rl_ppo/experiments/exp_lambda_20261210/arm_D_lam0975_lr14e8_s1/` (`32/32` continuous updates in `attempt 1/4`, `0` faults, `mean 137.91s/update`, `ppo_u002428` & `arm_summary.json` server-side `Size + MD5` verified; local summary: `docs/benchmark_results_20261209/arm_D_lam0975_lr14e8_s1_summary.json`).
+- **Update Magnitude Calibration**: Across all 32 updates (`u=2397..2428`), `Arm D`'s mean `approx_kl = 0.75e-4` (`card_kl = 0.72e-4`, `actor_grad_norm = 0.1213`) landed **13% below `Arm B`'s `0.86e-4` (`card_kl = 0.83e-4`, `actor_grad_norm = 0.1245`)**, cleanly bounding `Arm B`'s effective update step size from below.
+- **Actor 10-Column Probe Trajectory (`u=2396 → u=2404 → u=2412 → u=2420 → u=2428`) — MONOTONIC DRIFT PERSISTS UNDER $\lambda = 0.975$**:
+  - `Collector`: `14.4% → 13.8% → 13.1% → 12.9% → 12.7%` (`-1.7pp` monotonic drop, vs `Arm B` `14.6%`, `Arm C` `16.9%`)
+  - `Rage`: `3.2% → 3.0% → 2.6% → 2.5% → 2.3%` (`-0.9pp` monotonic drop, vs `Arm B` `2.9%`, `Arm C` `4.2%`)
+  - `Giant`: `49.1% → 49.6% → 50.1% → 50.9% → 50.6%` (`+1.5pp` rise, vs `Arm B` `49.2%`, `Arm C` `43.8%`)
+  - `MinionHorde`: `43.8% → 44.1% → 43.9% → 44.3% → 44.7%` (`+0.9pp`, vs `Arm B` `41.1%`)
+  - `HordeVsWiz`: `45.3% → 46.1% → 45.5% → 46.4% → 47.2%` (`+1.9pp`, vs `Arm B` `44.9%`, `Arm C` `43.8%`)
+  - `card_ent`: `0.2808 → 0.2625` (`-6.5%` drop, vs `Arm B` `0.2789 → 0.2787` `-0.07%`) | `anchor_kl`: `0.1331 → 0.1650` (`+24.0%`, vs `Arm B` `0.1315 → 0.1311`).
+- **Clean Causal Disentanglement (`Hypothesis A` vs `Hypothesis B`)**:
+  1. **Step-size explains `PFSP-6` over-exploitation (`Hypothesis B` component)**: Lowering `Actor LR` under $\lambda = 0.975$ dropped in-pool `PFSP-6` score rate from `68.75%` (`Arm A`) to **`63.41%`** (`Arm D`, `-5.34pp [-10.16, -0.52]`), statistically indistinguishable from `Arm B` (`62.24%`, `D - B = +1.17pp [-4.30, +6.38]`), while `1,024g FixedPool-4` stayed identical (`66.65%`). Thus `Arm A`'s `+6.51pp` edge on `PFSP-6` came from larger effective step size rapidly exploiting `v7g_u100`, NOT from $\lambda = 0.975$ yielding better credit assignment.
+  2. **GAE bootstrap bias drives the direction of chronic tactical drift (`Hypothesis A` confirmed)**: Even though `Arm D` had a *smaller* per-update `approx_kl` (`0.75e-4`) than `Arm B` (`0.86e-4`), `Arm D` still drifted monotonically in the exact collapse direction on every tracked probe (`Collector ↓, Rage ↓, Giant ↑, HordeVsWiz ↑, card_ent ↓, anchor_kl ↑`), whereas `Arm B (λ=0.995)` halted drift and `Arm C (λ=1.0)` reversed it. Lowering LR slows drift *speed* (~half of `Arm A`'s 32-update displacement), while raising $\lambda$ corrects the *gradient direction*.
 
 ---
 
