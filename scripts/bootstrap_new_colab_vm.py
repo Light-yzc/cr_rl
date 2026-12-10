@@ -29,13 +29,25 @@ import tarfile
 import time
 
 
-def _fetch(src_root: str, rel_path: str, dst: Path, *, folder_id: str = "") -> bool:
+def _resolve_fid_prefix(folder_id: str) -> str:
+    if not folder_id:
+        return ""
+    r = subprocess.run(
+        ["rclone", "lsd", "gdrive:experiments", "--drive-root-folder-id", folder_id, "--retries", "3"],
+        capture_output=True,
+        text=True,
+    )
+    return "experiments/" if r.returncode == 0 else ""
+
+
+def _fetch(src_root: str, rel_path: str, dst: Path, *, folder_id: str = "", fid_prefix: str = "") -> bool:
     dst.parent.mkdir(parents=True, exist_ok=True)
     if dst.is_file() and dst.stat().st_size > 0:
         return True
     if folder_id:
+        rem_rel = f"{fid_prefix}{rel_path.lstrip('/')}"
         cmd = [
-            "rclone", "copyto", f"gdrive:{rel_path}", str(dst),
+            "rclone", "copyto", f"gdrive:{rem_rel}", str(dst),
             "--drive-root-folder-id", folder_id, "--drive-chunk-size", "256M", "--retries", "6",
         ]
         r = subprocess.run(cmd)
@@ -52,11 +64,12 @@ def _fetch(src_root: str, rel_path: str, dst: Path, *, folder_id: str = "") -> b
     return False
 
 
-def _fetch_dir(src_root: str, rel_dir: str, dst_dir: Path, *, folder_id: str = "") -> None:
+def _fetch_dir(src_root: str, rel_dir: str, dst_dir: Path, *, folder_id: str = "", fid_prefix: str = "") -> None:
     dst_dir.mkdir(parents=True, exist_ok=True)
     if folder_id:
+        rem_rel = f"{fid_prefix}{rel_dir.lstrip('/')}"
         subprocess.run([
-            "rclone", "copy", f"gdrive:{rel_dir}", str(dst_dir),
+            "rclone", "copy", f"gdrive:{rem_rel}", str(dst_dir),
             "--drive-root-folder-id", folder_id, "--drive-chunk-size", "256M", "--transfers", "4", "--retries", "6",
         ], check=True)
         return
@@ -82,6 +95,9 @@ def main() -> int:
     crrl = args.crrl_root
     src = args.source_root
     fid = args.drive_folder_id.strip()
+    fpref = _resolve_fid_prefix(fid)
+    if fid:
+        print(f"[Bootstrap] Using shared Drive folder_id={fid} (resolved prefix='{fpref}')", flush=True)
 
     # 0. Ensure git repo at /content/crrl_training on codex/training-game-budget
     if not (crrl / ".git").is_dir():
@@ -98,7 +114,7 @@ def main() -> int:
     # 1. Restore /root/.crforge tables
     if not Path("/root/.crforge/tables/16.635.3").is_dir():
         tar_cf = tmp / "root_crforge.tar.gz"
-        assert _fetch(src, "phase3_bc_awbc_20261210/_bootstrap/root_crforge.tar.gz", tar_cf, folder_id=fid)
+        assert _fetch(src, "phase3_bc_awbc_20261210/_bootstrap/root_crforge.tar.gz", tar_cf, folder_id=fid, fid_prefix=fpref)
         with tarfile.open(tar_cf, "r:gz") as tf:
             tf.extractall("/")
         tar_cf.unlink()
@@ -106,7 +122,7 @@ def main() -> int:
     # 2. Restore compiled CrForge vendor + opponent_pool_clean.json
     if not (crrl / ".cache/vendor/crforge").is_dir():
         tar_v = tmp / "a100_vendor_and_pool.tar.gz"
-        assert _fetch(src, "phase3_bc_awbc_20261210/_bootstrap/a100_vendor_and_pool.tar.gz", tar_v, folder_id=fid)
+        assert _fetch(src, "phase3_bc_awbc_20261210/_bootstrap/a100_vendor_and_pool.tar.gz", tar_v, folder_id=fid, fid_prefix=fpref)
         with tarfile.open(tar_v, "r:gz") as tf:
             tf.extractall(str(crrl))
         tar_v.unlink()
@@ -114,11 +130,11 @@ def main() -> int:
     # 3. Restore seed_u2396_readonly + all 14/14 opponents + bench_v2
     tpl = crrl / "runs/seed_u2396_readonly"
     (tpl / "opponents").mkdir(parents=True, exist_ok=True)
-    assert _fetch(src, "phase3_bc_awbc_20261210/_bootstrap/ppo_u2396.safetensors", tpl / "ppo_u2396.safetensors", folder_id=fid)
-    _fetch_dir(src, "phase3_bc_awbc_20261210/_bootstrap/opponents", tpl / "opponents", folder_id=fid)
-    _fetch(src, "phase4_u2080_20261210/_bootstrap/opponent_v7h_u000100.safetensors", tpl / "opponents/opponent_v7h_u000100.safetensors", folder_id=fid)
+    assert _fetch(src, "phase3_bc_awbc_20261210/_bootstrap/ppo_u2396.safetensors", tpl / "ppo_u2396.safetensors", folder_id=fid, fid_prefix=fpref)
+    _fetch_dir(src, "phase3_bc_awbc_20261210/_bootstrap/opponents", tpl / "opponents", folder_id=fid, fid_prefix=fpref)
+    _fetch(src, "phase4_u2080_20261210/_bootstrap/opponent_v7h_u000100.safetensors", tpl / "opponents/opponent_v7h_u000100.safetensors", folder_id=fid, fid_prefix=fpref)
     for bf in ("val_mc.pt", "test_mc.pt"):
-        _fetch(src, f"phase4_u2080_20261210/_bootstrap/{bf}", crrl / f"benchmarks/bench_v2/{bf}", folder_id=fid)
+        _fetch(src, f"phase4_u2080_20261210/_bootstrap/{bf}", crrl / f"benchmarks/bench_v2/{bf}", folder_id=fid, fid_prefix=fpref)
 
     # 4. Restore 8-tick human replay datasets (Train/Val/Heldout v1 + Blind Holdout v2)
     ds_dir = crrl / "datasets"
@@ -129,20 +145,35 @@ def main() -> int:
     ]:
         if not (ds_dir / sub_name / "dataset.manifest.json").is_file():
             tp = tmp / Path(tar_rel).name
-            if _fetch(src, tar_rel, tp, folder_id=fid):
+            if _fetch(src, tar_rel, tp, folder_id=fid, fid_prefix=fpref):
                 with tarfile.open(tp, "r:gz") as tf:
                     tf.extractall(str(ds_dir))
                 tp.unlink()
 
-    # 5. Restore Phase 4 aligned u2080+E4 root, Arm B target, & E1 Exploiter resumable checkpoint
+    # 5. Restore Phase 4 aligned u2080+E4 root, Arm B target, reference actors, & E1 Exploiter resumable checkpoint
     p4 = crrl / "runs/phase4_u2080_20261210"
     p4.mkdir(parents=True, exist_ok=True)
-    _fetch(src, "exp_lambda_20261210/u2396_baseline_eval.json", p4 / "u2396_baseline_eval.json", folder_id=fid)
-    _fetch(src, "exp_lambda_20261210/arm_B_lam0995_s1/actor_u002428.safetensors", p4 / "_target_arm_B_u2428.safetensors", folder_id=fid)
-    _fetch(src, "phase4_u2080_20261210/ppo_u2080_e4_aligned_u2084.safetensors", p4 / "ppo_u2080_e4_aligned_u2084.safetensors", folder_id=fid)
-    _fetch(src, "phase4_u2080_20261210/u2080_critic_alignment_audit.json", p4 / "u2080_critic_alignment_audit.json", folder_id=fid)
-    _fetch(src, "phase4_u2080_20261210/ppo_humanbc_vs_armb_e4_aligned_u1004.safetensors", p4 / "ppo_humanbc_vs_armb_e4_aligned_u1004.safetensors", folder_id=fid)
-    _fetch(src, "phase4_u2080_20261210/humanbc_vs_armb_critic_alignment_audit.json", p4 / "humanbc_vs_armb_critic_alignment_audit.json", folder_id=fid)
+    _fetch(src, "exp_lambda_20261210/u2396_baseline_eval.json", p4 / "u2396_baseline_eval.json", folder_id=fid, fid_prefix=fpref)
+    _fetch(src, "exp_lambda_20261210/arm_B_lam0995_s1/actor_u002428.safetensors", p4 / "_target_arm_B_u2428.safetensors", folder_id=fid, fid_prefix=fpref)
+    if (p4 / "_target_arm_B_u2428.safetensors").is_file():
+        armb_dst = crrl / "runs/exp_lambda_20261210/arm_B_lam0995_s1/actor_export.safetensors"
+        if not armb_dst.is_file():
+            armb_dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(p4 / "_target_arm_B_u2428.safetensors", armb_dst)
+    _fetch(src, "sim2real_20261210/RS_C_Human20/actor_u002408.safetensors", crrl / "runs/sim2real_20261210/RS_C_Human20/actor_u002408.safetensors", folder_id=fid, fid_prefix=fpref)
+    _fetch(src, "phase4_u2080_20261210/ppo_u2080_e4_aligned_u2084.safetensors", p4 / "ppo_u2080_e4_aligned_u2084.safetensors", folder_id=fid, fid_prefix=fpref)
+    _fetch(src, "phase4_u2080_20261210/u2080_critic_alignment_audit.json", p4 / "u2080_critic_alignment_audit.json", folder_id=fid, fid_prefix=fpref)
+    _fetch(src, "phase4_u2080_20261210/ppo_humanbc_vs_armb_e4_aligned_u1004.safetensors", p4 / "ppo_humanbc_vs_armb_e4_aligned_u1004.safetensors", folder_id=fid, fid_prefix=fpref)
+    _fetch(src, "phase4_u2080_20261210/humanbc_vs_armb_critic_alignment_audit.json", p4 / "humanbc_vs_armb_critic_alignment_audit.json", folder_id=fid, fid_prefix=fpref)
+
+    for ref_arm, ref_fn in [
+        ("R1_u2080_PPO_lam0995", "actor_u002096.safetensors"),
+        ("R2_u2080_PPO_HumanRS20", "actor_u002096.safetensors"),
+        ("R2_u2080_PPO_HumanBC", "actor_u002096.safetensors"),
+        ("R3_u2396_PPO_Distill_u2080", "actor_u002408.safetensors"),
+        ("RS_C_Human20_32u", "actor_u002428.safetensors"),
+    ]:
+        _fetch(src, f"phase4_u2080_20261210/{ref_arm}/{ref_fn}", p4 / ref_arm / "actor_export.safetensors", folder_id=fid, fid_prefix=fpref)
 
     # Restore latest E1 Exploiter checkpoint if present
     e1_dir = p4 / "E1_HumanBC_vs_ArmB_FastCycle"
@@ -152,8 +183,8 @@ def main() -> int:
         "phase4_u2080_20261210/E1_HumanBC_vs_ArmB_FastCycle/checkpoints/update_001016.safetensors",
         "phase4_u2080_20261210/E1_HumanBC_vs_ArmB_FastCycle/checkpoints/update_001012.safetensors",
     ):
-        if _fetch(src, cand_e1, e1_dir / "ppo_latest.safetensors", folder_id=fid):
-            _fetch(src, "phase4_u2080_20261210/E1_HumanBC_vs_ArmB_FastCycle/progress.jsonl", e1_dir / "progress.jsonl", folder_id=fid)
+        if _fetch(src, cand_e1, e1_dir / "ppo_latest.safetensors", folder_id=fid, fid_prefix=fpref):
+            _fetch(src, "phase4_u2080_20261210/E1_HumanBC_vs_ArmB_FastCycle/progress.jsonl", e1_dir / "progress.jsonl", folder_id=fid, fid_prefix=fpref)
             print(f"[Bootstrap] Restored E1 Exploiter resumable checkpoint from {cand_e1}!")
             break
 
