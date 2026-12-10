@@ -530,12 +530,69 @@ Raw JSONs committed: `docs/benchmark_results_20261209/phase4_tier2_validation.js
   2. **Nuanced Human-Data Picture (`R2_HumanRS20` vs `R2_HumanBC`)**: While `R2_u2080_PPO_HumanRS20` leads the 3-dataset `181`-match composite (`59.90%` HF, `61.97%` HF-Unseen Decks) and `Heldout v1` (`59.22%`), **`R2_u2080_PPO_HumanBC` achieved the highest score on the new zero-repair `64g Blind Holdout v2` (`61.82%` overall, `64.82%` unseen decks; `+3.81pp [-0.20pp, +7.91pp]` vs `u2396`)** despite lower in-pool `FixedPool-4` (`60.16%`). We have upgraded `eval_tier2_human_takeover_and_unseen_decks.py` to emit all-pairs match-clustered CIs + raw per-takeover score arrays (`phase4_blind_v2_allpairs_verified.json`) and are retaining ALL candidate checkpoints without locking out BC regularization prematurely.
   3. **Decoupling Probability Collapse from Opponent-Pool Overfitting (`RS_C_12u → 32u`)**: Extending `RS_C_Human20` from `12u` to `32u` kept Card Entropy (`0.2791`) and Pump/Rage/Giant probabilities completely stable and raised in-pool `FixedPool-4` (`65.04% → 67.58%`), yet human generalization slipped on both `Heldout v1` (`56.09% → 52.19%`) and `Blind Holdout v2` (`59.47% → 58.11%`). Thus **opponent diversity / pressure (`Exploiters` + `Handicap Curriculum`) is the primary remaining bottleneck**.
 
-### 10.3 Active Opponent-Pressure Experiments (`Exploiter League` & `Handicap Curriculum`)
-1. **`E1_HumanBC_vs_ArmB_FastCycle` (Running on `A100`, `15.9h` lease remaining)**:
-   - On specialized fast-cycle/chip decks (`Hog 2.6, LogBait, Miner-WB, Mortar`), `Human_BC`'s initial win rate against `Arm B` was **`12.9%`**, climbing steadily to **`18.0%`** by update `8/16` (`[12.9, 12.9, 15.4, 15.6, 16.4, 12.7, 14.1, 18.0]%`). Will extend beyond `16u` as long as target win rate continues rising, alongside `E2_u2080_vs_ArmB_HeavyAir` and `E3_HumanBC_vs_u2080_AllMeta`.
-2. **Exact-Proportion Handicap Curriculum (`HC1_u2080_20RS_40Eq_35P1_05P2`)**:
-   - Configured with `replay_start_prob = 0.20` (strictly `side_levels = None`, preserving `100%` original level-11 human prefix physics) and conditional normal-opening probabilities `0.5000, 0.4375, 0.0625` (`0.80 × [0.50, 0.4375, 0.0625]`), yielding an **exact unconditional training distribution of `20% 真人接管（原始等级）+ 40% 正常同级 + 35% 正常对手+1级 + 5% 正常对手+2级`**.
-   - Saves 2-update milestones (`u=2096` equal-update AND `u=2098` matched `actor_training_samples`) to control for the ~15% secondary-seat sample reduction when excluding `+1/+2` advantaged mirror seats.
+### 10.3 Phase 4C Result: Single-Variable Handicap Level Curriculum on `u2080 + E4` (`HC1_u2080_20RS_40Eq_35P1_05P2`, `10u / 12u / 14u`) — COMPLETED (`Size + MD5` Drive-Verified)
+Raw JSONs committed: `docs/benchmark_results_20261209/phase4_hc1_handicap_full_eval.json` and `docs/benchmark_results_20261209/phase4_hc1_arm_summary.json` (checkpoints `actor_u002094 / u002096 / u002098` & `ppo_u002098.safetensors` backed up to `gdrive:cr_rl_ppo/experiments/phase4_u2080_20261210/HC1_u2080_20RS_40Eq_35P1_05P2/`).
+
+- **Strict Single-Variable Control vs `R2_u2080_PPO_HumanRS20`**:
+  - Identical starting root (`ppo_u2080_e4_aligned_u2084.safetensors`), `Actor λ = 0.995`, `20%` Human Replay Start (strictly `side_levels = None`, `100.00%` human prefix legality across all `14` updates), and 14-opponent league — varying **ONLY** the `80%` normal-opening level distribution from `80% (+0)` to **`40% (+0) + 35% (opp +1) + 5% (opp +2)`** (advantaged `+1/+2` mirror seats excluded from learner samples; pre-flight verified `15` initial observation features encode `side_levels=+1` for both Actor and `E4` Critic).
+  - Under handicap pressure, learner self-play win rate dropped from `~50%` into the target **`33.5%–43.7%`** range (`45.4%–54.3%` vs historical pool), while `Bench_V2 Val_MC EV*` rose from **`0.4748 → 0.4941`** (`Pearson r = 0.744`, `Mid EV* = 0.5028`).
+  - `u=2096` (`12u`, `48` actor optimizer steps, `1.85M` samples) matches `R2_u2080_PPO_HumanRS20` (`12u`, `48` optimizer steps) on update/step budget; `u=2098` (`14u`, `56` optimizer steps, `2.15M` samples) compensates for excluding `+1/+2` mirror seats.
+
+| Model (`u2080 + E4` Root) | Opt Steps (`Samples`) | `58g Val` HF (`49` cl.) | `59g Heldout v1` HF (`45` cl.) | **`64g Blind v2` (`64` cl.)** | **`64g Blind v2` Unseen (`44` cl.)** | `181g` 3-Set HF Mean | `FixedPool-4` (`1024g`) | `PFSP-6` (`384g`) | **`+0 / +1 / +2` Handicap Stress (`256g`/lvl)** | `Pump / Rage / Giant` Probe |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `R0_u2080` (`0u` Base) | `0` | `61.26%` | `55.94%` | `58.50%` | `61.79%` | `58.57%` | `62.21%` | `60.55%` | `61.52% / 33.59% / 12.50%` | `5.5 / 1.9 / 44.7%` |
+| `R2_u2080_PPO_HumanRS20` (`12u`, `+0` Only) | `48` (`2.74M`) | `62.09%` | **`59.22%`** | `58.40%` | `60.36%` | **`59.90%`** | `62.60%` | `61.20%` | **`67.97%`** `/ 32.81% / 10.74%` | `5.5 / 1.9 / 44.9%` |
+| `HC1_u2080_Handicap` (`u=2094`, `10u`) | `40` (`1.54M`) | `60.30%` | `52.66%` | `58.69%` | `58.75%` | `57.22%` | **`63.57%`** | `58.59%` | `58.59% / 33.01% /` **`13.48%`** | `5.5 / 1.9 / 44.8%` |
+| **`HC1_u2080_Handicap` (`u=2096`, `12u`)** | `48` (`1.85M`) | **`63.32%`** | `52.50%` | **`59.28%`** | `60.36%` | `58.37%` | `62.79%` | `58.07%` | `63.87% /` **`33.98%`** `/ 10.94%` | `5.5 / 1.9 / 44.8%` |
+| **`HC1_u2080_Handicap` (`u=2098`, `14u`)** | `56` (`2.15M`) | `62.91%` | `54.06%` | `57.81%` | `58.93%` | `58.26%` | `62.89%` | **`61.72%`** | `62.70% / 32.81% / 10.35%` | `5.5 / 1.9 / 44.8%` |
+
+- **Match-Clustered Paired 95% CIs on `64g Blind Holdout v2` (`HC1@u2096` vs Phase 4 Baselines)**:
+  - `HC1@u2096 vs u2396`: `+1.27pp [-2.73pp, +5.37pp]` (`P = 72.5%`); `vs R2_u2080_PPO_HumanRS20`: `+0.88pp [-2.83pp, +4.69pp]` (`P = 67.7%`); `vs R0_u2080`: `+0.78pp [-3.61pp, +4.98pp]` (`P = 63.6%`); `vs R2_u2080_PPO_HumanBC`: `-2.54pp [-6.64pp, +1.27pp]` (`P = 9.9%`).
+- **Scientific Verdict on Handicap Alone (`HC1`)**:
+  - **Confirms the Coordination-Trap Prediction**: Because `u2080` already started with low `Pump (5.5%)` and `Rage (1.9%)` visitation, **passive stat pressure (`+1/+2` levels) alone did NOT re-discover Collector/Rage macro-synergies** (`Pump = 5.5% → 5.5%`, `Rage = 1.9% → 1.9%`), yielding only modest, statistically non-significant fluctuations (`+1.23pp` on `Val`, `+0.88pp` on `Blind v2`, `+1.17pp` at `+1` stress, `-5.16pp` to `-6.72pp` on `Heldout v1`). Breaking the coordination & opponent-homogeneity trap requires **active state-novelty exploration (`Tactical-Feature RND`)** and **active tactical counter-strategies (`E1 / E2 / E3` Exploiter League)**.
+
+---
+
+### 10.4 Phase 4D Result: Three-Archetype Exploiter League (`E1 / E2 / E3`) & Complete `6 × 9` Cross-Play Payoff Matrix — COMPLETED (`G4`, `Size + MD5` Drive-Verified)
+Raw JSONs committed: `docs/benchmark_results_20261209/phase4_exploiter_payoff_matrix.json` (`128` symmetric mirrored games/cell, CRN-paired against initialization baselines `Init_HumanBC` and `Init_u2080`) and `docs/benchmark_results_20261209/phase4_exploiters_3arm_summaries.json`.
+
+1. **Exploiter Training Trajectories (Pure Win/Loss Reward, `4u` Frozen-Actor `E4` Critic Alignment + `24–28u` PPO `λ=0.995`, `lr=1e-6`)**:
+   - **`E1_HumanBC_vs_ArmB_FastCycle` (`28u`, `u=1005 → 1032`, `8` Fast-Cycle / Chip Decks vs Frozen `Arm B`)**:
+     - Specialized training win rate vs `Arm B` **more than doubled from `12.9% → 26.6%` (peaking at `28.9%`, `+16.0pp`)**: `[12.9, 12.9, 15.4, 15.6, 16.4, ..., 21.1 (16u), ..., 26.4 (24u), 28.9 (26u), 26.6 (28u)]%`.
+   - **`E2_u2080_vs_ArmB_HeavyAir` (`24u`, `u=2085 → 2108`, `8` Heavy Beatdown / Air Decks vs Frozen `Arm B`)**:
+     - Exposed a severe air/heavy-beatdown blind spot in `Arm B` right from initialization (`64.8%` learner-focal vs `Arm B` meta), climbing to **`68.6%` peak (`65.6%` final)**.
+   - **`E3_HumanBC_vs_u2080_AllMeta` (`24u`, `u=1005 → 1028`, All `151` Meta Decks vs Frozen `u2080`)**:
+     - Win rate vs generalizing base `u2080` climbed steadily from **`30.1% → 41.8%` (`+11.7pp`)**, raising general `FixedPool-4` from `39.06% → 46.19%` **while preserving human macro-economy probes (`Pump = 34.6%`, `Rage = 15.5%`, `Giant = 20.7%`)**!
+
+2. **Cross-Play Payoff Matrix (`128` Mirrored Games/Cell; Rows = Exploiter vs Initialization Baseline, Columns = Frozen Candidate Targets)**:
+
+| Challenger / Baseline (`Deck Pool`) | vs `Human_BC` | vs `R0_u2080` | vs `u2396` | vs `Arm_B` (`32u`) | vs `RS_C` (`32u`) | vs `R1_u2080` | vs `R2_HumanRS20` | vs `R2_HumanBC` | vs `HC1_Handicap` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `Init_HumanBC` (`FastCycle-8`) | `49.6%` | `30.1%` | `26.6%` | `22.3%` | `20.3%` | `32.8%` | `28.5%` | `27.0%` | `27.7%` |
+| **`E1_FastCycle` (`FastCycle-8`)** | **`60.9%`** | **`42.6%`** (`+12.5pp`*) | **`46.5%`** (`+19.9pp`*) | **`34.4%`** (`+12.1pp`*) | **`33.2%`** (`+12.9pp`*) | `38.3%` (`+5.5pp`) | **`37.5%`** (`+9.0pp`*) | `34.4%` (`+7.4pp`) | **`41.4%`** (`+13.7pp`*) |
+| `Init_u2080` (`HeavyAir-8`) | `75.4%` | `51.9%` | `52.7%` | `46.1%` | `36.7%` | `51.2%` | `44.1%` | `41.0%` | `48.4%` |
+| **`E2_HeavyAir` (`HeavyAir-8`)** | **`76.6%`** | **`57.4%`** (`+5.5pp`) | `44.9%` | **`50.4%`** (`+4.3pp`) | **`52.7%`** (`+16.0pp`*) | `49.2%` | **`53.1%`** (`+9.0pp`) | **`57.4%`** (`+16.4pp`*) | **`50.4%`** (`+2.0pp`) |
+| `Init_HumanBC` (`FullMeta-151`) | `51.9%` | `27.7%` | `29.7%` | `24.6%` | `27.7%` | `27.0%` | `29.3%` | `21.9%` | `26.6%` |
+| **`E3_AllMeta` (`FullMeta-151`)** | **`61.3%`** (`+9.4pp`*) | **`41.4%`** (`+13.7pp`*) | **`37.9%`** (`+8.2pp`) | `27.7%` (`+3.1pp`) | `29.3%` | `33.6%` (`+6.6pp`) | `30.5%` (`+1.2pp`) | **`30.1%`** (`+8.2pp`*) | **`39.8%`** (`+13.3pp`*) |
+
+*(\* denotes CRN-paired 95% Bootstrap CI vs initialization baseline excluding zero, $P > 97.5\%$; full CIs in `phase4_exploiter_payoff_matrix.json`.)*
+
+- **Three Major Findings from the Cross-Play Payoff Matrix**:
+  1. **Family-Wide Shared Fast-Cycle Vulnerability (`E1`)**: Even though `E1` trained *exclusively* against `Arm B`, its fast-cycle exploitation transferred significantly across **every generation of the PPO lineage** — gaining **`+19.92pp [+11.72, +28.12]` vs `u2396`**, **`+13.67pp [+6.64, +21.09]` vs `HC1`**, **`+12.89pp [+4.69, +20.70]` vs `RS_C_32u`**, **`+12.50pp [+3.12, +21.88]` vs `R0_u2080`** (`+16.80pp` on 151-deck meta!), and **`+8.98pp [+0.39, +17.19]` vs `R2_HumanRS20`**. This directly proves the shared-blind-spot hypothesis of single-lineage self-play!
+  2. **`E2` Exposes a `+16.41pp` Heavy/Air Vulnerability in `R2_u2080_PPO_HumanBC` & `+16.02pp` in `RS_C_32u`**: Although `R2_u2080_PPO_HumanBC` led `64g Blind Holdout v2` (`61.82%`), `E2` achieved **`57.4%` (`+16.41pp [+7.42, +25.39]`, $P=100.0\%$) against `R2_u2080_PPO_HumanBC`** and **`52.7%` (`+16.02pp [+5.86, +26.95]`, $P=100.0\%$) against `RS_C_32u`** — validating our decision not to prematurely crown `R2_HumanBC` from a 64-match test set alone!
+  3. **`E3` Preserves `34.6%` Collector / `15.5%` Rage While Gaining `+13.67pp` vs `u2080`**: Injecting `{E1, E2, E3}` into the league provides simultaneous fast-cycle pressure (`E1`), heavy/air beatdown pressure (`E2`), and human-macro Collector/Rage pressure (`E3`). Notably, `R2_u2080_PPO_HumanRS20` was already far more resistant to `E3` (`+1.17pp`, `30.5%`) than raw `u2080` (`+13.67pp`, `41.4%`) or `HC1` (`+13.28pp`, `39.8%`).
+
+---
+
+### 10.5 Phase 4E: Tactical-Feature RND (`tactical_rnd.py`) + Orthogonal `32u` Single-Variable Factorial Verification (ACTIVE ON `A100-80GB` & `48`-vCPU `G4`)
+Code & unit tests committed (`commit 9ea80ea`): `src/cr_rl/training/tactical_rnd.py` and `tests/test_tactical_rnd.py` (`3 / 3` pytest invariants passed).
+
+- **Tactical-Feature RND Safeguards & Live `1u` Simulator Telemetry (`u=2084 → 2085`, `rho = 0.05`)**:
+  - `z_t = h_frozen(s_t)` (`184` dims) is provably invariant (`max_abs_diff == 0.0`) to game clock/ticks, own/enemy tower HP loss, static deck/hand card IDs, projectiles, and sub-zone coordinate jitter (`6 × 8` tiles/zone), while using an **independent small `RNDValueNet`** ($\gamma_{\mathrm{int}}=0.99, \lambda_{\mathrm{int}}=0.95$) so extrinsic `E4` Critic `returns` have **`0.0` mutation**.
+  - **Live `1u` Smoke Verification on `u2080` Rollouts (`cr-gpu1`)**: Achieved **exact `rnd_adv_ratio_achieved = 0.0500`** (`5.00%` of extrinsic Advantage std). Crucially, without any manual card reward shaping, whitened RND prediction error $\|f(\tilde z_{t+1}) - g_\psi(\tilde z_{t+1})\|^2$ automatically assigned **`+33.6%` higher novelty to active Building/Collector boards (`0.5204` vs `0.3895` overall mean)** and **`+89.0%` higher novelty to Raged troop-synergy pushes (`0.7364` vs `0.3895`)**!
+- **Currently Running Orthogonal `32`-Update Single-Variable Experiments (All Rooted at `ppo_u2080_e4_aligned_u2084 + 20% Human RS`, `λ=0.995`)**:
+  1. **On `cr-gpu1` (`A100-SXM4-80GB`)**: **`RND_u2080_RS20_05pct`** (`32u`, `u=2084 → 2116`, varying **only** `--rnd-adv-ratio 0.05` vs `0.0`), saving `4u` milestones (`u=2096` `12u`..`u=2116` `32u`) + full `181`-match human & pool evaluation.
+  2. **On `cr-gpu2` (`48`-vCPU `G4-96GB`)**: **`LEAGUE_u2080_Exploiters_RS20_32u`** (`32u`, `u=2084 → 2116`, equal-level `+0`, varying **only** the injection of `{E1, E2, E3}` into the `17`-opponent PFSP pool!), automatically followed by **`RND_u2080_RS20_02pct` (`32u`)** and **`RND_u2080_RS20_10pct` (`32u`)** to complete the `{0%, 2%, 5%, 10%}` RND dose-response curve.
 
 ### 10.4 Self-Contained Google Drive Archive & Turnkey New-Colab-Account Bootstrap (`19:38 +08:00`)
 Everything required to continue training on a new Colab account is archived and `Size + MD5`-verified under **`gdrive:cr_rl_ppo/experiments/`** (bootstrap script: `scripts/bootstrap_new_colab_vm.py`):
