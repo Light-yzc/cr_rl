@@ -76,6 +76,7 @@ class StatePPOConfig:
     decoupled_action_clip: bool = False
     per_role_advantage_norm: bool = False
     upgo_coef: float = 0.0
+    rnd_adv_ratio: float = 0.0
     merge_small_tail_group: bool = False
     target_kl: float = 0.02
     target_card_kl: float | None = None
@@ -722,6 +723,7 @@ def prepare_state_rollout_targets(
     critic_warmup: bool = False,
     per_role_advantage_norm: bool = False,
     upgo_coef: float = 0.0,
+    rnd_adv_ratio: float = 0.0,
     critic_mc_mix: float = 0.0,
     critic_short_gamma: float = 0.975,
 ) -> dict:
@@ -975,6 +977,17 @@ def prepare_state_rollout_targets(
     flat_adv = torch.cat(all_raw_adv, dim=0)
     flat_actor_mask = np.concatenate(actor_masks, axis=0)
     actor_indices = np.flatnonzero(flat_actor_mask)
+    ext_raw_np = flat_adv.numpy().copy()
+    rnd_blend_stats: dict[str, float] = {}
+    if len(actor_indices) and float(rnd_adv_ratio) > 0.0:
+        from cr_rl.training.tactical_rnd import blend_extrinsic_and_rnd_advantages
+
+        flat_adv, rnd_blend_stats = blend_extrinsic_and_rnd_advantages(
+            flat_adv,
+            segments,
+            actor_indices,
+            rnd_adv_ratio=float(rnd_adv_ratio),
+        )
     if len(actor_indices):
         if per_role_advantage_norm:
             normalized = normalize_actor_advantages(flat_adv, actor_indices)
@@ -1013,6 +1026,7 @@ def prepare_state_rollout_targets(
         t_len = len(seg["raw_obs"])
         seg_norm = norm_np[offset : offset + t_len].astype(np.float32)
         seg_raw = raw_np[offset : offset + t_len]
+        seg_ext_raw = ext_raw_np[offset : offset + t_len]
         seg["advantages"] = seg_norm
         if t_len > 0 and "actions" in seg and "actor_mask" in seg:
             am = np.asarray(seg["actor_mask"], dtype=bool)
@@ -1023,9 +1037,9 @@ def prepare_state_rollout_targets(
                 play_norm_list.append(seg_norm[is_play])
                 if seg.get("mc_returns") is not None and "old_values" in seg:
                     mc_a = np.asarray(seg["mc_returns"], dtype=np.float32)[is_play] - np.asarray(seg["old_values"], dtype=np.float32)[is_play]
-                    nz = (np.abs(seg_raw[is_play]) > 1e-6) & (np.abs(mc_a) > 1e-6)
+                    nz = (np.abs(seg_ext_raw[is_play]) > 1e-6) & (np.abs(mc_a) > 1e-6)
                     if nz.any():
-                        play_mc_agree_hits += int((np.sign(seg_raw[is_play][nz]) == np.sign(mc_a[nz])).sum())
+                        play_mc_agree_hits += int((np.sign(seg_ext_raw[is_play][nz]) == np.sign(mc_a[nz])).sum())
                         play_mc_agree_tot += int(nz.sum())
             if is_wait.any():
                 wait_raw_list.append(seg_raw[is_wait])
@@ -1151,6 +1165,7 @@ def prepare_state_rollout_targets(
         "play_frac": play_frac,
         "play_adv_mc_sign_agree": play_adv_mc_sign_agree,
         "warmup_mc_games": int(warmup_games),
+        **rnd_blend_stats,
     }
 
 
@@ -3381,6 +3396,7 @@ def optimize_state_separate(
         critic_warmup=not actor_enabled,
         per_role_advantage_norm=bool(getattr(cfg, "per_role_advantage_norm", False)),
         upgo_coef=float(getattr(cfg, "upgo_coef", 0.0) or 0.0),
+        rnd_adv_ratio=float(getattr(cfg, "rnd_adv_ratio", 0.0) or 0.0),
         critic_mc_mix=float(getattr(cfg, "critic_mc_mix", 0.0) or 0.0),
         critic_short_gamma=float(getattr(cfg, "critic_short_gamma", 0.975) or 0.975),
     )
@@ -3607,6 +3623,7 @@ def optimize_state_separate(
         "wait_norm_adv_mean": targets_info.get("wait_norm_adv_mean", 0.0),
         "play_frac": targets_info.get("play_frac", 0.0),
         "play_adv_mc_sign_agree": targets_info.get("play_adv_mc_sign_agree", float("nan")),
+        **{k: targets_info[k] for k in ("rnd_adv_ratio_target", "rnd_adv_ratio_achieved", "rnd_raw_adv_std", "rnd_scaled_adv_std", "rnd_ext_adv_corr") if k in targets_info},
     }
     combined_metrics["loss"] = (
         combined_metrics["policy_loss"]

@@ -1140,6 +1140,70 @@ def run_league_handicap(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_rnd_ablation(args: argparse.Namespace) -> int:
+    """Single-variable Tactical-Feature RND Exploration Ablation on u2080 + E4 + 20% Human Replay Start (λ=0.995).
+
+    Holds base checkpoint (ppo_u2080_e4_aligned_u2084), opponent pool, 20% Human Replay Start, handicap probs
+    (optional, defaults to equal-level unless specified), extrinsic GAE λ=0.995, and E4 Critic 100% identical,
+    varying ONLY RND intrinsic advantage std ratio `rho in {0.00, 0.02, 0.05, 0.10}`.
+    """
+    crrl_root = Path("/content/crrl_training") if Path("/content/crrl_training").is_dir() else ROOT
+    work_dir = crrl_root / "runs/phase4_u2080_20261210"
+    remote_root = str(args.remote_root).rstrip("/")
+    human_rs_ds = crrl_root / "datasets/human_replays_8tick_v1"
+    _ensure_u2396_baseline_copied(crrl_root, work_dir)
+
+    base_ckpt = Path(args.base_ckpt) if args.base_ckpt else (work_dir / "ppo_u2080_e4_aligned_u2084.safetensors")
+    base_u = int(args.base_u)
+    delta_u = int(args.target_delta)
+    ratios = [float(x.strip()) for x in str(args.ratios).split(",") if x.strip()]
+
+    for rho in ratios:
+        pct_tag = f"{int(round(rho * 100)):02d}pct"
+        arm_name = f"{args.arm_prefix}_{pct_tag}"
+        cmd = [
+            sys.executable, "-u", str(crrl_root / "scripts/run_controlled_lambda_ppo_ablation.py"),
+            "run-arm",
+            "--work-root", str(work_dir),
+            "--remote-root", remote_root,
+            "--arm-name", arm_name,
+            "--base-ckpt", str(base_ckpt),
+            "--base-u", str(base_u),
+            "--target-delta", str(delta_u),
+            "--checkpoint-interval", "4",
+            "--gae-lambda", "0.995",
+            "--critic-warmup-updates", "0",
+            "--replay-start-prob", str(float(args.replay_start_prob)),
+            "--replay-start-dataset", str(human_rs_ds),
+            "--replay-start-counter-prob", "0.60",
+            "--replay-start-sparky-prob", "0.0",
+            "--replay-start-late-prob", "0.0",
+            "--replay-start-live-prob", "0.0",
+            "--rnd-adv-ratio", str(rho),
+            "--rnd-gamma", str(float(args.rnd_gamma)),
+            "--rnd-gae-lambda", str(float(args.rnd_gae_lambda)),
+        ]
+        if args.handicap_probs:
+            cmd.extend(["--enemy-handicap-probs", str(args.handicap_probs)])
+        if args.a100_vram_mode:
+            cmd.extend(["--actor-batch-size", "2", "--critic-batch-size", "4", "--frame-microbatch", "1024", "--gradient-checkpointing", "1"])
+        if args.skip_drive:
+            cmd.append("--skip-drive")
+        print(f"[Phase 4 RND Ablation] Launching {arm_name} (rho={rho}, gamma_int={args.rnd_gamma}, delta_u={delta_u})...", flush=True)
+        subprocess.run(cmd, cwd=str(crrl_root), check=True)
+
+        arm_dir = work_dir / arm_name
+        manifest_p = arm_dir / "drive_manifest.json"
+        for m_u in range(base_u + 12, base_u + delta_u + 1, 4):
+            ck_m = arm_dir / f"checkpoints/update_{m_u:06d}.safetensors"
+            act_m = arm_dir / f"actor_u{m_u:06d}.safetensors"
+            if ck_m.is_file() and not act_m.is_file():
+                abl.export_actor_only(ck_m, act_m)
+                if not args.skip_drive:
+                    abl.rclone_upload_verified(act_m, f"{remote_root}/{arm_name}/actor_u{m_u:06d}.safetensors", manifest_path=manifest_p)
+    return 0
+
+
 def eval_exploiter_payoff_matrix(args: argparse.Namespace) -> int:
     """Evaluate E1/E2/E3 Exploiters (and pre-train baselines) vs main league targets across focal & full-meta decks."""
     from cr_rl.data.observations import CrForgeObservationAdapter
@@ -1340,6 +1404,20 @@ def main() -> int:
     p_lhc.add_argument("--remote-root", type=str, default=DEFAULT_REMOTE)
     p_lhc.add_argument("--skip-drive", action="store_true")
 
+    p_rnd = sub.add_parser("run-rnd-ablation")
+    p_rnd.add_argument("--arm-prefix", type=str, default="RND_u2080_RS20")
+    p_rnd.add_argument("--ratios", type=str, default="0.02,0.05,0.10")
+    p_rnd.add_argument("--base-ckpt", type=str, default="")
+    p_rnd.add_argument("--base-u", type=int, default=2084)
+    p_rnd.add_argument("--target-delta", type=int, default=32)
+    p_rnd.add_argument("--replay-start-prob", type=float, default=0.20)
+    p_rnd.add_argument("--handicap-probs", type=str, default="")
+    p_rnd.add_argument("--rnd-gamma", type=float, default=0.99)
+    p_rnd.add_argument("--rnd-gae-lambda", type=float, default=0.95)
+    p_rnd.add_argument("--a100-vram-mode", action="store_true")
+    p_rnd.add_argument("--remote-root", type=str, default=DEFAULT_REMOTE)
+    p_rnd.add_argument("--skip-drive", action="store_true")
+
     p_pm = sub.add_parser("eval-payoff-matrix")
     p_pm.add_argument("--n-pairs", type=int, default=64)
     p_pm.add_argument("--remote-root", type=str, default=DEFAULT_REMOTE)
@@ -1362,6 +1440,8 @@ def main() -> int:
         return eval_handicap_arm(args)
     if args.cmd == "run-league-handicap":
         return run_league_handicap(args)
+    if args.cmd == "run-rnd-ablation":
+        return run_rnd_ablation(args)
     if args.cmd == "eval-payoff-matrix":
         return eval_exploiter_payoff_matrix(args)
     return 1

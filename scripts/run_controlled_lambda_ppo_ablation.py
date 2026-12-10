@@ -345,6 +345,7 @@ def parse_progress_rows(progress_path: Path) -> list[dict[str, Any]]:
             ph = m.get("phase_ev_mc") or {}
             twr = d.get("training_win_rates") or {}
             cbp = d.get("critic_banking_probe") or {}
+            rnd = d.get("tactical_rnd") or {}
             rows.append({
                 "u": int(d.get("update", 0)),
                 "sec": round(float(d.get("seconds", 0.0) or 0.0), 2),
@@ -382,6 +383,13 @@ def parse_progress_rows(progress_path: Path) -> list[dict[str, Any]]:
                 "anc_wr": round(float(twr.get("anchor_win_rate") or 0.0), 4),
                 "pump_minus_4e": round(float(cbp.get("pump_minus_4e", 0.0) or 0.0), 4) if cbp else None,
                 "push_minus_6e": round(float(cbp.get("push_minus_6e", 0.0) or 0.0), 4) if cbp else None,
+                **({
+                    "rnd_ratio": m.get("rnd_adv_ratio_achieved"),
+                    "rnd_err": rnd.get("rnd_raw_err_mean"),
+                    "rnd_pump_err": rnd.get("rnd_pump_board_err"),
+                    "rnd_rage_err": rnd.get("rnd_rage_board_err"),
+                    "rnd_val_ev": rnd.get("rnd_val_ev"),
+                } if rnd.get("rnd_active") else {}),
             })
         except Exception:
             pass
@@ -565,6 +573,12 @@ def run_arm(args: argparse.Namespace) -> dict[str, Any]:
             saved["army_reward"] = 0.0
     if getattr(args, "enemy_handicap_probs", None) is not None:
         saved["enemy_handicap_probs"] = str(args.enemy_handicap_probs)
+    if getattr(args, "rnd_adv_ratio", None) is not None:
+        saved["rnd_adv_ratio"] = float(args.rnd_adv_ratio)
+    if getattr(args, "rnd_gamma", None) is not None:
+        saved["rnd_gamma"] = float(args.rnd_gamma)
+    if getattr(args, "rnd_gae_lambda", None) is not None:
+        saved["rnd_gae_lambda"] = float(args.rnd_gae_lambda)
     if getattr(args, "exploiter_vs_anchor_only", False):
         saved["current_opponent_fraction"] = 0.0
         saved["historical_opponent_fraction"] = 0.0
@@ -680,6 +694,8 @@ def run_arm(args: argparse.Namespace) -> dict[str, Any]:
             rclone_upload_verified(arm_dir / "progress.jsonl", f"{remote_arm}/progress.jsonl", manifest_path=manifest_p, timeout=240)
         if (arm_dir / "opponent_pool.json").is_file():
             rclone_upload_verified(arm_dir / "opponent_pool.json", f"{remote_arm}/opponent_pool.json", manifest_path=manifest_p, timeout=240)
+        if (arm_dir / "tactical_rnd_state.pt").is_file():
+            rclone_upload_verified(arm_dir / "tactical_rnd_state.pt", f"{remote_arm}/tactical_rnd_state.pt", manifest_path=manifest_p, timeout=600)
         if args.skip_eval:
             # Synchronous upload for smoke-test so manifest is immediately complete
             rclone_upload_verified(final_ppo, f"{remote_arm}/ppo_u{target_u:06d}.safetensors", manifest_path=manifest_p, timeout=2400)
@@ -891,6 +907,9 @@ def main() -> None:
     p_arm.add_argument("--focal-deck-prob", type=float, default=1.0)
     p_arm.add_argument("--focal-learner-only", action="store_true")
     p_arm.add_argument("--enemy-handicap-probs", type=str, default=None)
+    p_arm.add_argument("--rnd-adv-ratio", type=float, default=None)
+    p_arm.add_argument("--rnd-gamma", type=float, default=None)
+    p_arm.add_argument("--rnd-gae-lambda", type=float, default=None)
     p_arm.add_argument("--tpl-dir", type=str, default=str(DEFAULT_TPL))
     p_arm.add_argument("--work-root", type=str, default=str(DEFAULT_WORK_ROOT))
     p_arm.add_argument("--remote-root", type=str, default=DEFAULT_REMOTE_ROOT)

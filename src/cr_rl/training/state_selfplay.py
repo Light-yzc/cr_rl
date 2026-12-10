@@ -1957,6 +1957,28 @@ class PersistentStateSelfplay:
                 seed=int(args.seed) + 7919,
             )
 
+        self.tactical_rnd = None
+        rnd_ratio = float(getattr(args, "rnd_adv_ratio", 0.0) or 0.0)
+        if rnd_ratio > 0.0 and self.rank == 0:
+            from cr_rl.training.tactical_rnd import TacticalRNDModule
+
+            self.tactical_rnd = TacticalRNDModule(
+                gamma_int=float(getattr(args, "rnd_gamma", 0.99) or 0.99),
+                gae_lambda_int=float(getattr(args, "rnd_gae_lambda", 0.95) or 0.95),
+                predictor_lr=float(getattr(args, "rnd_predictor_lr", 1e-4) or 1e-4),
+                value_lr=float(getattr(args, "rnd_value_lr", 3e-4) or 3e-4),
+                update_proportion=float(getattr(args, "rnd_update_proportion", 0.25) or 0.25),
+                seed=int(args.seed) + 777,
+                device=self.device,
+            )
+            for cand_rnd_p in (
+                self.out / "tactical_rnd_state.pt",
+                (Path(args.resume).resolve().parent / "tactical_rnd_state.pt") if getattr(args, "resume", None) else None,
+            ):
+                if cand_rnd_p is not None and cand_rnd_p.is_file():
+                    self.tactical_rnd.load_file(cand_rnd_p)
+                    break
+
         self.tensorboard = None
         if getattr(args, "tensorboard_dir", None) and self.rank == 0:
             from torch.utils.tensorboard import SummaryWriter
@@ -3693,6 +3715,7 @@ class PersistentStateSelfplay:
             use_multi_head_critic=bool(getattr(args, "use_multi_head_critic", False)),
             per_role_advantage_norm=bool(getattr(args, "per_role_advantage_norm", False)),
             upgo_coef=float(getattr(args, "upgo_coef", 0.0) or 0.0),
+            rnd_adv_ratio=float(getattr(args, "rnd_adv_ratio", 0.0) or 0.0),
             merge_small_tail_group=bool(getattr(args, "merge_small_tail_group", False)),
             target_kl=float(args.target_kl),
             target_card_kl=getattr(args, "target_card_kl", None),
@@ -3859,6 +3882,8 @@ class PersistentStateSelfplay:
         if self.rank != 0:
             return None
         self._flush_async_checkpoint(wait=True)
+        if self.tactical_rnd is not None:
+            self.tactical_rnd.save(self.out / "tactical_rnd_state.pt")
         actor_sd = _model_state_refs(self.actor)
         actor_opt_sd = self.actor_optimizer.state_dict()
         actor_scaler = self.actor_optimizer.amp_scaler.state_dict()
@@ -4358,6 +4383,16 @@ class PersistentStateSelfplay:
             buf_list = list(self._critic_replay_buffer)
             critic_extra_segs = [dict(buf_list[int(i)]) for i in rep_idx]
 
+        tactical_rnd_result = (
+            self.tactical_rnd.process_segments_and_update(
+                segments,
+                rng=self.rng,
+                train_networks=True,
+            )
+            if self.tactical_rnd is not None
+            else {"rnd_active": 0.0}
+        )
+
         all_cache_segs = list(segments) + critic_extra_segs if critic_extra_segs else segments
         frame_cache_context = (
             state_frame_cache(all_cache_segs, self.adapter,
@@ -4680,6 +4715,7 @@ class PersistentStateSelfplay:
             "lookahead_distill": lookahead_distill_result,
             "lookahead_distill_seconds": lookahead_distill_seconds,
             "vine_ppo": vine_result,
+            "tactical_rnd": tactical_rnd_result,
             "ppo_optimization_seconds": optimization_seconds,
             "critic_replay_buffer_size": len(self._critic_replay_buffer),
             "critic_banking_probe": self._probe_critic_elixir_banking(),
