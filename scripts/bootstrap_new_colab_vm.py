@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Turnkey 1-Command Bootstrap for a Fresh Colab Account / Fresh G4 or A100 VM.
+
+Supports EITHER:
+  1. Mounted Google Drive / Shared Folder shortcut on filesystem:
+       python3 scripts/bootstrap_new_colab_vm.py --source-root "/content/drive/MyDrive/experiments"
+  2. An rclone remote pointing to the shared `experiments` directory (or `gdrive:cr_rl_ppo/experiments`):
+       python3 scripts/bootstrap_new_colab_vm.py --source-root "gdrive:cr_rl_ppo/experiments"
+  3. A public/shared Google Drive folder URL (via `gdown` / `rclone --drive-root-folder-id`):
+       python3 scripts/bootstrap_new_colab_vm.py --drive-folder-id "<FOLDER_ID>"
+
+Restores in ~2 minutes:
+  - `/root/.crforge` (`16.635.3` tables)
+  - `/content/crrl_training/.cache/vendor/crforge` (compiled Java/JNI simulator)
+  - `/content/crrl_training/runs/seed_u2396_readonly/` (`ppo_u2396.safetensors` + `opponent_pool_clean.json` + all `14/14` opponents)
+  - `/content/crrl_training/benchmarks/bench_v2/{val_mc.pt, test_mc.pt}`
+  - `/content/crrl_training/datasets/{human_replays_8tick_v1, human_blind_holdout_v2_8tick}`
+  - `/content/crrl_training/runs/phase4_u2080_20261210/` (`ppo_u2080_e4_aligned_u2084.safetensors`,
+    `ppo_humanbc_vs_armb_e4_aligned_u1004.safetensors`, `_target_arm_B_u2428.safetensors`, and `E1_HumanBC_vs_ArmB_FastCycle` resumable state).
+"""
+from __future__ import annotations
+
+import argparse
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tarfile
+import time
+
+
+def _fetch(src_root: str, rel_path: str, dst: Path, *, folder_id: str = "") -> bool:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.is_file() and dst.stat().st_size > 0:
+        return True
+    if folder_id:
+        cmd = [
+            "rclone", "copyto", f"gdrive:{rel_path}", str(dst),
+            "--drive-root-folder-id", folder_id, "--drive-chunk-size", "256M", "--retries", "6",
+        ]
+        r = subprocess.run(cmd)
+        return r.returncode == 0 and dst.is_file()
+    if ":" in src_root and not Path(src_root).exists():
+        rem = f"{src_root.rstrip('/')}/{rel_path.lstrip('/')}"
+        cmd = ["rclone", "copyto", rem, str(dst), "--drive-chunk-size", "256M", "--retries", "6"]
+        r = subprocess.run(cmd)
+        return r.returncode == 0 and dst.is_file()
+    local_src = Path(src_root) / rel_path
+    if local_src.is_file():
+        shutil.copyfile(local_src, dst)
+        return True
+    return False
+
+
+def _fetch_dir(src_root: str, rel_dir: str, dst_dir: Path, *, folder_id: str = "") -> None:
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    if folder_id:
+        subprocess.run([
+            "rclone", "copy", f"gdrive:{rel_dir}", str(dst_dir),
+            "--drive-root-folder-id", folder_id, "--drive-chunk-size", "256M", "--transfers", "4", "--retries", "6",
+        ], check=True)
+        return
+    if ":" in src_root and not Path(src_root).exists():
+        rem = f"{src_root.rstrip('/')}/{rel_dir.lstrip('/')}"
+        subprocess.run(["rclone", "copy", rem, str(dst_dir), "--drive-chunk-size", "256M", "--transfers", "4", "--retries", "6"], check=True)
+        return
+    local_src = Path(src_root) / rel_dir
+    if local_src.is_dir():
+        for f in local_src.iterdir():
+            if f.is_file() and not (dst_dir / f.name).is_file():
+                shutil.copyfile(f, dst_dir / f.name)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--source-root", type=str, default="gdrive:cr_rl_ppo/experiments")
+    ap.add_argument("--drive-folder-id", type=str, default="")
+    ap.add_argument("--crrl-root", type=Path, default=Path("/content/crrl_training"))
+    args = ap.parse_args()
+
+    t0 = time.perf_counter()
+    crrl = args.crrl_root
+    src = args.source_root
+    fid = args.drive_folder_id.strip()
+
+    # 0. Ensure git repo at /content/crrl_training on codex/training-game-budget
+    if not (crrl / ".git").is_dir():
+        crrl.parent.mkdir(parents=True, exist_ok=True)
+        if not crrl.exists():
+            subprocess.run(["git", "clone", "-b", "codex/training-game-budget", "https://github.com/Light-yzc/cr_rl.git", str(crrl)], check=True)
+    else:
+        subprocess.run(["git", "fetch", "origin", "codex/training-game-budget"], cwd=str(crrl), check=True)
+        subprocess.run(["git", "reset", "--hard", "origin/codex/training-game-budget"], cwd=str(crrl), check=True)
+
+    tmp = Path("/tmp/_crrl_bootstrap")
+    tmp.mkdir(parents=True, exist_ok=True)
+
+    # 1. Restore /root/.crforge tables
+    if not Path("/root/.crforge/tables/16.635.3").is_dir():
+        tar_cf = tmp / "root_crforge.tar.gz"
+        assert _fetch(src, "phase3_bc_awbc_20261210/_bootstrap/root_crforge.tar.gz", tar_cf, folder_id=fid)
+        with tarfile.open(tar_cf, "r:gz") as tf:
+            tf.extractall("/")
+        tar_cf.unlink()
+
+    # 2. Restore compiled CrForge vendor + opponent_pool_clean.json
+    if not (crrl / ".cache/vendor/crforge").is_dir():
+        tar_v = tmp / "a100_vendor_and_pool.tar.gz"
+        assert _fetch(src, "phase3_bc_awbc_20261210/_bootstrap/a100_vendor_and_pool.tar.gz", tar_v, folder_id=fid)
+        with tarfile.open(tar_v, "r:gz") as tf:
+            tf.extractall(str(crrl))
+        tar_v.unlink()
+
+    # 3. Restore seed_u2396_readonly + all 14/14 opponents + bench_v2
+    tpl = crrl / "runs/seed_u2396_readonly"
+    (tpl / "opponents").mkdir(parents=True, exist_ok=True)
+    assert _fetch(src, "phase3_bc_awbc_20261210/_bootstrap/ppo_u2396.safetensors", tpl / "ppo_u2396.safetensors", folder_id=fid)
+    _fetch_dir(src, "phase3_bc_awbc_20261210/_bootstrap/opponents", tpl / "opponents", folder_id=fid)
+    _fetch(src, "phase4_u2080_20261210/_bootstrap/opponent_v7h_u000100.safetensors", tpl / "opponents/opponent_v7h_u000100.safetensors", folder_id=fid)
+    for bf in ("val_mc.pt", "test_mc.pt"):
+        _fetch(src, f"phase4_u2080_20261210/_bootstrap/{bf}", crrl / f"benchmarks/bench_v2/{bf}", folder_id=fid)
+
+    # 4. Restore 8-tick human replay datasets (Train/Val/Heldout v1 + Blind Holdout v2)
+    ds_dir = crrl / "datasets"
+    ds_dir.mkdir(parents=True, exist_ok=True)
+    for tar_rel, sub_name in [
+        ("sim2real_20261210/human_replays_8tick_v1.tar.gz", "human_replays_8tick_v1"),
+        ("phase4_u2080_20261210/human_blind_holdout_v2_8tick.tar.gz", "human_blind_holdout_v2_8tick"),
+    ]:
+        if not (ds_dir / sub_name / "dataset.manifest.json").is_file():
+            tp = tmp / Path(tar_rel).name
+            if _fetch(src, tar_rel, tp, folder_id=fid):
+                with tarfile.open(tp, "r:gz") as tf:
+                    tf.extractall(str(ds_dir))
+                tp.unlink()
+
+    # 5. Restore Phase 4 aligned u2080+E4 root, Arm B target, & E1 Exploiter resumable checkpoint
+    p4 = crrl / "runs/phase4_u2080_20261210"
+    p4.mkdir(parents=True, exist_ok=True)
+    _fetch(src, "exp_lambda_20261210/u2396_baseline_eval.json", p4 / "u2396_baseline_eval.json", folder_id=fid)
+    _fetch(src, "exp_lambda_20261210/arm_B_lam0995_s1/actor_u002428.safetensors", p4 / "_target_arm_B_u2428.safetensors", folder_id=fid)
+    _fetch(src, "phase4_u2080_20261210/ppo_u2080_e4_aligned_u2084.safetensors", p4 / "ppo_u2080_e4_aligned_u2084.safetensors", folder_id=fid)
+    _fetch(src, "phase4_u2080_20261210/u2080_critic_alignment_audit.json", p4 / "u2080_critic_alignment_audit.json", folder_id=fid)
+    _fetch(src, "phase4_u2080_20261210/ppo_humanbc_vs_armb_e4_aligned_u1004.safetensors", p4 / "ppo_humanbc_vs_armb_e4_aligned_u1004.safetensors", folder_id=fid)
+    _fetch(src, "phase4_u2080_20261210/humanbc_vs_armb_critic_alignment_audit.json", p4 / "humanbc_vs_armb_critic_alignment_audit.json", folder_id=fid)
+
+    # Restore latest E1 Exploiter checkpoint if present
+    e1_dir = p4 / "E1_HumanBC_vs_ArmB_FastCycle"
+    e1_dir.mkdir(parents=True, exist_ok=True)
+    for cand_e1 in (
+        "phase4_u2080_20261210/E1_HumanBC_vs_ArmB_FastCycle/ppo_u001020.safetensors",
+        "phase4_u2080_20261210/E1_HumanBC_vs_ArmB_FastCycle/checkpoints/update_001016.safetensors",
+        "phase4_u2080_20261210/E1_HumanBC_vs_ArmB_FastCycle/checkpoints/update_001012.safetensors",
+    ):
+        if _fetch(src, cand_e1, e1_dir / "ppo_latest.safetensors", folder_id=fid):
+            _fetch(src, "phase4_u2080_20261210/E1_HumanBC_vs_ArmB_FastCycle/progress.jsonl", e1_dir / "progress.jsonl", folder_id=fid)
+            print(f"[Bootstrap] Restored E1 Exploiter resumable checkpoint from {cand_e1}!")
+            break
+
+    n_opps = len(list((tpl / "opponents").glob("*.safetensors")))
+    assert n_opps >= 14, f"Expected >=14 opponents, got {n_opps}"
+    print(f"[Bootstrap] NEW COLAB VM READY in {round(time.perf_counter() - t0, 1)}s (opponents={n_opps}/14)!", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
