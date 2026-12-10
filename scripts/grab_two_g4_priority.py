@@ -34,6 +34,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--slot", type=int, choices=(1, 2), required=True)
     ap.add_argument("--g4-only-rounds", type=int, default=20)
+    ap.add_argument("--strict-g4-only", action="store_true", help="NEVER fall back to A100; poll G4 exclusively forever.")
     ap.add_argument("--interval", type=float, default=30.0)
     args = ap.parse_args()
 
@@ -61,13 +62,13 @@ def main() -> int:
 
         rnd += 1
         specs = [("G4", [COLAB_BIN, "new", "-s", sess, "--gpu", "G4"])]
-        if rnd > args.g4_only_rounds:
+        if (not args.strict_g4_only) and rnd > args.g4_only_rounds:
             specs.extend([
                 ("A100-HighMem", [COLAB_BIN, "new", "-s", sess, "--gpu", "A100", "--high-mem"]),
                 ("A100-Std", [COLAB_BIN, "new", "-s", sess, "--gpu", "A100"]),
             ])
 
-        mode_tag = "G4-ONLY" if rnd <= args.g4_only_rounds else "G4->A100"
+        mode_tag = "STRICT-G4-ONLY" if args.strict_g4_only else ("G4-ONLY" if rnd <= args.g4_only_rounds else "G4->A100")
         print(f"[{ts}] [slot {args.slot}] Round {rnd} ({mode_tag}): polling...", flush=True)
         for label, cmd in specs:
             try:
