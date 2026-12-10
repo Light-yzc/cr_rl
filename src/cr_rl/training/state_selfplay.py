@@ -1729,6 +1729,14 @@ class PersistentStateSelfplay:
             )
         self._lane_replay_plan: list[Any] = [None] * args.envs
         self._lane_replay_step = np.zeros(args.envs, dtype=np.int32)
+        self._lane_enemy_handicap = np.zeros(args.envs, dtype=np.int32)
+        raw_hp = getattr(args, "enemy_handicap_probs", None)
+        if raw_hp:
+            hp_vals = [float(x) for x in (raw_hp.split(",") if isinstance(raw_hp, str) else raw_hp) if str(x).strip()]
+            hp_tot = sum(hp_vals)
+            self.enemy_handicap_probs = [x / hp_tot for x in hp_vals] if hp_tot > 0 else None
+        else:
+            self.enemy_handicap_probs = None
         focal = [x.strip() for x in (getattr(args, "focal_decks", "") or "").split(",") if x.strip()]
         missing = set(focal) - set(self.deck_names)
         if missing:
@@ -2160,6 +2168,8 @@ class PersistentStateSelfplay:
             opp_name = f"replay_{plan.cohort}_opp"
             self._lane_replay_plan[env_idx] = plan
             self._lane_replay_step[env_idx] = 0
+            if hasattr(self, "_lane_enemy_handicap"):
+                self._lane_enemy_handicap[env_idx] = 0
         else:
             if hasattr(self, "_lane_replay_plan"):
                 self._lane_replay_plan[env_idx] = None
@@ -2223,9 +2233,26 @@ class PersistentStateSelfplay:
                 t0 = str(self.rng.choice(t_names, p=t_probs))
                 t1 = str(self.rng.choice(t_names, p=t_probs))
                 towers_arg = (t0, t1)
-            if towers_arg is not None:
+            h_delta = 0
+            if getattr(self, "enemy_handicap_probs", None) is not None:
+                h_delta = int(self.rng.choice(len(self.enemy_handicap_probs), p=self.enemy_handicap_probs))
+            if hasattr(self, "_lane_enemy_handicap"):
+                self._lane_enemy_handicap[env_idx] = h_delta
+            side_lvls = None
+            if h_delta > 0:
+                own_l = int(self.env.level)
+                opp_l = min(16, own_l + h_delta)
+                own_tl = int(self.env.tower_level)
+                opp_tl = min(16, own_tl + h_delta)
+                side_lvls = (
+                    ([own_l] * 8, [opp_l] * 8, own_tl, opp_tl)
+                    if learner_seat == 0
+                    else ([opp_l] * 8, [own_l] * 8, opp_tl, own_tl)
+                )
+            if towers_arg is not None or side_lvls is not None:
                 self.env.vector.reset_env(
-                    env_idx, seed, self.decks[d0], self.decks[d1], self.forms[d0], self.forms[d1], towers=towers_arg
+                    env_idx, seed, self.decks[d0], self.decks[d1], self.forms[d0], self.forms[d1],
+                    towers=towers_arg, side_levels=side_lvls,
                 )
             else:
                 self.env.vector.reset_env(
@@ -2827,6 +2854,8 @@ class PersistentStateSelfplay:
 
     def _new_current_segment(self, e, *, alloc_buf: bool = True):
         if self.opponents[e] is not None:
+            return None
+        if getattr(self, "_lane_enemy_handicap", None) is not None and int(self._lane_enemy_handicap[e]) != 0:
             return None
         seat = 1-int(self.learner_seats[e])
         trace = self.traces[e]

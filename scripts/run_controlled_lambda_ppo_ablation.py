@@ -556,9 +556,12 @@ def run_arm(args: argparse.Namespace) -> dict[str, Any]:
         saved["gradient_checkpointing"] = bool(int(args.gradient_checkpointing))
     if getattr(args, "pure_win_loss", False):
         saved["tower_shaping"] = False
+        saved["allow_reward_migration"] = True
         if saved.get("army_reward_mode") == "elixir_potential":
             saved["army_reward_mode"] = "uniform"
             saved["army_reward"] = 0.0
+    if getattr(args, "enemy_handicap_probs", None) is not None:
+        saved["enemy_handicap_probs"] = str(args.enemy_handicap_probs)
     if getattr(args, "exploiter_vs_anchor_only", False):
         saved["current_opponent_fraction"] = 0.0
         saved["historical_opponent_fraction"] = 0.0
@@ -884,6 +887,7 @@ def main() -> None:
     p_arm.add_argument("--focal-decks", type=str, default=None)
     p_arm.add_argument("--focal-deck-prob", type=float, default=1.0)
     p_arm.add_argument("--focal-learner-only", action="store_true")
+    p_arm.add_argument("--enemy-handicap-probs", type=str, default=None)
     p_arm.add_argument("--tpl-dir", type=str, default=str(DEFAULT_TPL))
     p_arm.add_argument("--work-root", type=str, default=str(DEFAULT_WORK_ROOT))
     p_arm.add_argument("--remote-root", type=str, default=DEFAULT_REMOTE_ROOT)

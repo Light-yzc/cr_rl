@@ -719,6 +719,20 @@ def run_unified_eval(args: argparse.Namespace) -> int:
         out_json=work_dir / "phase4_tier2_heldout.json",
     )
 
+    blind_v2_ds = crrl_root / "datasets/human_blind_holdout_v2_8tick"
+    t2_blind_v2 = None
+    if (blind_v2_ds / "dataset.manifest.json").is_file():
+        print("[Phase 4 Eval] Evaluating on Brand-New Zero-Repair Native-8Tick Blind Final Holdout v2 (64 unseen matches)...", flush=True)
+        t2_blind_v2 = evaluate_models_tier2(
+            eval_specs,
+            dataset_dir=blind_v2_ds,
+            tpl_dir=tpl_dir,
+            n_cutpoints=128,
+            k_rollouts=2,
+            partition="blind_holdout_v2",
+            out_json=work_dir / "phase4_tier2_blind_holdout_v2.json",
+        )
+
     # Also evaluate PFSP-6 (384g) & FixedPool-4 Holdout (512g) + 10-col probe for R0_u2080 & Phase 4 arms
     eval_view = work_dir / "_eval_env_view"
     eval_view.mkdir(parents=True, exist_ok=True)
@@ -766,16 +780,161 @@ def run_unified_eval(args: argparse.Namespace) -> int:
         "pool_and_probes": pool_and_probes,
         "tier2_validation": t2_val,
         "tier2_heldout": t2_ho,
+        "tier2_blind_holdout_v2": t2_blind_v2,
     }
     sum_p = work_dir / "phase4_unified_summary.json"
     sum_p.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     if not args.skip_drive:
         abl.rclone_upload_verified(work_dir / "phase4_tier2_validation.json", f"{remote_root}/phase4_tier2_validation.json", manifest_path=manifest_p)
         abl.rclone_upload_verified(work_dir / "phase4_tier2_heldout.json", f"{remote_root}/phase4_tier2_heldout.json", manifest_path=manifest_p)
+        if t2_blind_v2 is not None:
+            abl.rclone_upload_verified(work_dir / "phase4_tier2_blind_holdout_v2.json", f"{remote_root}/phase4_tier2_blind_holdout_v2.json", manifest_path=manifest_p)
         abl.rclone_upload_verified(sum_p, f"{remote_root}/phase4_unified_summary.json", manifest_path=manifest_p)
         abl.rclone_upload_verified(manifest_p, f"{remote_root}/drive_manifest.json")
 
     print("[Phase 4 Eval] Unified evaluation COMPLETE! Written to:", sum_p, flush=True)
+    return 0
+
+
+def run_handicap_curriculum(args: argparse.Namespace) -> int:
+    """Controlled Handicap Level Curriculum (`60% +0 / 35% +1 / 5% +2`, learner always lvl 11) + E4 + λ=0.995 + 20% Human RS."""
+    crrl_root = Path("/content/crrl_training") if Path("/content/crrl_training").is_dir() else ROOT
+    work_dir = crrl_root / "runs/phase4_u2080_20261210"
+    remote_root = str(args.remote_root).rstrip("/")
+    human_rs_ds = crrl_root / "datasets/human_replays_8tick_v1"
+    _ensure_u2396_baseline_copied(crrl_root, work_dir)
+
+    base_ckpt = Path(args.base_ckpt) if args.base_ckpt else (work_dir / "ppo_u2080_e4_aligned_u2084.safetensors")
+    base_u = int(args.base_u)
+    cmd = [
+        sys.executable, "-u", str(crrl_root / "scripts/run_controlled_lambda_ppo_ablation.py"),
+        "run-arm",
+        "--work-root", str(work_dir),
+        "--remote-root", remote_root,
+        "--arm-name", str(args.arm_name),
+        "--base-ckpt", str(base_ckpt),
+        "--base-u", str(base_u),
+        "--target-delta", str(int(args.target_delta)),
+        "--checkpoint-interval", "4",
+        "--gae-lambda", "0.995",
+        "--critic-warmup-updates", "0",
+        "--replay-start-prob", str(float(args.replay_start_prob)),
+        "--replay-start-dataset", str(human_rs_ds),
+        "--replay-start-counter-prob", "0.60",
+        "--replay-start-sparky-prob", "0.0",
+        "--replay-start-late-prob", "0.0",
+        "--replay-start-live-prob", "0.0",
+        "--enemy-handicap-probs", str(args.handicap_probs),
+    ]
+    if args.a100_vram_mode:
+        cmd.extend(["--actor-batch-size", "2", "--critic-batch-size", "4", "--frame-microbatch", "1024", "--gradient-checkpointing", "1"])
+    if args.skip_drive:
+        cmd.append("--skip-drive")
+    print(f"[Phase 4 Handicap] Launching {args.arm_name} (probs={args.handicap_probs}, base={base_ckpt.name}, delta={args.target_delta})...", flush=True)
+    subprocess.run(cmd, cwd=str(crrl_root), check=True)
+    return 0
+
+
+def eval_exploiter_payoff_matrix(args: argparse.Namespace) -> int:
+    """Evaluate E1/E2/E3 Exploiters (and pre-train baselines) vs main league targets across focal & full-meta decks."""
+    from cr_rl.data.observations import CrForgeObservationAdapter
+    from cr_rl.envs.crforge import CrForgeVector
+    from cr_rl.models.state_policy import state_model_from_checkpoint
+    from eval_fixed_opponent_pool import DECISION_TICKS, eval_vs_opponent
+
+    t0 = time.perf_counter()
+    crrl_root = Path("/content/crrl_training") if Path("/content/crrl_training").is_dir() else ROOT
+    tpl_dir = crrl_root / "runs/seed_u2396_readonly"
+    work_dir = crrl_root / "runs/phase4_u2080_20261210"
+    remote_root = str(args.remote_root).rstrip("/")
+    manifest_p = work_dir / "drive_manifest.json"
+    device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+
+    ppo_ckpt = load_checkpoint(tpl_dir / "ppo_u2396.safetensors", map_location="cpu", mmap=True)
+    league = ppo_ckpt["league_config"]
+    deck_names = list(league["decks"].keys())
+    all_decks = [list(league["decks"][k]) for k in deck_names]
+    all_forms = [list(league.get("slots", {}).get(k, [0] * 8)) for k in deck_names]
+    del ppo_ckpt
+
+    e1_idx = [deck_names.index(k) for k in E1_FAST_CYCLE_DECKS if k in deck_names]
+    e2_idx = [deck_names.index(k) for k in E2_HEAVY_AIR_DECKS if k in deck_names]
+    e1_decks, e1_forms = [all_decks[i] for i in e1_idx], [all_forms[i] for i in e1_idx]
+    e2_decks, e2_forms = [all_decks[i] for i in e2_idx], [all_forms[i] for i in e2_idx]
+
+    # Pull any A100-trained exploiter actors from Drive if missing locally
+    for exp_arm, exp_fn in [
+        ("E1_HumanBC_vs_ArmB_FastCycle", "actor_u001020.safetensors"),
+        ("E2_u2080_vs_ArmB_HeavyAir", "actor_u002100.safetensors"),
+        ("E3_HumanBC_vs_u2080_AllMeta", "actor_u001020.safetensors"),
+    ]:
+        lp = work_dir / exp_arm / "actor_export.safetensors"
+        if not lp.is_file():
+            lp.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["rclone", "copyto", f"{remote_root}/{exp_arm}/{exp_fn}", str(lp), "--retries", "4"], check=False)
+
+    u2396_act = crrl_root / "runs/exp_lambda_20261210/actor_u2396.safetensors"
+    targets = [
+        ("Human_BC", tpl_dir / "opponents/opponent_000000.safetensors"),
+        ("R0_u2080", tpl_dir / "opponents/opponent_u2080.safetensors"),
+        ("u2396", u2396_act),
+        ("Arm_B_lam0995_32u", crrl_root / "runs/exp_lambda_20261210/arm_B_lam0995_s1/actor_export.safetensors"),
+        ("RS_C_Human20_32u", work_dir / "RS_C_Human20_32u/actor_export.safetensors"),
+        ("R2_u2080_PPO_HumanRS20", work_dir / "R2_u2080_PPO_HumanRS20/actor_export.safetensors"),
+    ]
+    targets = [(n, p) for n, p in targets if p.is_file()]
+
+    exploiters = [
+        ("E1_HumanBC_vs_ArmB_FastCycle", work_dir / "E1_HumanBC_vs_ArmB_FastCycle/actor_export.safetensors", e1_decks, e1_forms),
+        ("E2_u2080_vs_ArmB_HeavyAir", work_dir / "E2_u2080_vs_ArmB_HeavyAir/actor_export.safetensors", e2_decks, e2_forms),
+        ("E3_HumanBC_vs_u2080_AllMeta", work_dir / "E3_HumanBC_vs_u2080_AllMeta/actor_export.safetensors", all_decks, all_forms),
+    ]
+    exploiters = [(n, p, fd, ff) for n, p, fd, ff in exploiters if p.is_file()]
+
+    tmp_env = CrForgeVector(count=1, threads=1, independent=True, decision_ticks=DECISION_TICKS)
+    sample_ck = load_checkpoint(targets[0][1], map_location="cpu", mmap=True)
+    sample_m = state_model_from_checkpoint(sample_ck, device=device).eval()
+    adapter = CrForgeObservationAdapter(tmp_env.vector.schema, vocabulary_size=int(sample_m.cfg.vocab_size), entity_bucket=0)
+    tmp_env.close()
+    del sample_ck, sample_m
+
+    matrix: dict[str, Any] = {}
+    n_pairs = int(args.n_pairs)
+    for ei, (ename, ep, f_decks, f_forms) in enumerate(exploiters):
+        eck = load_checkpoint(ep, map_location="cpu", mmap=True)
+        emod = state_model_from_checkpoint(eck, device=device).eval()
+        del eck
+        matrix[ename] = {"full_meta_151decks": {}, "focal_archetype_decks": {}}
+        for ti, (tname, tp) in enumerate(targets):
+            tck = load_checkpoint(tp, map_location="cpu", mmap=True)
+            tmod = state_model_from_checkpoint(tck, device=device).eval()
+            del tck
+            r_meta = eval_vs_opponent(
+                emod, tmod, adapter, all_decks, all_forms,
+                n_pairs=n_pairs, seed=20267700 + ei * 101 + ti * 13, device=device, threads=16,
+            )
+            matrix[ename]["full_meta_151decks"][tname] = {k: v for k, v in r_meta.items() if k != "pair_scores"}
+            if len(f_decks) < len(all_decks):
+                r_foc = eval_vs_opponent(
+                    emod, tmod, adapter, f_decks, f_forms,
+                    n_pairs=n_pairs, seed=20268800 + ei * 101 + ti * 13, device=device, threads=16,
+                )
+                matrix[ename]["focal_archetype_decks"][tname] = {k: v for k, v in r_foc.items() if k != "pair_scores"}
+            del tmod
+            torch.cuda.empty_cache()
+        del emod
+        torch.cuda.empty_cache()
+
+    out_p = work_dir / "phase4_exploiter_payoff_matrix.json"
+    out_p.write_text(json.dumps({
+        "n_pairs_per_cell": n_pairs,
+        "games_per_cell": 2 * n_pairs,
+        "wall_seconds": round(time.perf_counter() - t0, 2),
+        "payoff_matrix": matrix,
+    }, indent=2) + "\n", encoding="utf-8")
+    if not args.skip_drive:
+        abl.rclone_upload_verified(out_p, f"{remote_root}/phase4_exploiter_payoff_matrix.json", manifest_path=manifest_p)
+    print("[Phase 4 Exploiter Payoff Matrix] Saved:", out_p, flush=True)
     return 0
 
 
@@ -811,6 +970,22 @@ def main() -> int:
     p_exp.add_argument("--remote-root", type=str, default=DEFAULT_REMOTE)
     p_exp.add_argument("--skip-drive", action="store_true")
 
+    p_hc = sub.add_parser("run-handicap")
+    p_hc.add_argument("--arm-name", type=str, default="HC1_Handicap_60_35_05_HumanRS20")
+    p_hc.add_argument("--base-ckpt", type=str, default="")
+    p_hc.add_argument("--base-u", type=int, default=2084)
+    p_hc.add_argument("--target-delta", type=int, default=16)
+    p_hc.add_argument("--replay-start-prob", type=float, default=0.20)
+    p_hc.add_argument("--handicap-probs", type=str, default="0.60,0.35,0.05")
+    p_hc.add_argument("--a100-vram-mode", action="store_true")
+    p_hc.add_argument("--remote-root", type=str, default=DEFAULT_REMOTE)
+    p_hc.add_argument("--skip-drive", action="store_true")
+
+    p_pm = sub.add_parser("eval-payoff-matrix")
+    p_pm.add_argument("--n-pairs", type=int, default=64)
+    p_pm.add_argument("--remote-root", type=str, default=DEFAULT_REMOTE)
+    p_pm.add_argument("--skip-drive", action="store_true")
+
     args = ap.parse_args()
     if args.cmd == "g4-pipeline":
         return run_g4_pipeline(args)
@@ -822,6 +997,10 @@ def main() -> int:
         return run_rsc_32u_g4(args)
     if args.cmd == "run-exploiters":
         return run_exploiters(args)
+    if args.cmd == "run-handicap":
+        return run_handicap_curriculum(args)
+    if args.cmd == "eval-payoff-matrix":
+        return eval_exploiter_payoff_matrix(args)
     return 1
 
 
