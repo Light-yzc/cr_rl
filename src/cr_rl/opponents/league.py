@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 from cr_rl.opponents.diversity import DiversityRetention
@@ -23,6 +23,8 @@ class OpponentEntry:
     matchup_scores: dict = field(default_factory=dict)
     origin: str = "run"
     admitted_update: int | None = None
+    specialist_decks: list[str] | None = None
+    is_exploiter: bool = False
 
     @property
     def order_key(self) -> tuple[int, int]:
@@ -154,9 +156,9 @@ class OpponentPool:
             self.entries = [entry for entry in self.entries if entry.policy_id in selected]
             return evicted
         protected = set(protected_ids)
-        has_seeds = any(entry.origin == "seed" for entry in self.entries)
+        has_seeds = any(entry.origin == "seed" or entry.is_exploiter for entry in self.entries)
         run_entries = [
-            entry for entry in self.entries if entry.origin != "seed" and entry.role != "anchor"
+            entry for entry in self.entries if entry.origin != "seed" and not entry.is_exploiter and entry.role != "anchor"
         ]
         if has_seeds and run_entries:
             protected.add(max(run_entries, key=lambda entry: entry.order_key).policy_id)
@@ -167,8 +169,8 @@ class OpponentPool:
         protected.update(entry.policy_id for entry in self.entries if entry.role == "anchor")
         if has_seeds:
             seed_entries = sorted(
-                (entry for entry in self.entries if entry.origin == "seed"),
-                key=lambda entry: entry.order_key,
+                (entry for entry in self.entries if entry.origin == "seed" or entry.is_exploiter),
+                key=lambda entry: (0 if entry.is_exploiter else 1, entry.order_key),
             )
             for entry in seed_entries:
                 if len(protected) < self.max_entries:
@@ -295,11 +297,12 @@ class OpponentPool:
     @classmethod
     def load(cls, path: str | Path) -> OpponentPool:
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        valid_keys = {f.name for f in fields(OpponentEntry)}
         for row in raw["entries"]:
             checkpoint = Path(row["checkpoint"])
             if not checkpoint.is_absolute():
                 row["checkpoint"] = str((Path(path).resolve().parent / checkpoint).resolve())
-        entries = [OpponentEntry(**row) for row in raw["entries"]]
+        entries = [OpponentEntry(**{k: v for k, v in row.items() if k in valid_keys}) for row in raw["entries"]]
         ema_decay = raw["ema_decay"] if "ema_decay" in raw else (
             0.95 if any(e.ema_score is not None for e in entries) else None
         )

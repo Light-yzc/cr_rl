@@ -579,6 +579,8 @@ def run_arm(args: argparse.Namespace) -> dict[str, Any]:
         saved["rnd_gamma"] = float(args.rnd_gamma)
     if getattr(args, "rnd_gae_lambda", None) is not None:
         saved["rnd_gae_lambda"] = float(args.rnd_gae_lambda)
+    if getattr(args, "exploiter_pfsp_mix", None) is not None:
+        saved["exploiter_pfsp_mix"] = float(args.exploiter_pfsp_mix)
     if getattr(args, "exploiter_vs_anchor_only", False):
         saved["current_opponent_fraction"] = 0.0
         saved["historical_opponent_fraction"] = 0.0
@@ -910,6 +912,7 @@ def main() -> None:
     p_arm.add_argument("--rnd-adv-ratio", type=float, default=None)
     p_arm.add_argument("--rnd-gamma", type=float, default=None)
     p_arm.add_argument("--rnd-gae-lambda", type=float, default=None)
+    p_arm.add_argument("--exploiter-pfsp-mix", type=float, default=None)
     p_arm.add_argument("--tpl-dir", type=str, default=str(DEFAULT_TPL))
     p_arm.add_argument("--work-root", type=str, default=str(DEFAULT_WORK_ROOT))
     p_arm.add_argument("--remote-root", type=str, default=DEFAULT_REMOTE_ROOT)

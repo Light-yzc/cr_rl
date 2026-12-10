@@ -1845,6 +1845,7 @@ class PersistentStateSelfplay:
             historical=hist_f,
             anchor=anc_f,
             pfsp_variance_mix=float(getattr(args, "pfsp_variance_mix", 0.0) or 0.0),
+            exploiter_mix=float(getattr(args, "exploiter_pfsp_mix", 0.0) or 0.0),
         )
         self.role_draws = dict(
             checkpoint.get("role_draws", {"current": 0, "historical": 0, "anchor": 0})
@@ -2146,14 +2147,24 @@ class PersistentStateSelfplay:
             return
         epoch = self.update // interval
         available = {str(Path(e.checkpoint).resolve()): e for e in self.pool.entries if e.role == "historical"}
+        pinned_exploiters = {
+            key for key, e in available.items() if getattr(e, "is_exploiter", False)
+        }
+        if pinned_exploiters:
+            capacity = max(capacity, len(pinned_exploiters) + 3)
+            self.rollout_opponent_cache_size = max(
+                int(getattr(self, "rollout_opponent_cache_size", 1)), capacity + 2
+            )
         alive = {str(Path(e.checkpoint).resolve()) for e in self.opponents
                  if e is not None and e.role == "historical"}
-        desired = set(self.active_historical_keys or ()) & available.keys()
+        desired = (set(self.active_historical_keys or ()) & available.keys()) | pinned_exploiters
+        rotatable_desired = sorted(desired - pinned_exploiters)
         if self._cohort_update != epoch:
-            self._retiring_historical_key = str(self.rng.choice(sorted(desired))) if desired else None
+            self._retiring_historical_key = str(self.rng.choice(rotatable_desired)) if rotatable_desired else None
             self._cohort_update = epoch
         retiring = getattr(self, "_retiring_historical_key", None)
-        desired.discard(retiring)
+        if retiring not in pinned_exploiters:
+            desired.discard(retiring)
         # Drain one identity across episode boundaries; never change a live
         # opponent or exceed the resident-cohort cap while rotating the pool.
         occupied = alive | desired
@@ -2282,6 +2293,18 @@ class PersistentStateSelfplay:
                 )
             own_name = self.deck_names[d0 if learner_seat == 0 else d1]
             opp_name = self.deck_names[d1 if learner_seat == 0 else d0]
+        if not hasattr(self, "_deck_name_to_idx"):
+            self._deck_name_to_idx = {nm: i for i, nm in enumerate(self.deck_names)}
+            self._sorted_cards_to_deck_name = {
+                tuple(sorted(str(c) for c in cards)): nm
+                for nm, cards in zip(self.deck_names, self.decks)
+            }
+        replay_fixed_opp_deck: str | None = None
+        if use_replay:
+            opp_cards = plan.deck1 if learner_seat == 0 else plan.deck0
+            replay_fixed_opp_deck = self._sorted_cards_to_deck_name.get(
+                tuple(sorted(str(c) for c in opp_cards)), "__unseen_replay_deck__"
+            )
         if keep_opponent:
             entry = self.opponents[env_idx]
             actual_role = "current" if entry is None else str(getattr(entry, "role", "historical") or "historical")
@@ -2297,9 +2320,41 @@ class PersistentStateSelfplay:
                     sample_kwargs = {"allowed_historical": inter if inter else other_active}
                 else:
                     sample_kwargs = {"allowed_historical": self.active_historical_keys}
+            if replay_fixed_opp_deck is not None:
+                sample_kwargs["replay_fixed_opp_deck"] = replay_fixed_opp_deck
             entry, _, actual_role = self.role_mixture.sample(
                 self.pool, self.rng, own_name, opp_name, self.update, **sample_kwargs
             )
+        # Specialist Exploiter Deck Binding: guarantee E1/E2 always play their trained specialist decks!
+        spec_list = getattr(entry, "specialist_decks", None) if entry is not None else None
+        if not use_replay and spec_list:
+            spec_indices = [self._deck_name_to_idx[nm] for nm in spec_list if nm in self._deck_name_to_idx]
+            if spec_indices:
+                cur_opp_d = d1 if learner_seat == 0 else d0
+                if cur_opp_d not in spec_indices:
+                    new_opp_d = int(self.rng.choice(spec_indices))
+                    if learner_seat == 0:
+                        d1 = new_opp_d
+                    else:
+                        d0 = new_opp_d
+                    name0, name1 = self.deck_names[d0], self.deck_names[d1]
+                    dt = getattr(self, "deck_towers", None) or {}
+                    if dt and (name0 in dt or name1 in dt):
+                        mix = getattr(self, "tower_troop_mixture", None)
+                        t0 = dt[name0] if name0 in dt else (str(self.rng.choice(mix[0], p=mix[1])) if mix is not None else "King_PrincessTowers")
+                        t1 = dt[name1] if name1 in dt else (str(self.rng.choice(mix[0], p=mix[1])) if mix is not None else "King_PrincessTowers")
+                        towers_arg = (t0, t1)
+                    if towers_arg is not None or side_lvls is not None:
+                        self.env.vector.reset_env(
+                            env_idx, seed, self.decks[d0], self.decks[d1], self.forms[d0], self.forms[d1],
+                            towers=towers_arg, side_levels=side_lvls,
+                        )
+                    else:
+                        self.env.vector.reset_env(
+                            env_idx, seed, self.decks[d0], self.decks[d1], self.forms[d0], self.forms[d1]
+                        )
+                    own_name = self.deck_names[d0 if learner_seat == 0 else d1]
+                    opp_name = self.deck_names[d1 if learner_seat == 0 else d0]
         self.role_draws[actual_role] = int(self.role_draws.get(actual_role, 0)) + 1
 
         self.episode_ids[env_idx] = self.next_episode
@@ -3469,6 +3524,12 @@ class PersistentStateSelfplay:
                             opponent_role=opp_role,
                             opponent_policy_id=(None if entry is None else int(entry.policy_id)),
                             opponent_origin=("current" if entry is None else str(getattr(entry, "origin", "run"))),
+                            opponent_is_exploiter=bool(entry is not None and getattr(entry, "is_exploiter", False)),
+                            opponent_specialist_compliant=bool(
+                                entry is None
+                                or not getattr(entry, "specialist_decks", None)
+                                or self.match_decks[ei][1] in entry.specialist_decks
+                            ),
                             fault=int(fault_codes[ei]),
                             truncated=int(truncated[ei]),
                         )

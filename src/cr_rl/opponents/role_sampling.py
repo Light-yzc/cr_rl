@@ -67,6 +67,7 @@ class RoleMixture:
     historical: float = 0.50
     anchor: float = 0.20
     pfsp_variance_mix: float = 0.0
+    exploiter_mix: float = 0.0
 
     def __post_init__(self):
         values = (self.current, self.historical, self.anchor)
@@ -74,11 +75,23 @@ class RoleMixture:
             raise ValueError("Role fractions must be finite, nonnegative and sum to one")
         if not (np.isfinite(self.pfsp_variance_mix) and 0.0 <= self.pfsp_variance_mix <= 1.0):
             raise ValueError("pfsp_variance_mix must be finite and in [0, 1]")
+        if not (np.isfinite(self.exploiter_mix) and 0.0 <= self.exploiter_mix <= 1.0):
+            raise ValueError("exploiter_mix must be finite and in [0, 1]")
 
     def state_dict(self):
         return asdict(self)
 
-    def sample(self, pool, rng, own_deck, enemy_deck, learner_version, *, allowed_historical=None):
+    def sample(
+        self,
+        pool,
+        rng,
+        own_deck,
+        enemy_deck,
+        learner_version,
+        *,
+        allowed_historical=None,
+        replay_fixed_opp_deck: str | None = None,
+    ):
         """Return opponent and requested/actual bucket; missing history falls back to BC."""
         draw = rng.random()
         requested = (
@@ -92,24 +105,41 @@ class RoleMixture:
             return None, requested, requested
         candidates = [e for e in pool.entries if e.role == requested]
         actual = requested
-        if candidates and requested == "historical" and allowed_historical is not None:
-            restricted = [
-                e for e in candidates if str(Path(e.checkpoint).resolve()) in allowed_historical
-            ]
-            if restricted:
-                candidates = restricted
+        if candidates and requested == "historical":
+            if replay_fixed_opp_deck is not None:
+                deck_ok = [
+                    e for e in candidates
+                    if not getattr(e, "specialist_decks", None) or replay_fixed_opp_deck in e.specialist_decks
+                ]
+                if deck_ok:
+                    candidates = deck_ok
+            if allowed_historical is not None:
+                restricted = [
+                    e for e in candidates if str(Path(e.checkpoint).resolve()) in allowed_historical
+                ]
+                if restricted:
+                    candidates = restricted
+            if self.exploiter_mix > 0.0:
+                exp_cands = [e for e in candidates if getattr(e, "is_exploiter", False)]
+                non_exp_cands = [e for e in candidates if not getattr(e, "is_exploiter", False)]
+                if exp_cands and (not non_exp_cands or float(rng.random()) < self.exploiter_mix):
+                    candidates = exp_cands
+                    actual = "exploiter"
+                elif non_exp_cands:
+                    candidates = non_exp_cands
         if not candidates:
             actual = "anchor"
             candidates = [e for e in pool.entries if e.role == actual]
         if not candidates:
             raise ValueError("Role league requires a frozen BC anchor")
+        is_pfsp_bucket = actual in ("historical", "exploiter")
         probabilities = pfsp_probabilities(
             pool,
             candidates,
             own_deck,
             enemy_deck,
             learner_version,
-            exponent=2.5 if actual == "historical" else 1.0,
-            variance_mix=self.pfsp_variance_mix if actual == "historical" else 0.0,
+            exponent=2.5 if is_pfsp_bucket else 1.0,
+            variance_mix=self.pfsp_variance_mix if is_pfsp_bucket else 0.0,
         )
         return candidates[int(rng.choice(len(candidates), p=probabilities))], requested, actual

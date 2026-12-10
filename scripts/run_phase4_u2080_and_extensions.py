@@ -1170,7 +1170,12 @@ def run_league_handicap(args: argparse.Namespace) -> int:
     next_pid = max((int(e["policy_id"]) for e in pool_raw["entries"]), default=2000000000) + 1001
 
     injected = []
-    for idx, exp_arm in enumerate(("E1_HumanBC_vs_ArmB_FastCycle", "E2_u2080_vs_ArmB_HeavyAir", "E3_HumanBC_vs_u2080_AllMeta"), start=1):
+    exp_specs = [
+        ("E1_HumanBC_vs_ArmB_FastCycle", list(E1_FAST_CYCLE_DECKS)),
+        ("E2_u2080_vs_ArmB_HeavyAir", list(E2_HEAVY_AIR_DECKS)),
+        ("E3_HumanBC_vs_u2080_AllMeta", None),
+    ]
+    for idx, (exp_arm, spec_decks) in enumerate(exp_specs, start=1):
         exp_local = work_dir / exp_arm / "actor_export.safetensors"
         if not exp_local.is_file():
             _pull_latest_remote_actor(remote_root, exp_arm, exp_local)
@@ -1187,19 +1192,27 @@ def run_league_handicap(args: argparse.Namespace) -> int:
                 "games": 0,
                 "score_sum": 0.0,
                 "deck_id": "default",
-                "role": "main",
+                "role": "historical",
                 "ema_score": 0.45,
                 "last_learner_version": int(base_u),
                 "matchup_scores": {},
                 "origin": "seed",
                 "admitted_update": int(base_u),
+                "specialist_decks": spec_decks,
+                "is_exploiter": True,
             })
             injected.append(dst_name)
+        else:
+            for ent in pool_raw["entries"]:
+                if Path(ent["checkpoint"]).name == dst_name:
+                    ent["role"] = "historical"
+                    ent["is_exploiter"] = True
+                    ent["specialist_decks"] = spec_decks
 
     if pool_raw.get("max_entries") is not None:
         pool_raw["max_entries"] = max(int(pool_raw["max_entries"]), len(pool_raw["entries"]) + 8)
     pool_p.write_text(json.dumps(pool_raw, indent=2) + "\n", encoding="utf-8")
-    print(f"[Track 3 League+Handicap] Injected Exploiters {injected} (total pool entries={len(pool_raw['entries'])}, max_entries={pool_raw.get('max_entries')})", flush=True)
+    print(f"[Track 3 Deck-Bound League] Injected Exploiters {injected} (role='historical', is_exploiter=True, exploiter_pfsp_mix={args.exploiter_pfsp_mix}, total={len(pool_raw['entries'])})", flush=True)
 
     cmd = [
         sys.executable, "-u", str(crrl_root / "scripts/run_controlled_lambda_ppo_ablation.py"),
@@ -1219,7 +1232,14 @@ def run_league_handicap(args: argparse.Namespace) -> int:
         "--replay-start-sparky-prob", "0.0",
         "--replay-start-late-prob", "0.0",
         "--replay-start-live-prob", "0.0",
+        "--exploiter-pfsp-mix", str(float(args.exploiter_pfsp_mix)),
     ]
+    if float(getattr(args, "rnd_adv_ratio", 0.0) or 0.0) > 0.0:
+        cmd.extend([
+            "--rnd-adv-ratio", str(float(args.rnd_adv_ratio)),
+            "--rnd-gamma", str(float(getattr(args, "rnd_gamma", 0.99))),
+            "--rnd-gae-lambda", str(float(getattr(args, "rnd_gae_lambda", 0.95))),
+        ])
     if str(args.handicap_probs).strip():
         cmd.extend(["--enemy-handicap-probs", str(args.handicap_probs).strip()])
     if args.a100_vram_mode:
@@ -1504,6 +1524,10 @@ def main() -> int:
     p_lhc.add_argument("--target-delta", type=int, default=32)
     p_lhc.add_argument("--replay-start-prob", type=float, default=0.20)
     p_lhc.add_argument("--handicap-probs", type=str, default="0.5000,0.4375,0.0625")
+    p_lhc.add_argument("--exploiter-pfsp-mix", type=float, default=0.35)
+    p_lhc.add_argument("--rnd-adv-ratio", type=float, default=0.0)
+    p_lhc.add_argument("--rnd-gamma", type=float, default=0.99)
+    p_lhc.add_argument("--rnd-gae-lambda", type=float, default=0.95)
     p_lhc.add_argument("--a100-vram-mode", action="store_true")
     p_lhc.add_argument("--remote-root", type=str, default=DEFAULT_REMOTE)
     p_lhc.add_argument("--skip-drive", action="store_true")

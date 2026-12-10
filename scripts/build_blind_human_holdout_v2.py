@@ -77,13 +77,20 @@ def main() -> int:
     ap.add_argument("--start-row", type=int, default=300)
     ap.add_argument("--max-source-rows", type=int, default=552)
     ap.add_argument("--target-games", type=int, default=96)
+    ap.add_argument("--partition", type=str, default="blind_holdout_v2")
+    ap.add_argument("--extra-exclude-split", type=Path, default=None)
     args = ap.parse_args()
 
     t0 = time.perf_counter()
-    assert args.start_row >= 300, "start_row must be >= 300 to stay strictly disjoint from skipability300!"
+    assert args.start_row >= 0
+    if "part-000051" in str(args.parquet):
+        assert args.start_row >= 300, "part-000051 start_row must be >= 300 to stay strictly disjoint from skipability300!"
     skip300_meta = json.loads(args.skip300_json.read_text(encoding="utf-8"))
     skip300_csigs = {str(r["canonical_game_signature"]) for r in skip300_meta["replays"]}
     assert len(skip300_csigs) == 292
+    extra_csigs: set[str] = set()
+    if args.extra_exclude_split is not None and args.extra_exclude_split.is_file():
+        extra_csigs = set(json.loads(args.extra_exclude_split.read_text(encoding="utf-8")).get("assignments", {}).keys())
 
     if args.out.exists():
         shutil.rmtree(args.out)
@@ -101,7 +108,7 @@ def main() -> int:
     replays_meta: list[dict] = []
     shards_manifest: list[dict] = []
     assignments: dict[str, str] = {}
-    seen = set(skip300_csigs)
+    seen = set(skip300_csigs) | set(extra_csigs)
     scanned = 0
     total_rows = 0
 
@@ -278,7 +285,7 @@ def main() -> int:
                     "replay_offset": replay_id,
                     "source_row_index": row_index,
                     "canonical_game_signature": signature,
-                    "partition": "blind_holdout_v2",
+                    "partition": str(args.partition),
                     "initial_simulator_seed": int(seed),
                     "decks": [list(open0[0]), list(open1[0])],
                     "slots": [list(open0[1]), list(open1[1])],
@@ -296,14 +303,14 @@ def main() -> int:
                 shards_manifest.append({
                     "path": rel_path,
                     "replay_offset": replay_id,
-                    "cohort": "blind_human_v2_native8tick",
+                    "cohort": f"{args.partition}_native8tick",
                     "selected_seats": [0, 1],
-                    "partition": "blind_holdout_v2",
+                    "partition": str(args.partition),
                     "seed": int(seed),
                     "rows": int(len(arrays["actions"])),
                     "replays": 1,
                 })
-                assignments[signature] = "blind_holdout_v2"
+                assignments[signature] = str(args.partition)
                 total_rows += int(len(arrays["actions"]))
             if scanned > args.start_row + args.max_source_rows or len(replays_meta) >= args.target_games:
                 break
@@ -344,9 +351,10 @@ def main() -> int:
                 vector.step([[a0 if vector.masks[0, 0, a0] else 0, a1 if vector.masks[0, 1, a1] else 0]])
 
     assert set(assignments.keys()).isdisjoint(skip300_csigs), "FATAL: overlap with skipability300!"
+    assert set(assignments.keys()).isdisjoint(extra_csigs), "FATAL: overlap with extra_exclude_split (v2)!"
     assert pb_plays > 0 and pb_legal == pb_plays, f"Prefix playback legality < 100%: {pb_legal}/{pb_plays}"
 
-    snapshot_id = f"human_blind_holdout_v2_native8tick_{len(replays_meta)}g"
+    snapshot_id = f"human_{args.partition}_native8tick_{len(replays_meta)}g"
     (args.out / "dataset_metadata.json").write_text(json.dumps({
         "decision_ticks": 8,
         "schema": schema_dict,
@@ -376,6 +384,8 @@ def main() -> int:
         "source_file_sha256": source_hash,
         "row_range_scanned": [int(args.start_row), int(scanned - 1)],
         "overlap_with_292_human_replays_v1": 0,
+        "overlap_with_extra_excluded_holdout": 0,
+        "extra_excluded_count": len(extra_csigs),
         "accepted_zero_repair_native8tick_games": len(replays_meta),
         "total_player_seats": 2 * len(replays_meta),
         "unseen_deck_seats_vs_151_ppo_decks": unseen_seats,
