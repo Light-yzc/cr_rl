@@ -130,12 +130,14 @@ def main() -> int:
     tmp = Path("/tmp/_crrl_bootstrap")
     tmp.mkdir(parents=True, exist_ok=True)
 
-    # 1. Restore /root/.crforge tables
+    # 1. Restore /root/.crforge tables (archive members start with `.crforge/...` or `root/.crforge/...`)
     if not Path("/root/.crforge/tables/16.635.3").is_dir():
         tar_cf = tmp / "root_crforge.tar.gz"
         assert _fetch(src, "phase3_bc_awbc_20261210/_bootstrap/root_crforge.tar.gz", tar_cf, folder_id=fid, fid_prefix=fpref)
         with tarfile.open(tar_cf, "r:gz") as tf:
-            tf.extractall("/")
+            names = tf.getnames()
+            ext_dst = "/" if any(n.startswith(("root/", "./root/")) for n in names) else "/root"
+            tf.extractall(ext_dst)
         tar_cf.unlink()
 
     # 2. Restore compiled CrForge vendor + opponent_pool_clean.json
