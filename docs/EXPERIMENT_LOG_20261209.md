@@ -632,6 +632,37 @@ Everything required to continue training on a new Colab account is archived and 
    - **Phase 3 Downsizing (`src/cr_rl/models/actor_downsizing.py`, `scripts/distill_and_ablate_downsized_actor.py`)**: Built & unit-tested **`Medium-42.66M`** (`4L×256d` Entity Encoder 100% preserved & `171` tensors / `9.70M` params transplanted from `184.40M` Teacher + `6L×640w` `10h/2kv×64d` Temporal Core) and **`Small-17.88M`** (`2L×128d` Entity + `4L×512w` Temporal Specialist Exploiter), plus DAgger Trajectory Joint-KL Distillation and heterogeneous `Medium Actor + Large E4 Critic` PPO grafting.
    - **Locked `128`-Game Independent `Blind Holdout v3` (`human_blind_holdout_v3_native8tick_128g`)**: Reconstructed from untouched `replays/part-000050.parquet` (`SHA256=7ade35...`, `0` overlap with `v1` and `v2`, `128` matches / `256` seats, **`66.02%` unseen human decks**, **`2306/2306 = 100.00%` prefix legality**; `docs/benchmark_results_20261209/human_blind_holdout_v3_audit.json`), backed up to Drive and locked strictly for final one-shot candidate validation.
 
+---
+
+### 10.7 Phase 1 Complete: `{0%, 2%, 5%, 10%}` 32-Update Tactical-Feature RND Dose-Response Curve & Match-Clustered Paired Bootstrap CIs (`06:48 +08:00`)
+
+All four single-variable `32`-update arms rooted at `ppo_u2080_e4_aligned_u2084 + 20% Human RS` (`λ=0.995`, `u=2084 → 2116`, `seed=22542698`, `0` Exploiter games) are now `100%` complete and backed up to Google Drive (`Size + MD5` verified). Raw JSONs committed under `docs/benchmark_results_20261209/phase4_{ctrl_u2080_rs20,rnd_02pct,rnd_05pct,rnd_10pct}_32u_full_eval.json`.
+
+#### A. Raw Score Trajectory (`12u / 24u / 32u`) & Pool / Critic Calibration Summary
+
+| Arm (`32u`, `u=2084→2116`) | `58g Validation` (`12u / 24u / 32u` HF) | `59g Heldout v1` (`12u / 24u / 32u` HF) | `64g Blind v2` (`12u / 24u / 32u` All) | `64g Blind v2` Unseen Decks (`32u`) | `1024g FixedPool-4` (`32u`) | `384g PFSP-6` (`24u / 32u`) | `Bench_V2 Val_MC EV*` (`32u`) | `32u` Probes (`Pump / Rage / Giant / Wait5e`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`0%` Control (`CTRL`)** | `57.69% / 63.19% / 62.91%` | `55.63% / 56.09% / 54.37%` | `57.13% / 59.08% / `**`60.94%`** | **`66.43%`** | **`65.58%`** | `63.41% / 65.62%` | **`0.4532`** | `5.5% / 1.8% / 45.1% / 95.9%` |
+| **`2%` RND (`02pct`)** | `60.71% / 61.68% / `**`64.15%`** | `55.63% / 58.28% / 56.25%` | `56.93% / 57.03% / 60.06%` | `63.39%` | `65.04%` | `64.84% / 64.19%` | `0.449` | `5.5% / 1.8% / 45.2% / 95.5%` |
+| **`5%` RND (`05pct`)** | `59.62% / 59.48% / 63.46%` | `56.25% / `**`58.44%`**` / `**`58.91%`** | **`61.43%`**` / 59.67% / 60.25%` | `63.04%` | `64.21%` | **`70.31%`**` / `**`66.15%`** | `0.4453` | `5.5% / 1.8% / 45.5% / 95.2%` |
+| **`10%` RND (`10pct`)** | **`61.54%`**` / 60.85% / 60.71%` | **`56.72%`**` / 54.22% / 57.19%` | `57.81% / `**`62.40%`**` / 60.16%` | `62.50%` | `64.84%` | `64.97% / 64.58%` | `0.4172` | `5.5% / 1.8% / 45.4% / 95.8%` |
+
+#### B. Exact CRN-Paired Match-Clustered Bootstrap 95% CIs (`RND - CTRL_00pct_32u`)
+
+| Comparison vs `CTRL_00pct` | `58g Validation` (`12u` / `32u` HF) | `59g Heldout v1` (`12u` / `32u` HF) | `64g Blind Holdout v2` (`12u` / `24u` / `32u`) | Key Statistical Judgment |
+| :--- | :---: | :---: | :---: | :--- |
+| **`2%` RND - `0%` CTRL** | `+3.02pp [-1.37,+7.47]` / **`+1.24pp [-3.63,+6.03]`** | `+0.00pp` / `+1.87pp [-4.48,+7.77]` | `-0.20pp` / `-2.05pp` / `-0.88pp [-4.79,+3.03]` | Highest `32u` Validation (`64.15%`), significant `+2` Handicap Stress gain (`+5.08pp [+0.59,+9.57]`, $P=98.5\%$ vs `R2_HumanRS20`), neutral at `32u` on `Blind v2`. |
+| **`5%` RND - `0%` CTRL** | `+1.92pp [-2.81,+6.59]` / `+0.55pp [-4.12,+5.52]` | `+0.63pp` / **`+4.53pp [-1.49,+10.37]`** ($P=93.1\%$) | **`+4.30pp [+0.29,+8.11]`*** ($P=98.3\%$) / `+0.59pp` / `-0.68pp [-5.47,+3.71]` | **Statistically significant early `12u` `Blind v2` gain (`+4.30pp`*)**, `+6.90pp` `24u` `PFSP-6` jump (`70.31%`), and `+4.53pp` `32u` `Heldout v1` trend; converges to parity by `32u` as RND error decays `12×` (`0.3895→0.0325`). |
+| **`10%` RND - `0%` CTRL** | `+3.85pp [-1.45,+9.01]` / `-2.20pp [-5.75,+1.76]` | `+1.09pp` / `+2.81pp [-3.21,+8.65]` | `+0.68pp` / `+3.32pp [-0.49,+7.32]` ($P=95.4\%$) / `-0.78pp [-4.39,+2.83]` | **Over-exploration at `32u`**: fast `12u–24u` lift, but late `32u` Validation drops `-2.20pp` and `Val_MC EV*` drops `0.4532 → 0.4172` (`slope=0.665`). |
+
+- **Scientific Conclusions from Phase 1**:
+  1. **Optimal RND Operating Window (`2%–5%`)**: `10%` RND over-injects late intrinsic noise (`-2.20pp` Val, `-0.036` `Val_MC EV*`), whereas **`2%` (`64.15%` Val)** and **`5%` (`63.46%` Val, `+4.30pp`* `12u` Blind v2, `+4.53pp` `32u` Heldout v1)** accelerate early/mid tactical exploration without hurting `32u` convergence.
+  2. **Why RND Alone (`2%–10%`) Did Not Alter `Pump=5.5%, Rage=1.8%`**: Even though `TacticalRNDModule` automatically assigned `+44%` novelty to Collector boards and `+114%` novelty to Raged troop pushes, a `2%–10%` intrinsic bonus (`±0.02–0.15` normalized Advantage std) is smaller in magnitude than the extrinsic counterfactual penalty of playing Collector/Rage without already knowing multi-step follow-up coordination (`~ -0.4 to -0.7` std). This protects win rate from reckless Collector spam, and demonstrates why **game-theoretic opponent pressure (`Deck-Bound Exploiter League`, currently at `u=2105/2116` on `cr-gpu2` with `21.97%` Exploiter share and `100.0%` specialist deck compliance)** is required alongside exploration.
+  3. **Initial `G4` (`RTX PRO 6000 Blackwell`) Actor Tier Micro-Benchmark (`phase5_actor_tier_throughput_g4.json`)**:
+     - Enabling realistic `18%` PLAY sparsity (`CRRL_SPARSE_PLACEMENT=1`) accelerated `Large-187.2M` from `1,195 → 2,569 fps` rollout (`2.15×`) and `392 → 1,176 fps` BPTT (`3.00×`), proving that **FP32 `PlacementAdapter` (`4×576` spatial cross-attention + `64`-ch CNN) accounts for `53%–67%` of per-frame forward/backward GPU time**.
+     - Consequently, shrinking *only* the 1-token-per-frame Temporal Core (`Large 187.2M → Medium 44.3M`, keeping `4L×256d` Entity Encoder & `PlacementAdapter` intact) yields `1.02×` single-model kernel speedup on Blackwell (`2,569 → 2,607 fps`), whereas shrinking `EntityFrameEncoder` (`4L×256d → 2L×128d`) + Temporal (`Small 18.3M`) yields `1.13×` rollout / **`1.23×` BPTT (`1,176 → 1,444 fps`)** speedup. Full end-to-end PPO `seconds/update` and VRAM footprint of `Medium-44.3M` are now being measured live on `cr-gpu1` (`DISTILL_Medium42M_from_u2080` Round 1 `joint_kl=0.0779`, `8.91s/round`).
+
+
 
 
 
