@@ -602,7 +602,36 @@ Everything required to continue training on a new Colab account is archived and 
   - `phase4_u2080_20261210/ppo_u2080_e4_aligned_u2084.safetensors` (`u2080 + E4` aligned base)
   - `phase4_u2080_20261210/{R1_u2080_PPO_lam0995, R2_u2080_PPO_HumanRS20, R2_u2080_PPO_HumanBC}/ppo_u002096.safetensors` & `actor_u002096.safetensors`
   - `phase4_u2080_20261210/R3_u2396_PPO_Distill_u2080/ppo_u002408.safetensors` & `RS_C_Human20_32u/ppo_u002428.safetensors`
-  - `phase4_u2080_20261210/ppo_humanbc_vs_armb_e4_aligned_u1004.safetensors` & `E1_HumanBC_vs_ArmB_FastCycle/checkpoints/update_001012.safetensors` (+ `update_001016` / `ppo_u001020` in progress; specialized win rate vs `Arm B` already climbed `12.9% → 19.1%`).
+  - `phase4_u2080_20261210/ppo_humanbc_vs_armb_e4_aligned_u1004.safetensors` & `E1_HumanBC_vs_ArmB_FastCycle/checkpoints/update_001012.safetensors` (+ final `E1@u1032`, `E2@u2108`, `E3@u1028`, and `HC1@u2098` all `Size + MD5` verified on Google Drive).
+
+---
+
+### 10.6 Phase 4F: League Sampling Audit (`role="main"` Bug Discovery), Exact `32u` Zero-Exploiter / Zero-RND Control (`CTRL_u2080_RS20_00pct_32u`), Deck-Bound Auto-Exploiter Fix, and `128g` Blind Holdout v3 (`03:20 +08:00`)
+
+1. **Critical League Sampling & Deck-Binding Audit (`commit 91e2f50`)**:
+   - Auditing `progress.jsonl` (`19,456` episodes) and `opponent_pool.json` of the initial `LEAGUE_u2080_Exploiters_RS20_32u` run revealed **two major League implementation bugs** in our first draft:
+     1. **`role="main"` vs `role="historical"` Filter (`0 / 19,456` Exploiter Games)**: `OpponentEntry` defaulted to `role="main"`, whereas `state_selfplay.py:2148` and `role_sampling.py:93` filter strictly on `e.role == "historical"`. Consequently, `{E1, E2, E3}` were sampled **`0 / 19,456` times (`0.00%`)**!
+     2. **Post-Reset Opponent Sampling Forced Random 151-Meta Decks**: In `_reset_match`, `d0, d1` were sampled across all 151 decks and passed to `reset_env` *before* sampling the opponent `entry`, meaning specialist Exploiters (`E1` Fast-Cycle 8 decks, `E2` Heavy/Air 10 decks) would have been forced onto out-of-specialty decks `>93%` of the time.
+   - **Scientific Silver Lining — Exact `32u` Zero-Exploiter, Zero-RND Control Baseline (`CTRL_u2080_RS20_00pct_32u`)**:
+     - Because `{E1, E2, E3}` had `0 / 19,456` episodes and `0` RNG draws consumed prior to filtering, that `32u` run (`u=2084 → 2116`, `seed=22542698`, `ppo_u2080_e4_aligned_u2084 + 20% Human RS`, `λ=0.995`, `0%` RND) is **bit-for-bit the exact `32u` 0-Exploiter, 0%-RND control baseline** (`docs/benchmark_results_20261209/phase4_ctrl_u2080_rs20_32u_full_eval.json`)!
+     - **Key Finding on `CTRL_u2080_RS20_00pct_32u` (`u=2084 → 2116`)**: Unlike `RS_C_32u` (which started from already-degraded `u2396` and lost `-3.90pp` human generalization from `12u → 32u`), starting from generalizing **`u2080` + `E4` MSE Critic (`λ=0.995`) + `20%` Human Replay Starts** *already* avoids `32u` generalization collapse even without Exploiters or RND:
+
+| Milestone (`CTRL_u2080_RS20_00pct_32u`) | `58g Val` (HF / All) | `59g Heldout v1` (HF / All) | `64g Blind v2` (All / UnseenDecks) | `1024g FixedPool-4` | `384g PFSP-6` | `+1` Handicap Stress | Probes (`Pump / Rage / Giant / Wait5e`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `12u` (`u=2096`) | `57.69% / 56.64%` | `55.63% / 59.47%` | `57.13% / 59.29%` | `62.21%` | `62.37%` | `34.57%` | `5.5% / 1.9% / 44.8% / 94.2%` |
+| `24u` (`u=2108`) | **`63.19%` / `61.04%`** | **`56.09%`** / `58.79%` | `59.08% / 62.14%` | **`66.60%`** | `63.41%` | — | `5.5% / 1.9% / 45.0% / 95.0%` |
+| **`32u` (`u=2116`)** | **`62.91% / 61.23%`** | `54.37% / 59.18%` | **`60.94% [56.84, 65.23]` / `66.43%`** | `65.58%` | **`65.62%`** | **`36.72%`** | `5.5% / 1.8% / 45.1% / 95.9%` |
+
+   - Notice two sharp facts from `CTRL_u2080_RS20_00pct_32u`:
+     1. Within-arm match-clustered paired gain from `12u → 32u` is **`+5.22pp [-0.15, +10.23]` ($P(>0)=96.9\%$) on `58g Validation`** (`+5.49pp [+1.61, +9.58]`, $P=99.6\%$ at `24u`) and **`+3.81pp [-0.20, +7.91]` ($P(>0)=96.5\%$) on `64g Blind Holdout v2`** (`UnseenDecks = 66.43%`), while `card_ent` stayed stable (`0.3244 → 0.3177`) and `Wait5e` rose `94.2% → 95.9%`.
+     2. **However, `Pump` (`5.5% → 5.5%`) and `Rage` (`1.9% → 1.8%`) remained 100% frozen across all 6 milestones (`u2096..u2116`)**, confirming that standard PPO + `20%` Human RS without intrinsic exploration (`RND`) or active Exploiter pressure never re-explores Collector/Rage macro coordination once visitation is low.
+
+2. **Fixed Deck-Bound Exploiter League + Auto-Exploiter Rotation + Phase 3 Downsizing Infrastructure (`commit 91e2f50`, `5/5` Unit Tests Passed)**:
+   - **Deck-Bound Exploiter League (`league.py`, `role_sampling.py`, `state_selfplay.py`)**: Fixed `role="historical"`, added `is_exploiter: bool` + `specialist_decks: list[str] | None`, pinned active Exploiters in GPU resident cohort, added `exploiter_mix=0.35` (`~20%` total match share dedicated to PFSP-weighted Exploiters), and bound opponent seat decks to `entry.specialist_decks` (**100.0% specialist deck compliance** on both full games and replay takeovers!).
+   - **Auto-Exploiter Rotation (`scripts/run_auto_exploiter_league.py`)**: Automated `Main freeze → Exploiter train vs 100% frozen M_k → CRN-paired cross-play Admission Gate → opponent_pool.json injection` + `audit-run` telemetry verifier.
+   - **Phase 3 Downsizing (`src/cr_rl/models/actor_downsizing.py`, `scripts/distill_and_ablate_downsized_actor.py`)**: Built & unit-tested **`Medium-42.66M`** (`4L×256d` Entity Encoder 100% preserved & `171` tensors / `9.70M` params transplanted from `184.40M` Teacher + `6L×640w` `10h/2kv×64d` Temporal Core) and **`Small-17.88M`** (`2L×128d` Entity + `4L×512w` Temporal Specialist Exploiter), plus DAgger Trajectory Joint-KL Distillation and heterogeneous `Medium Actor + Large E4 Critic` PPO grafting.
+   - **Locked `128`-Game Independent `Blind Holdout v3` (`human_blind_holdout_v3_native8tick_128g`)**: Reconstructed from untouched `replays/part-000050.parquet` (`SHA256=7ade35...`, `0` overlap with `v1` and `v2`, `128` matches / `256` seats, **`66.02%` unseen human decks**, **`2306/2306 = 100.00%` prefix legality**; `docs/benchmark_results_20261209/human_blind_holdout_v3_audit.json`), backed up to Drive and locked strictly for final one-shot candidate validation.
+
 
 
 
