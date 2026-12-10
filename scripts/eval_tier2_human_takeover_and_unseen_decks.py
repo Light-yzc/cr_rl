@@ -157,7 +157,13 @@ def _lookup_fidelity_at_cut(ckpt_errors: dict[str, dict], hf_max_cut_step: int, 
     }
 
 
-def build_heldout_cutpoints(dataset_dir: Path, *, n_cutpoints: int = 128, seed: int = 20261210) -> list[dict[str, Any]]:
+def build_heldout_cutpoints(
+    dataset_dir: Path,
+    *,
+    n_cutpoints: int = 128,
+    seed: int = 20261210,
+    partition: str = "heldout",
+) -> list[dict[str, Any]]:
     manifest = json.loads((dataset_dir / "dataset.manifest.json").read_text(encoding="utf-8"))
     metadata = json.loads((dataset_dir / manifest["metadata"]).read_text(encoding="utf-8"))
     splits = json.loads((dataset_dir / "split_registry.json").read_text(encoding="utf-8"))["assignments"]
@@ -169,7 +175,7 @@ def build_heldout_cutpoints(dataset_dir: Path, *, n_cutpoints: int = 128, seed: 
     for shard in manifest["shards"]:
         rec = metadata["replays"][shard["replay_offset"]]
         csig = str(rec["canonical_game_signature"])
-        if splits.get(csig) != "heldout":
+        if splits.get(csig) != partition:
             continue
         p = dataset_dir / shard["path"]
         with np.load(p, allow_pickle=False) as z:
@@ -401,11 +407,13 @@ def evaluate_models_tier2(
     tpl_dir: Path,
     n_cutpoints: int = 128,
     k_rollouts: int = 2,
+    partition: str = "heldout",
     out_json: Path | None = None,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    plans = build_heldout_cutpoints(dataset_dir, n_cutpoints=n_cutpoints, seed=20261210)
+    part_seed = 20261210 if partition == "heldout" else 20261158
+    plans = build_heldout_cutpoints(dataset_dir, n_cutpoints=n_cutpoints, seed=part_seed, partition=partition)
     n_lanes = len(plans) * k_rollouts
 
     opp_paths = {
@@ -526,7 +534,7 @@ def evaluate_models_tier2(
 
     comparisons = {}
     names = [nm for nm, _ in model_specs]
-    for ref in ("u2396", "RS_A_Normal100_u2408", "RS_B_SelfPlay20_u2408", "RS_B_SelfPlay20_u2410"):
+    for ref in ("Human_BC", "u2396", "RS_A_Normal100_u2408", "RS_B_SelfPlay20_u2408", "RS_B_SelfPlay20_u2410", "RS_B_ValSelected"):
         if ref in models_out:
             for nm in names:
                 if nm != ref:
@@ -544,7 +552,8 @@ def evaluate_models_tier2(
                     )
 
     payload = {
-        "benchmark": "Tier2_Holdout_Human_MidGame_Takeover_v2_ClusterStratified",
+        "benchmark": f"Tier2_{partition.capitalize()}_Human_MidGame_Takeover_v2_ClusterStratified",
+        "partition": partition,
         "scope_disclaimer": "Tier-2 evaluates CrForge simulator continuations from human-derived prefix states against frozen policy opponents (Human_BC, u2080). Confidence intervals are match-clustered across the 59 independent source held-out games and stratified by 5-tick->8-tick reconstruction fidelity at takeover. Tier-2 gains validate out-of-distribution human state generalization in simulation, NOT Tier-3 live human play.",
         "n_cutpoints": len(plans),
         "n_unique_source_matches": len({pl["csig"] for pl in plans}),
@@ -578,6 +587,7 @@ def main() -> int:
     ap.add_argument("--tpl-dir", type=Path, default=Path("/content/crrl_training/runs/seed_u2396_readonly"))
     ap.add_argument("--n-cutpoints", type=int, default=128)
     ap.add_argument("--k-rollouts", type=int, default=2)
+    ap.add_argument("--partition", type=str, default="heldout", choices=("validation", "heldout"))
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--model", action="append", required=True, help="NAME=PATH pairs")
     args = ap.parse_args()
@@ -591,6 +601,7 @@ def main() -> int:
         tpl_dir=args.tpl_dir,
         n_cutpoints=args.n_cutpoints,
         k_rollouts=args.k_rollouts,
+        partition=args.partition,
         out_json=args.out,
     )
     print(json.dumps(res["paired_comparisons_match_clustered"], indent=2))

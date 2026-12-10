@@ -195,8 +195,9 @@ def step4_and_5_run_replay_start_ablation(manifest_p: Path) -> None:
         v["ratio_actor_samples_vs_RSA_12u"] = round(v["actor_training_samples"] / ref_frames, 4)
         v["ratio_gpu_seconds_vs_RSA_12u"] = round(v["gpu_wall_seconds"] / ref_sec, 4)
 
-    # Evaluate u2396 + RS_A@2408 + RS_B@{2406,2408,2410} + RS_C@{2406,2408,2410} on Tier-2 (Cluster-Stratified) & Tier-1 (1024g)!
-    eval_specs = [
+    # 1. Screen intermediate milestone checkpoints (u=2406, 2408, 2410) strictly on the 58-game VALIDATION split!
+    val_specs = [
+        ("Human_BC", TPL / "opponents/opponent_000000.safetensors"),
         ("u2396", s2r_act0),
         ("RS_A_Normal100_u2408", S2R_WORK / "RS_A_Normal100/actor_export.safetensors"),
         ("RS_B_SelfPlay20_u2406", S2R_WORK / "RS_B_SelfPlay20/actor_u002406.safetensors"),
@@ -206,9 +207,48 @@ def step4_and_5_run_replay_start_ablation(manifest_p: Path) -> None:
         ("RS_C_Human20_u2408", S2R_WORK / "RS_C_Human20/actor_u002408.safetensors"),
         ("RS_C_Human20_u2410", S2R_WORK / "RS_C_Human20/actor_export.safetensors"),
     ]
-    eval_specs = [(nm, p) for nm, p in eval_specs if p.is_file()]
+    val_specs = [(nm, p) for nm, p in val_specs if p.is_file()]
+    tier2_val_res = evaluate_models_tier2(
+        val_specs, dataset_dir=HUMAN_DS, tpl_dir=TPL, n_cutpoints=128, k_rollouts=2,
+        partition="validation", out_json=S2R_WORK / "tier2_validation_replay_start_arms.json"
+    )
+    abl.rclone_upload_verified(S2R_WORK / "tier2_validation_replay_start_arms.json", f"{S2R_REMOTE}/tier2_validation_replay_start_arms.json", manifest_path=manifest_p)
 
-    tier2_res = evaluate_models_tier2(eval_specs, dataset_dir=HUMAN_DS, tpl_dir=TPL, n_cutpoints=128, k_rollouts=2, out_json=S2R_WORK / "tier2_replay_start_arms.json")
+    # 2. Pick exact empirically closest-effective-sample checkpoint per arm strictly from `budget_accounting` (ZERO Heldout peeking!)
+    def _pick_closest_sample_ckpt(arm_prefix: str) -> tuple[str, Path]:
+        cands = [
+            (10, 2406, S2R_WORK / f"{arm_prefix}/actor_u002406.safetensors"),
+            (12, 2408, S2R_WORK / f"{arm_prefix}/actor_u002408.safetensors"),
+            (14, 2410, S2R_WORK / f"{arm_prefix}/actor_export.safetensors"),
+        ]
+        avail = [(nu, mu, mp) for nu, mu, mp in cands if mp.is_file() and f"{arm_prefix}_{nu}u" in budget_accounting]
+        best_nu, best_mu, best_mp = min(
+            avail,
+            key=lambda x: abs(float(budget_accounting[f"{arm_prefix}_{x[0]}u"]["ratio_actor_samples_vs_RSA_12u"]) - 1.0),
+        )
+        return f"{arm_prefix}_u{best_mu}", best_mp
+
+    b_emp_nm, b_emp_p = _pick_closest_sample_ckpt("RS_B_SelfPlay20")
+    c_emp_nm, c_emp_p = _pick_closest_sample_ckpt("RS_C_Human20")
+
+    # 3. Single locked one-shot evaluation on 59-game HELDOUT test set (Human_BC, u2396, fixed-12u u=2408, and empirical sample-matched)!
+    holdout_specs = [
+        ("Human_BC", TPL / "opponents/opponent_000000.safetensors"),
+        ("u2396", s2r_act0),
+        ("RS_A_Normal100_u2408", S2R_WORK / "RS_A_Normal100/actor_export.safetensors"),
+        ("RS_B_SelfPlay20_u2408", S2R_WORK / "RS_B_SelfPlay20/actor_u002408.safetensors"),
+        ("RS_C_Human20_u2408", S2R_WORK / "RS_C_Human20/actor_u002408.safetensors"),
+    ]
+    for enm, ep in ((b_emp_nm, b_emp_p), (c_emp_nm, c_emp_p)):
+        if all(enm != x[0] for x in holdout_specs) and ep.is_file():
+            holdout_specs.append((enm, ep))
+    holdout_specs = [(nm, p) for nm, p in holdout_specs if p.is_file()]
+
+    tier2_res = evaluate_models_tier2(
+        holdout_specs, dataset_dir=HUMAN_DS, tpl_dir=TPL, n_cutpoints=128, k_rollouts=2,
+        partition="heldout", out_json=S2R_WORK / "tier2_replay_start_arms.json"
+    )
+    eval_specs = [(nm, p) for nm, p in holdout_specs if nm != "Human_BC"]
 
     eval_view = S2R_WORK / "_eval_env_view"
     eval_view.mkdir(parents=True, exist_ok=True)
@@ -242,6 +282,7 @@ def step4_and_5_run_replay_start_ablation(manifest_p: Path) -> None:
         "budget_accounting": budget_accounting,
         "tier1_fixed4_1024g": {k: {sk: sv for sk, sv in v.items() if sk != "pairs"} for k, v in fixed4_1024.items()},
         "tier1_fixed4_paired_comparisons": f4_paired,
+        "tier2_validation_human_512_takeovers": tier2_val_res,
         "tier2_holdout_human_512_takeovers": tier2_res,
     }
     out_eval.write_text(json.dumps(full_payload, indent=2) + "\n", encoding="utf-8")
