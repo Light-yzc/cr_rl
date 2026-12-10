@@ -56,7 +56,7 @@ from cr_rl.checkpoint_io import load_checkpoint, save_safetensors_checkpoint
 from cr_rl.data.observations import CrForgeObservationAdapter
 from cr_rl.envs.crforge import CrForgeVector
 from cr_rl.models.rollout_turbo import FastInPlaceRolloutRunner, GPUObservationAdapter
-from cr_rl.models.state_policy import critic_model_from_checkpoint, state_model_from_checkpoint
+from cr_rl.models.state_policy import state_model_from_checkpoint, state_value_model_from_checkpoint as critic_model_from_checkpoint
 from cr_rl.training.awbc_playbuffer import (
     PlayBuffer,
     _extract_features,

@@ -107,8 +107,11 @@ OVERLAY_SYNC_RELPATHS: tuple[str, ...] = (
 )
 
 
-def _connect_existing_colab():
-    """Attach to the highest-tier existing Colab runtime (G4 > A100 > L4) without allocating a new VM."""
+PRIMARY_COLAB_ENDPOINT = "gpu-g4-s-use5a0-xea8ygfvx7wh"
+
+
+def _connect_existing_colab(endpoint: str | None = None, session_name: str | None = None):
+    """Attach to an existing Colab runtime without allocating a new VM (multi-instance safe)."""
     import requests
     from requests.adapters import HTTPAdapter
     from urllib3.util.retry import Retry
@@ -142,22 +145,40 @@ def _connect_existing_colab():
     if not assignments:
         return None
 
-    rank = {"G4": 0, "A100": 1, "L4": 2, "T4": 3}
-    chosen = sorted(
-        assignments,
-        key=lambda x: rank.get(getattr(x.accelerator, "value", str(x.accelerator)), 9),
-    )[0]
+    target_ep = endpoint or os.environ.get("CRRL_COLAB_ENDPOINT") or PRIMARY_COLAB_ENDPOINT
+    exact = [a for a in assignments if getattr(a, "endpoint", None) == target_ep]
+    if exact:
+        chosen = exact[0]
+    elif endpoint is not None:
+        return None
+    else:
+        rank = {"G4": 0, "A100": 1, "L4": 2, "T4": 3}
+        chosen = sorted(
+            assignments,
+            key=lambda x: rank.get(getattr(x.accelerator, "value", str(x.accelerator)), 9),
+        )[0]
     acc_val = getattr(chosen.accelerator, "value", str(chosen.accelerator))
     rpi = chosen.runtime_proxy_info
-    sname = f"cr-{acc_val.lower()}"
+    if session_name:
+        sname = session_name
+    elif getattr(chosen, "endpoint", None) == PRIMARY_COLAB_ENDPOINT:
+        sname = f"cr-{acc_val.lower()}"
+    else:
+        ep_tail = str(getattr(chosen, "endpoint", "aux"))[-6:]
+        sname = f"cr-{acc_val.lower()}-{ep_tail}"
     base_url = rpi.url.rstrip("/")
     headers = {"X-Colab-Runtime-Proxy-Token": rpi.token, "X-Colab-Client-Agent": "vscode"}
     params = {"authuser": "0", "colab-runtime-proxy-token": rpi.token}
 
     import filelock
 
-    COLAB_RPC_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
-    rpc_lock = filelock.FileLock(str(COLAB_RPC_LOCK_PATH), timeout=120)
+    lock_file = (
+        COLAB_RPC_LOCK_PATH
+        if getattr(chosen, "endpoint", None) == PRIMARY_COLAB_ENDPOINT
+        else COLAB_RPC_LOCK_PATH.with_name(f".colab_rpc_{sname}.lock")
+    )
+    lock_file.parent.mkdir(parents=True, exist_ok=True)
+    rpc_lock = filelock.FileLock(str(lock_file), timeout=120)
 
     def _ensure_dedicated_rpc_kernel(force_new: bool = False) -> str:
         sessions = _ssl_retry(
