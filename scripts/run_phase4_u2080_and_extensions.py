@@ -1,0 +1,567 @@
+#!/usr/bin/env python3
+"""Phase 4 Dual-GPU Controlled Runner:
+  1. Phase 4A (`R0 / R1 / R2_HumanRS20 / R2_HumanBC / R3`):
+     - `R0`: `u2080` (`0` updates; historical generalizing checkpoint).
+     - `U2080_E4_Align_4u`: Graft `u2080` Actor onto `ppo_u2396` (`E4` Multi-Head MSE Critic + 14-opponent league),
+       clear stale `u2396` Actor AdamW/EMA states, run `4` updates (`u=2080 -> u=2084`) with `critic_warmup_updates=2084`
+       (Actor 100% frozen; bit-exact `max_abs_actor_diff == 0.0` verified!), then reset `critic_warmup_updates=0`.
+     - `R1_u2080_PPO_lam0995`: `12` updates (`u=2084 -> 2096`) Normal PPO (`λ=0.995`).
+     - `R2_u2080_PPO_HumanRS20`: `12` updates (`u=2084 -> 2096`) PPO (`λ=0.995`) + `20%` Human Replay Start (Phase 3 winner).
+     - `R2_u2080_PPO_HumanBC`: `12` updates (`u=2084 -> 2096`) PPO (`λ=0.995`) + Direct Human Expert BC (`interval=4, lr=1.5e-6`).
+     - `R3_u2396_PPO_Distill_u2080`: `12` updates (`u=2396 -> 2408`) PPO (`λ=0.995`) + `u2080` Policy Distillation
+       (`kl_anchor=opponent_u2080.safetensors`, `anchor_kl_coef=0.030`, `anchor_kl_deadzone=0.0`, `anchor_card_forward_weight=0.5`).
+  2. Phase 4B (`RS_C_Human20_32u`):
+     - Extend `RS_C_Human20` from `u=2410 -> u=2428` (`32` total updates from `u=2396`), directly apples-to-apples
+       with `32`-update `Arm A / B / C / D` (`u=2428`).
+  3. `unified-eval`:
+     - Unified `58`-game Validation + `59`-game Heldout (match-clustered Bootstrap 95% CIs) + `FixedPool-4` + `PFSP-6` + Probes.
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import gc
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+
+ROOT = Path("/content/crrl_training")
+if not ROOT.exists():
+    ROOT = Path(__file__).resolve().parents[1]
+for p in (ROOT / "src", ROOT / "scripts", ROOT / ".cache/vendor/crforge/python"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+import torch
+
+from cr_rl.checkpoint_io import load_checkpoint, save_safetensors_checkpoint
+import run_controlled_lambda_ppo_ablation as abl
+import run_v20_block_eval as v20e
+from run_sim2real_master_pipeline import evaluate_models_tier2
+
+DEFAULT_REMOTE = "gdrive:cr_rl_ppo/experiments/phase4_u2080_20261210"
+
+
+def build_u2080_aligned_root(
+    *,
+    crrl_root: Path,
+    work_dir: Path,
+    remote_root: str,
+    a100_vram_mode: bool = False,
+    skip_drive: bool = False,
+) -> Path:
+    """Graft `u2080` Actor onto `ppo_u2396` E4 Critic and align Critic for 4 frozen-Actor updates (`u=2080 -> 2084`)."""
+    tpl_dir = crrl_root / "runs/seed_u2396_readonly"
+    aligned_ckpt = work_dir / "ppo_u2080_e4_aligned_u2084.safetensors"
+    audit_json = work_dir / "u2080_critic_alignment_audit.json"
+    manifest_p = work_dir / "drive_manifest.json"
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    if aligned_ckpt.is_file() and audit_json.is_file():
+        print(f"[Phase 4A] Found existing verified aligned root: {aligned_ckpt}", flush=True)
+        return aligned_ckpt
+
+    t0 = time.perf_counter()
+    u2080_opp_p = tpl_dir / "opponents/opponent_u2080.safetensors"
+    u2396_ppo_p = tpl_dir / "ppo_u2396.safetensors"
+    grafted_p = work_dir / "ppo_u2080_grafted_u2080.safetensors"
+
+    print("[Phase 4A] Grafting opponent_u2080 Actor onto ppo_u2396 E4 Multi-Head Critic...", flush=True)
+    ck_2080 = load_checkpoint(u2080_opp_p, map_location="cpu")
+    u2080_actor_sd = ck_2080.get("actor") or ck_2080["model"]
+    ck = load_checkpoint(u2396_ppo_p, map_location="cpu")
+
+    # Replace Actor weights verbatim while dropping stale u2396 Actor optimizer, EMA, adaptive LR, & RNG states
+    ck["actor"] = {k: (v.clone() if torch.is_tensor(v) else copy.deepcopy(v)) for k, v in u2080_actor_sd.items()}
+    ck["model"] = {k: (v.clone() if torch.is_tensor(v) else copy.deepcopy(v)) for k, v in u2080_actor_sd.items()}
+    for stale_k in (
+        "optimizer",
+        "actor_optimizer",
+        "actor_amp_scaler",
+        "scaler",
+        "ema_model",
+        "adaptive_actor_lr",
+        "expert_bc",
+        "awbc_playbuffer",
+        "numpy_rng_state",
+        "torch_rng_state",
+        "cuda_rng_state",
+    ):
+        ck.pop(stale_k, None)
+
+    ck["updates"] = 2080
+    if isinstance(ck.get("progress"), dict):
+        ck["progress"] = dict(ck["progress"], update=2080)
+    ta = dict(ck.get("training_args") or {})
+    ta["critic_warmup_updates"] = 2084
+    ta["critic_warmup_games"] = 0
+    ck["training_args"] = ta
+    save_safetensors_checkpoint(ck, grafted_p)
+    del ck
+    gc.collect()
+
+    val_mc_before = None
+    bench_val_p = crrl_root / "benchmarks/bench_v2/val_mc.pt"
+    if bench_val_p.is_file():
+        val_mc_before = v20e.run_frozen_test_mc_audit(grafted_p, bench_val_p)
+
+    # Run 4 frozen-Actor updates (`u=2080 -> 2084`) to align E4 Critic & replay buffer to pi_{u2080}
+    cmd = [
+        sys.executable, "-u", str(crrl_root / "scripts/run_controlled_lambda_ppo_ablation.py"),
+        "run-arm",
+        "--work-root", str(work_dir),
+        "--remote-root", remote_root,
+        "--arm-name", "U2080_E4_Align_4u",
+        "--base-ckpt", str(grafted_p),
+        "--base-u", "2080",
+        "--target-delta", "4",
+        "--checkpoint-interval", "4",
+        "--gae-lambda", "0.995",
+        "--critic-warmup-updates", "2084",
+        "--skip-eval",
+    ]
+    if skip_drive:
+        cmd.append("--skip-drive")
+    if a100_vram_mode:
+        cmd.extend(["--actor-batch-size", "4", "--critic-batch-size", "8", "--frame-microbatch", "1024", "--gradient-checkpointing", "1"])
+
+    print("[Phase 4A] Running 4 frozen-Actor updates (u=2080 -> u=2084) for E4 Critic alignment...", flush=True)
+    subprocess.run(cmd, cwd=str(crrl_root), check=True)
+
+    raw_aligned_p = work_dir / "U2080_E4_Align_4u/ppo_latest.safetensors"
+    ck_aligned = load_checkpoint(raw_aligned_p, map_location="cpu")
+    aligned_actor_sd = ck_aligned.get("actor") or ck_aligned["model"]
+
+    # Strictly verify 0.000000 Actor weight drift during Critic alignment!
+    max_diff = 0.0
+    checked_tensors = 0
+    for k, v_ref in u2080_actor_sd.items():
+        if not torch.is_tensor(v_ref):
+            continue
+        v_now = aligned_actor_sd[k]
+        diff = float((v_ref.float() - v_now.float()).abs().max().item())
+        if diff > max_diff:
+            max_diff = diff
+        checked_tensors += 1
+    if max_diff != 0.0:
+        raise RuntimeError(f"FATAL: Actor weights drifted during frozen Critic warmup! max_abs_diff={max_diff}")
+
+    # Zero out critic_warmup_updates in saved root so downstream R1 / R2 train Actor immediately at u=2085!
+    ta_clean = dict(ck_aligned.get("training_args") or {})
+    ta_clean["critic_warmup_updates"] = 0
+    ta_clean["critic_warmup_games"] = 0
+    ck_aligned["training_args"] = ta_clean
+    for stale_k in ("optimizer", "actor_optimizer", "actor_amp_scaler", "scaler", "adaptive_actor_lr"):
+        ck_aligned.pop(stale_k, None)
+    save_safetensors_checkpoint(ck_aligned, aligned_ckpt)
+    del ck_aligned, ck_2080
+    gc.collect()
+
+    val_mc_after = v20e.run_frozen_test_mc_audit(aligned_ckpt, bench_val_p) if bench_val_p.is_file() else None
+    align_rows = abl.parse_progress_rows(work_dir / "U2080_E4_Align_4u/progress.jsonl")
+    audit = {
+        "base_actor": str(u2080_opp_p),
+        "base_critic_donor": str(u2396_ppo_p),
+        "aligned_ckpt": str(aligned_ckpt),
+        "aligned_ckpt_hashes": abl.compute_file_hashes(aligned_ckpt),
+        "checked_actor_tensors": checked_tensors,
+        "max_abs_actor_weight_diff_vs_u2080": max_diff,
+        "actor_frozen_bit_exact": (max_diff == 0.0),
+        "alignment_updates": 4,
+        "start_u": 2080,
+        "end_u": 2084,
+        "alignment_curve": align_rows,
+        "val_mc_before_alignment": val_mc_before,
+        "val_mc_after_alignment": val_mc_after,
+        "wall_seconds": round(time.perf_counter() - t0, 2),
+    }
+    audit_json.write_text(json.dumps(audit, indent=2) + "\n", encoding="utf-8")
+    if grafted_p.is_file():
+        grafted_p.unlink()
+
+    if not skip_drive:
+        abl.rclone_upload_verified(audit_json, f"{remote_root}/u2080_critic_alignment_audit.json", manifest_path=manifest_p)
+        abl.rclone_upload_verified(aligned_ckpt, f"{remote_root}/ppo_u2080_e4_aligned_u2084.safetensors", manifest_path=manifest_p, timeout=2400)
+        abl.rclone_upload_verified(manifest_p, f"{remote_root}/drive_manifest.json")
+
+    print(
+        f"[Phase 4A] Aligned u2080+E4 root READY (max_abs_actor_diff={max_diff}, "
+        f"Val_MC EV* {val_mc_before and val_mc_before.get('ev_star')} -> {val_mc_after and val_mc_after.get('ev_star')})!",
+        flush=True,
+    )
+    return aligned_ckpt
+
+
+def _ensure_u2396_baseline_copied(crrl_root: Path, work_dir: Path) -> None:
+    work_dir.mkdir(parents=True, exist_ok=True)
+    src_b = crrl_root / "runs/exp_lambda_20261210/u2396_baseline_eval.json"
+    if not src_b.is_file():
+        src_b = crrl_root / "runs/phase3_bc_awbc_20261210/u2396_baseline_eval.json"
+    if src_b.is_file() and not (work_dir / "u2396_baseline_eval.json").is_file():
+        shutil.copyfile(src_b, work_dir / "u2396_baseline_eval.json")
+
+
+def run_g4_pipeline(args: argparse.Namespace) -> int:
+    """Execute Phase 4A u2080 Root Alignment + R1 + R2_HumanRS20 + R2_HumanBC on G4 (96 GiB, 48 vCPUs)."""
+    crrl_root = Path("/content/crrl_training") if Path("/content/crrl_training").is_dir() else ROOT
+    work_dir = crrl_root / "runs/phase4_u2080_20261210"
+    remote_root = str(args.remote_root).rstrip("/")
+    human_rs_ds = crrl_root / "datasets/human_replays_8tick_v1"
+    human_bc_ds = crrl_root / "datasets/human_expert_bc_8tick_v1"
+    _ensure_u2396_baseline_copied(crrl_root, work_dir)
+
+    aligned_ckpt = build_u2080_aligned_root(
+        crrl_root=crrl_root,
+        work_dir=work_dir,
+        remote_root=remote_root,
+        a100_vram_mode=False,
+        skip_drive=bool(args.skip_drive),
+    )
+
+    delta_u = int(args.target_delta)
+    arm_specs = [
+        (
+            "R1_u2080_PPO_lam0995",
+            ["--replay-start-prob", "0.0"],
+        ),
+        (
+            "R2_u2080_PPO_HumanRS20",
+            [
+                "--replay-start-prob", "0.20",
+                "--replay-start-dataset", str(human_rs_ds),
+                "--replay-start-counter-prob", "0.60",
+                "--replay-start-sparky-prob", "0.0",
+                "--replay-start-late-prob", "0.0",
+                "--replay-start-live-prob", "0.0",
+            ],
+        ),
+        (
+            "R2_u2080_PPO_HumanBC",
+            [
+                "--replay-start-prob", "0.0",
+                "--expert-bc-dataset", str(human_bc_ds),
+                "--expert-bc-interval", "4",
+                "--expert-bc-offset", "0",
+                "--expert-bc-sequences", "16",
+                "--expert-bc-lr", "1.5e-6",
+                "--expert-bc-max-kl", "0.005",
+            ],
+        ),
+    ]
+
+    want = [x.strip() for x in str(args.arms).split(",") if x.strip()] if args.arms else [k for k, _ in arm_specs]
+    for arm_name, extra in arm_specs:
+        if arm_name not in want:
+            continue
+        cmd = [
+            sys.executable, "-u", str(crrl_root / "scripts/run_controlled_lambda_ppo_ablation.py"),
+            "run-arm",
+            "--work-root", str(work_dir),
+            "--remote-root", remote_root,
+            "--arm-name", arm_name,
+            "--base-ckpt", str(aligned_ckpt),
+            "--base-u", "2084",
+            "--target-delta", str(delta_u),
+            "--checkpoint-interval", "4",
+            "--gae-lambda", "0.995",
+            "--critic-warmup-updates", "0",
+            *extra,
+        ]
+        if args.skip_drive:
+            cmd.append("--skip-drive")
+        print(f"[Phase 4A G4] Launching {arm_name} (u=2084 -> {2084 + delta_u})...", flush=True)
+        subprocess.run(cmd, cwd=str(crrl_root), check=True)
+
+    print("[Phase 4A G4] All G4 u2080 arms COMPLETE!", flush=True)
+    return 0
+
+
+def run_a100_pipeline(args: argparse.Namespace) -> int:
+    """Execute 1-Update VRAM Smoke Check + R3 (u2396 + u2080 Policy Distillation) + RS_C_Human20_32u (u=2410->2428) on A100-40GB."""
+    crrl_root = Path("/content/crrl_training") if Path("/content/crrl_training").is_dir() else ROOT
+    tpl_dir = crrl_root / "runs/seed_u2396_readonly"
+    work_dir = crrl_root / "runs/phase4_u2080_20261210"
+    remote_root = str(args.remote_root).rstrip("/")
+    human_rs_ds = crrl_root / "datasets/human_replays_8tick_v1"
+    u2080_opp_p = tpl_dir / "opponents/opponent_u2080.safetensors"
+    _ensure_u2396_baseline_copied(crrl_root, work_dir)
+
+    vram_flags = [
+        "--actor-batch-size", "4",
+        "--critic-batch-size", "8",
+        "--frame-microbatch", "1024",
+        "--gradient-checkpointing", "1",
+    ]
+
+    # Step 0: Mandatory 1-update VRAM & parity verification on A100-40GB before long runs
+    smoke_done_p = work_dir / "a100_vram_smoke_verified.json"
+    if not smoke_done_p.is_file():
+        smoke_dir = Path("/tmp/a100_phase4_smoke_1u")
+        shutil.rmtree(smoke_dir, ignore_errors=True)
+        cmd_sm = [
+            sys.executable, "-u", str(crrl_root / "scripts/run_controlled_lambda_ppo_ablation.py"),
+            "run-arm",
+            "--work-root", str(smoke_dir),
+            "--remote-root", f"{remote_root}/_a100_smoke",
+            "--arm-name", "smoke_r3_1u",
+            "--gae-lambda", "0.995",
+            "--target-delta", "1",
+            "--checkpoint-interval", "1",
+            "--kl-anchor-override", str(u2080_opp_p),
+            "--anchor-kl-coef", "0.030",
+            "--anchor-kl-deadzone", "0.0",
+            "--anchor-card-forward-weight", "0.5",
+            "--skip-eval",
+            "--skip-drive",
+            *vram_flags,
+        ]
+        print("[Phase 4 A100] Running 1-update A100-40GB VRAM & distillation parity smoke check...", flush=True)
+        t_sm = time.perf_counter()
+        subprocess.run(cmd_sm, cwd=str(crrl_root), check=True)
+        rows = abl.parse_progress_rows(smoke_dir / "smoke_r3_1u/progress.jsonl")
+        assert len(rows) == 1 and rows[0]["u"] == 2397, f"Smoke failed: {rows}"
+        assert rows[0]["anchor_kl"] > 0.0, f"Distillation anchor_kl was zero: {rows[0]}"
+        smoke_done_p.write_text(json.dumps({
+            "verified": True,
+            "wall_seconds": round(time.perf_counter() - t_sm, 2),
+            "row_u2397": rows[0],
+        }, indent=2) + "\n", encoding="utf-8")
+        shutil.rmtree(smoke_dir, ignore_errors=True)
+        print(f"[Phase 4 A100] 1-update smoke check PASSED: {rows[0]}", flush=True)
+
+    want = [x.strip() for x in str(args.arms).split(",") if x.strip()] if args.arms else ["R3_u2396_PPO_Distill_u2080", "RS_C_Human20_32u"]
+
+    # Step 1: R3 — u2396 + PPO (λ=0.995) + u2080 Policy Distillation (12 updates -> u=2408)
+    if "R3_u2396_PPO_Distill_u2080" in want:
+        cmd_r3 = [
+            sys.executable, "-u", str(crrl_root / "scripts/run_controlled_lambda_ppo_ablation.py"),
+            "run-arm",
+            "--work-root", str(work_dir),
+            "--remote-root", remote_root,
+            "--arm-name", "R3_u2396_PPO_Distill_u2080",
+            "--gae-lambda", "0.995",
+            "--target-delta", str(int(args.r3_delta)),
+            "--checkpoint-interval", "4",
+            "--kl-anchor-override", str(u2080_opp_p),
+            "--anchor-kl-coef", str(float(args.distill_coef)),
+            "--anchor-kl-deadzone", "0.0",
+            "--anchor-card-forward-weight", "0.5",
+            *vram_flags,
+        ]
+        if args.skip_drive:
+            cmd_r3.append("--skip-drive")
+        print(f"[Phase 4 A100] Launching R3_u2396_PPO_Distill_u2080 (coef={args.distill_coef}, delta={args.r3_delta})...", flush=True)
+        subprocess.run(cmd_r3, cwd=str(crrl_root), check=True)
+
+    # Step 2: RS_C_Human20_32u — Extend RS_C_Human20 from u=2410 -> u=2428 (full 32 updates matching Arm A/B/C/D!)
+    if "RS_C_Human20_32u" in want:
+        rsc_seed_p = work_dir / "_seed_RS_C_u2410.safetensors"
+        local_g4_rsc = crrl_root / "runs/sim2real_20261210/RS_C_Human20/ppo_latest.safetensors"
+        if not rsc_seed_p.is_file():
+            if local_g4_rsc.is_file():
+                shutil.copyfile(local_g4_rsc, rsc_seed_p)
+            else:
+                print("[Phase 4B A100] Fetching RS_C_Human20/ppo_u002410.safetensors from Google Drive...", flush=True)
+                subprocess.run([
+                    "rclone", "copyto",
+                    "gdrive:cr_rl_ppo/experiments/sim2real_20261210/RS_C_Human20/ppo_u002410.safetensors",
+                    str(rsc_seed_p),
+                    "--drive-chunk-size", "256M", "--retries", "6",
+                ], check=True)
+        cmd_rsc = [
+            sys.executable, "-u", str(crrl_root / "scripts/run_controlled_lambda_ppo_ablation.py"),
+            "run-arm",
+            "--work-root", str(work_dir),
+            "--remote-root", remote_root,
+            "--arm-name", "RS_C_Human20_32u",
+            "--base-ckpt", str(rsc_seed_p),
+            "--base-u", "2396",
+            "--target-delta", "32",
+            "--checkpoint-interval", "6",
+            "--gae-lambda", "0.995",
+            "--replay-start-prob", "0.20",
+            "--replay-start-dataset", str(human_rs_ds),
+            "--replay-start-counter-prob", "0.60",
+            "--replay-start-sparky-prob", "0.0",
+            "--replay-start-late-prob", "0.0",
+            "--replay-start-live-prob", "0.0",
+            *vram_flags,
+        ]
+        if args.skip_drive:
+            cmd_rsc.append("--skip-drive")
+        print("[Phase 4B A100] Launching RS_C_Human20_32u (extending u=2410 -> u=2428, 32 total updates)...", flush=True)
+        subprocess.run(cmd_rsc, cwd=str(crrl_root), check=True)
+
+    print("[Phase 4 A100] All A100 arms COMPLETE!", flush=True)
+    return 0
+
+
+def run_unified_eval(args: argparse.Namespace) -> int:
+    """Run unified Validation (58g) + Heldout (59g) + Holdout FixedPool-4/PFSP-6 evaluation across all Phase 4 arms."""
+    t0 = time.perf_counter()
+    crrl_root = Path("/content/crrl_training") if Path("/content/crrl_training").is_dir() else ROOT
+    tpl_dir = crrl_root / "runs/seed_u2396_readonly"
+    work_dir = crrl_root / "runs/phase4_u2080_20261210"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    remote_root = str(args.remote_root).rstrip("/")
+    manifest_p = work_dir / "drive_manifest.json"
+    human_ds = crrl_root / "datasets/human_replays_8tick_v1"
+
+    # Pull A100-produced actor exports from Drive if running unified-eval on 48-vCPU G4
+    for remote_arm, actor_fn in [
+        ("R3_u2396_PPO_Distill_u2080", "actor_u002408.safetensors"),
+        ("RS_C_Human20_32u", "actor_u002428.safetensors"),
+    ]:
+        local_act = work_dir / remote_arm / "actor_export.safetensors"
+        if not local_act.is_file():
+            local_act.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run([
+                "rclone", "copyto",
+                f"{remote_root}/{remote_arm}/{actor_fn}",
+                str(local_act),
+                "--retries", "6",
+            ], check=False)
+        local_sum = work_dir / remote_arm / "arm_summary.json"
+        if not local_sum.is_file():
+            subprocess.run([
+                "rclone", "copyto",
+                f"{remote_root}/{remote_arm}/arm_summary.json",
+                str(local_sum),
+                "--retries", "6",
+            ], check=False)
+
+    u2396_actor = crrl_root / "runs/exp_lambda_20261210/actor_u2396.safetensors"
+    if not u2396_actor.is_file():
+        u2396_actor = abl.export_actor_only(tpl_dir / "ppo_u2396.safetensors", work_dir / "actor_u2396.safetensors")
+
+    candidates = [
+        ("Human_BC", tpl_dir / "opponents/opponent_000000.safetensors"),
+        ("u2396", u2396_actor),
+        ("R0_u2080", tpl_dir / "opponents/opponent_u2080.safetensors"),
+        ("R1_u2080_PPO_lam0995", work_dir / "R1_u2080_PPO_lam0995/actor_export.safetensors"),
+        ("R2_u2080_PPO_HumanRS20", work_dir / "R2_u2080_PPO_HumanRS20/actor_export.safetensors"),
+        ("R2_u2080_PPO_HumanBC", work_dir / "R2_u2080_PPO_HumanBC/actor_export.safetensors"),
+        ("R3_u2396_PPO_Distill_u2080", work_dir / "R3_u2396_PPO_Distill_u2080/actor_export.safetensors"),
+        ("RS_C_Human20_12u", crrl_root / "runs/sim2real_20261210/RS_C_Human20/actor_u002408.safetensors"),
+        ("RS_C_Human20_32u", work_dir / "RS_C_Human20_32u/actor_export.safetensors"),
+        ("Arm_B_lam0995_32u", crrl_root / "runs/exp_lambda_20261210/arm_B_lam0995_s1/actor_export.safetensors"),
+    ]
+    eval_specs = [(name, p) for name, p in candidates if p.is_file()]
+    print("[Phase 4 Eval] Evaluating models:", [n for n, _ in eval_specs], flush=True)
+
+    t2_val = evaluate_models_tier2(
+        eval_specs,
+        dataset_dir=human_ds,
+        tpl_dir=tpl_dir,
+        n_cutpoints=128,
+        k_rollouts=2,
+        partition="validation",
+        out_json=work_dir / "phase4_tier2_validation.json",
+    )
+    t2_ho = evaluate_models_tier2(
+        eval_specs,
+        dataset_dir=human_ds,
+        tpl_dir=tpl_dir,
+        n_cutpoints=128,
+        k_rollouts=2,
+        partition="heldout",
+        out_json=work_dir / "phase4_tier2_heldout.json",
+    )
+
+    # Also evaluate PFSP-6 (384g) & FixedPool-4 Holdout (512g) + 10-col probe for R0_u2080 & Phase 4 arms
+    eval_view = work_dir / "_eval_env_view"
+    eval_view.mkdir(parents=True, exist_ok=True)
+    if not (eval_view / "ppo_latest.safetensors").exists():
+        os.link(tpl_dir / "ppo_u2396.safetensors", eval_view / "ppo_latest.safetensors")
+    if not (eval_view / "opponents").exists():
+        os.symlink(tpl_dir / "opponents", eval_view / "opponents")
+
+    pool_and_probes = {}
+    for name, act_p in eval_specs:
+        if name in ("Human_BC", "u2396", "Arm_B_lam0995_32u"):
+            continue
+        print(f"[Phase 4 Eval] Running PFSP-6 (384g) + Selection/Holdout FixedPool-4 + 10-col probe for {name}...", flush=True)
+        pr = abl.raa.run_actor_tactical_probe(act_p)
+        sel_f4 = abl.eval_actor_vs_fixed_pool(act_p, run_dir=eval_view, n_pairs_per_opp=64, seed=abl.SEL_SEED)
+        ho_f4 = abl.eval_actor_vs_fixed_pool(act_p, run_dir=eval_view, n_pairs_per_opp=64, seed=abl.HOLDOUT_SEED)
+        ood6 = abl.eval_actor_vs_holdout_pool6(act_p, tpl_dir=tpl_dir, n_pairs_per_opp=32, seed=abl.OOD6_SEED)
+        comb_pairs = list(sel_f4["all_pair_scores"]) + list(ho_f4["all_pair_scores"])
+        arm_sum_p = work_dir / name / "arm_summary.json"
+        arm_meta = {}
+        if arm_sum_p.is_file():
+            s_obj = json.loads(arm_sum_p.read_text(encoding="utf-8"))
+            arm_meta = {
+                "updates_completed": s_obj.get("updates_completed"),
+                "mean_sec_per_update": s_obj.get("mean_sec_per_update"),
+                "val_mc": s_obj.get("val_mc"),
+                "last_ppo_row": (s_obj.get("ppo_curve") or [None])[-1],
+            }
+        pool_and_probes[name] = {
+            "probe": pr,
+            "fixed4_sel_512g": round(float(sel_f4["overall_score_rate"]), 4),
+            "fixed4_holdout_512g": round(float(ho_f4["overall_score_rate"]), 4),
+            "fixed4_1024g_mean": round(float(sum(comb_pairs) / len(comb_pairs)), 4),
+            "pfsp6_384g": round(float(ood6["overall_score_rate"]), 4),
+            "pfsp6_ci95": ood6["overall_ci95"],
+            "pfsp6_per_opponent": ood6["per_opponent"],
+            **arm_meta,
+        }
+
+    summary = {
+        "phase": "Phase_4_u2080_Retraining_PolicyDistillation_and_RSC_32u",
+        "wall_seconds": round(time.perf_counter() - t0, 2),
+        "alignment_audit": json.loads((work_dir / "u2080_critic_alignment_audit.json").read_text(encoding="utf-8"))
+        if (work_dir / "u2080_critic_alignment_audit.json").is_file() else None,
+        "pool_and_probes": pool_and_probes,
+        "tier2_validation": t2_val,
+        "tier2_heldout": t2_ho,
+    }
+    sum_p = work_dir / "phase4_unified_summary.json"
+    sum_p.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    if not args.skip_drive:
+        abl.rclone_upload_verified(work_dir / "phase4_tier2_validation.json", f"{remote_root}/phase4_tier2_validation.json", manifest_path=manifest_p)
+        abl.rclone_upload_verified(work_dir / "phase4_tier2_heldout.json", f"{remote_root}/phase4_tier2_heldout.json", manifest_path=manifest_p)
+        abl.rclone_upload_verified(sum_p, f"{remote_root}/phase4_unified_summary.json", manifest_path=manifest_p)
+        abl.rclone_upload_verified(manifest_p, f"{remote_root}/drive_manifest.json")
+
+    print("[Phase 4 Eval] Unified evaluation COMPLETE! Written to:", sum_p, flush=True)
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_g4 = sub.add_parser("g4-pipeline")
+    p_g4.add_argument("--arms", type=str, default="")
+    p_g4.add_argument("--target-delta", type=int, default=12)
+    p_g4.add_argument("--remote-root", type=str, default=DEFAULT_REMOTE)
+    p_g4.add_argument("--skip-drive", action="store_true")
+
+    p_a100 = sub.add_parser("a100-pipeline")
+    p_a100.add_argument("--arms", type=str, default="")
+    p_a100.add_argument("--r3-delta", type=int, default=12)
+    p_a100.add_argument("--distill-coef", type=float, default=0.030)
+    p_a100.add_argument("--remote-root", type=str, default=DEFAULT_REMOTE)
+    p_a100.add_argument("--skip-drive", action="store_true")
+
+    p_ev = sub.add_parser("unified-eval")
+    p_ev.add_argument("--remote-root", type=str, default=DEFAULT_REMOTE)
+    p_ev.add_argument("--skip-drive", action="store_true")
+
+    args = ap.parse_args()
+    if args.cmd == "g4-pipeline":
+        return run_g4_pipeline(args)
+    if args.cmd == "a100-pipeline":
+        return run_a100_pipeline(args)
+    if args.cmd == "unified-eval":
+        return run_unified_eval(args)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

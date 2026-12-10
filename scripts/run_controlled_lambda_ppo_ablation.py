@@ -303,7 +303,7 @@ def ensure_u2396_baseline(tpl_dir: Path, work_root: Path, remote_root: str, *, i
     return data
 
 
-def prepare_arm_directory(arm_dir: Path, tpl_dir: Path, *, seed_offset: int) -> Path:
+def prepare_arm_directory(arm_dir: Path, tpl_dir: Path, *, seed_offset: int, base_ckpt: Path | None = None) -> Path:
     arm_dir.mkdir(parents=True, exist_ok=True)
     opp_dst = arm_dir / "opponents"
     opp_dst.mkdir(parents=True, exist_ok=True)
@@ -316,13 +316,14 @@ def prepare_arm_directory(arm_dir: Path, tpl_dir: Path, *, seed_offset: int) -> 
     if not pool_dst.is_file():
         shutil.copyfile(tpl_dir / "opponent_pool_clean.json", pool_dst)
 
+    src_ckpt = Path(base_ckpt) if base_ckpt is not None else (tpl_dir / "ppo_u2396.safetensors")
     arm_ckpt = arm_dir / "ppo_latest.safetensors"
     if not arm_ckpt.is_file():
         if int(seed_offset) == 0:
-            shutil.copyfile(tpl_dir / "ppo_u2396.safetensors", arm_ckpt)
+            shutil.copyfile(src_ckpt, arm_ckpt)
         else:
             # Replication seed: strip saved RNG states on initial copy so PersistentStateSelfplay seeds freshly from args.seed!
-            ck = load_checkpoint(tpl_dir / "ppo_u2396.safetensors", map_location="cpu")
+            ck = load_checkpoint(src_ckpt, map_location="cpu")
             for rng_k in ("numpy_rng_state", "torch_rng_state", "cuda_rng_state"):
                 ck.pop(rng_k, None)
             save_safetensors_checkpoint(ck, arm_ckpt)
@@ -401,11 +402,17 @@ def run_arm(args: argparse.Namespace) -> dict[str, Any]:
     manifest_p = arm_dir / "drive_manifest.json"
 
     t_start = time.perf_counter()
-    arm_ckpt = prepare_arm_directory(arm_dir, tpl_dir, seed_offset=int(args.seed_offset))
+    base_ckpt_arg = Path(args.base_ckpt) if getattr(args, "base_ckpt", None) else None
+    arm_ckpt = prepare_arm_directory(arm_dir, tpl_dir, seed_offset=int(args.seed_offset), base_ckpt=base_ckpt_arg)
 
     hdr = load_checkpoint(arm_ckpt, map_location="cpu")
     cur_u = int(hdr.get("updates", 2396))
-    base_u = 2396
+    if getattr(args, "base_u", None) is not None:
+        base_u = int(args.base_u)
+    elif base_ckpt_arg is not None:
+        base_u = int(load_checkpoint_header(base_ckpt_arg).get("updates", cur_u))
+    else:
+        base_u = 2396
     target_u = base_u + int(args.target_delta)
     rem_u = max(0, target_u - cur_u)
 
@@ -413,11 +420,14 @@ def run_arm(args: argparse.Namespace) -> dict[str, Any]:
     del hdr
 
     bc_anchor_p = tpl_dir / "opponents/opponent_000000.safetensors"
-    orig_kl = str(saved.get("kl_anchor") or "")
-    if "magnet_anchor" in orig_kl and (tpl_dir / "magnet_anchor.safetensors").is_file():
-        kl_anchor_p = tpl_dir / "magnet_anchor.safetensors"
+    if getattr(args, "kl_anchor_override", None):
+        kl_anchor_p = Path(args.kl_anchor_override)
     else:
-        kl_anchor_p = bc_anchor_p
+        orig_kl = str(saved.get("kl_anchor") or "")
+        if "magnet_anchor" in orig_kl and (tpl_dir / "magnet_anchor.safetensors").is_file():
+            kl_anchor_p = tpl_dir / "magnet_anchor.safetensors"
+        else:
+            kl_anchor_p = bc_anchor_p
 
     base_seed = int(saved.get("seed", 22542698)) + int(args.seed_offset)
     ckpt_int = max(1, int(args.checkpoint_interval))
@@ -526,6 +536,24 @@ def run_arm(args: argparse.Namespace) -> dict[str, Any]:
 
     if getattr(args, "allow_joint_aux_bc", False):
         saved["allow_joint_aux_bc"] = True
+    if getattr(args, "critic_warmup_updates", None) is not None:
+        saved["critic_warmup_updates"] = int(args.critic_warmup_updates)
+        saved["critic_warmup_games"] = 0
+    if getattr(args, "anchor_kl_coef", None) is not None:
+        saved["anchor_kl_coef"] = float(args.anchor_kl_coef)
+    if getattr(args, "anchor_kl_deadzone", None) is not None:
+        saved["anchor_kl_deadzone"] = float(args.anchor_kl_deadzone)
+    if getattr(args, "anchor_card_forward_weight", None) is not None:
+        saved["anchor_card_forward_weight"] = float(args.anchor_card_forward_weight)
+    if getattr(args, "actor_batch_size", None) is not None:
+        saved["actor_batch_size"] = int(args.actor_batch_size)
+        saved["batch_size"] = int(args.actor_batch_size)
+    if getattr(args, "critic_batch_size", None) is not None:
+        saved["critic_batch_size"] = int(args.critic_batch_size)
+    if getattr(args, "frame_microbatch", None) is not None:
+        saved["frame_microbatch"] = int(args.frame_microbatch)
+    if getattr(args, "gradient_checkpointing", None) is not None:
+        saved["gradient_checkpointing"] = bool(int(args.gradient_checkpointing))
 
     arm_cfg_p = arm_dir / "arm_config.json"
     arm_cfg_p.write_text(json.dumps({
@@ -826,6 +854,17 @@ def main() -> None:
     p_arm.add_argument("--awbc-lr", type=float, default=None)
     p_arm.add_argument("--awbc-max-kl", type=float, default=None)
     p_arm.add_argument("--allow-joint-aux-bc", action="store_true")
+    p_arm.add_argument("--base-ckpt", type=str, default=None)
+    p_arm.add_argument("--base-u", type=int, default=None)
+    p_arm.add_argument("--critic-warmup-updates", type=int, default=None)
+    p_arm.add_argument("--kl-anchor-override", type=str, default=None)
+    p_arm.add_argument("--anchor-kl-coef", type=float, default=None)
+    p_arm.add_argument("--anchor-kl-deadzone", type=float, default=None)
+    p_arm.add_argument("--anchor-card-forward-weight", type=float, default=None)
+    p_arm.add_argument("--actor-batch-size", type=int, default=None)
+    p_arm.add_argument("--critic-batch-size", type=int, default=None)
+    p_arm.add_argument("--frame-microbatch", type=int, default=None)
+    p_arm.add_argument("--gradient-checkpointing", type=int, default=None)
     p_arm.add_argument("--tpl-dir", type=str, default=str(DEFAULT_TPL))
     p_arm.add_argument("--work-root", type=str, default=str(DEFAULT_WORK_ROOT))
     p_arm.add_argument("--remote-root", type=str, default=DEFAULT_REMOTE_ROOT)

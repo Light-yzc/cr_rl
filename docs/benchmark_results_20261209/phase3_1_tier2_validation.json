@@ -1,0 +1,1583 @@
+{
+  "benchmark": "Tier2_Validation_Human_MidGame_Takeover_v2_ClusterStratified",
+  "partition": "validation",
+  "scope_disclaimer": "Tier-2 evaluates CrForge simulator continuations from human-derived prefix states against frozen policy opponents (Human_BC, u2080). Confidence intervals are match-clustered across the 59 independent source held-out games and stratified by 5-tick->8-tick reconstruction fidelity at takeover. Tier-2 gains validate out-of-distribution human state generalization in simulation, NOT Tier-3 live human play.",
+  "n_cutpoints": 128,
+  "n_unique_source_matches": 58,
+  "k_rollouts_per_opponent": 2,
+  "total_takeovers_per_model": 512,
+  "fidelity_strata_cutpoint_counts": {
+    "high_fidelity_primary": 91,
+    "medium_fidelity": 22,
+    "low_fidelity_diverged": 15
+  },
+  "unseen_deck_cutpoints": 59,
+  "late_cutpoints": 41,
+  "counter_cutpoints": 85,
+  "deficit_cutpoints": 50,
+  "wall_seconds": 2385.64,
+  "models": {
+    "Human_BC": {
+      "high_fidelity_primary_cluster_ci": {
+        "mean": 0.3777,
+        "cluster_ci95": [
+          0.332,
+          0.4245
+        ],
+        "n_obs": 182,
+        "n_clusters": 49
+      },
+      "medium_fidelity_cluster_ci": {
+        "mean": 0.4034,
+        "cluster_ci95": [
+          0.3239,
+          0.4803
+        ],
+        "n_obs": 44,
+        "n_clusters": 16
+      },
+      "low_fidelity_diverged_cluster_ci": {
+        "mean": 0.5083,
+        "cluster_ci95": [
+          0.3416,
+          0.6719
+        ],
+        "n_obs": 30,
+        "n_clusters": 10
+      },
+      "overall_512_takeovers_cluster_ci": {
+        "mean": 0.3975,
+        "cluster_ci95": [
+          0.3594,
+          0.4361
+        ],
+        "n_obs": 256,
+        "n_clusters": 58
+      },
+      "overall_512_takeovers_naive_cutpoint_ci": {
+        "mean": 0.3975,
+        "ci95": [
+          0.3477,
+          0.4463
+        ],
+        "n": 256
+      },
+      "vs_Human_BC": {
+        "mean": 0.4844,
+        "cluster_ci95": [
+          0.4313,
+          0.5388
+        ],
+        "n_obs": 128,
+        "n_clusters": 58
+      },
+      "vs_u2080": {
+        "mean": 0.3105,
+        "cluster_ci95": [
+          0.2558,
+          0.3671
+        ],
+        "n_obs": 128,
+        "n_clusters": 58
+      },
+      "unseen_human_decks_cluster_ci": {
+        "mean": 0.375,
+        "cluster_ci95": [
+          0.3036,
+          0.4513
+        ],
+        "n_obs": 118,
+        "n_clusters": 43
+      },
+      "high_fidelity_unseen_decks_cluster_ci": {
+        "mean": 0.3893,
+        "cluster_ci95": [
+          0.2812,
+          0.5078
+        ],
+        "n_obs": 70,
+        "n_clusters": 28
+      },
+      "seen_archetype_decks_cluster_ci": {
+        "mean": 0.4167,
+        "cluster_ci95": [
+          0.3554,
+          0.4846
+        ],
+        "n_obs": 138,
+        "n_clusters": 48
+      },
+      "mid_game_takeovers_cluster_ci": {
+        "mean": 0.3693,
+        "cluster_ci95": [
+          0.321,
+          0.4167
+        ],
+        "n_obs": 174,
+        "n_clusters": 53
+      },
+      "late_overtime_takeovers_cluster_ci": {
+        "mean": 0.4573,
+        "cluster_ci95": [
+          0.375,
+          0.5488
+        ],
+        "n_obs": 82,
+        "n_clusters": 29
+      },
+      "hp_deficit_takeovers_cluster_ci": {
+        "mean": 0.3375,
+        "cluster_ci95": [
+          0.2653,
+          0.4149
+        ],
+        "n_obs": 100,
+        "n_clusters": 40
+      },
+      "prefix_legality_rate": 1.0,
+      "wall_seconds": 241.75
+    },
+    "u2396": {
+      "high_fidelity_primary_cluster_ci": {
+        "mean": 0.5989,
+        "cluster_ci95": [
+          0.5467,
+          0.6522
+        ],
+        "n_obs": 182,
+        "n_clusters": 49
+      },
+      "medium_fidelity_cluster_ci": {
+        "mean": 0.5739,
+        "cluster_ci95": [
+          0.4511,
+          0.7105
+        ],
+        "n_obs": 44,
+        "n_clusters": 16
+      },
+      "low_fidelity_diverged_cluster_ci": {
+        "mean": 0.6583,
+        "cluster_ci95": [
+          0.4615,
+          0.827
+        ],
+        "n_obs": 30,
+        "n_clusters": 10
+      },
+      "overall_512_takeovers_cluster_ci": {
+        "mean": 0.6016,
+        "cluster_ci95": [
+          0.5544,
+          0.6498
+        ],
+        "n_obs": 256,
+        "n_clusters": 58
+      },
+      "overall_512_takeovers_naive_cutpoint_ci": {
+        "mean": 0.6016,
+        "ci95": [
+          0.5547,
+          0.6484
+        ],
+        "n": 256
+      },
+      "vs_Human_BC": {
+        "mean": 0.6914,
+        "cluster_ci95": [
+          0.629,
+          0.7539
+        ],
+        "n_obs": 128,
+        "n_clusters": 58
+      },
+      "vs_u2080": {
+        "mean": 0.5117,
+        "cluster_ci95": [
+          0.4551,
+          0.568
+        ],
+        "n_obs": 128,
+        "n_clusters": 58
+      },
+      "unseen_human_decks_cluster_ci": {
+        "mean": 0.5403,
+        "cluster_ci95": [
+          0.4639,
+          0.6229
+        ],
+        "n_obs": 118,
+        "n_clusters": 43
+      },
+      "high_fidelity_unseen_decks_cluster_ci": {
+        "mean": 0.5786,
+        "cluster_ci95": [
+          0.4688,
+          0.6856
+        ],
+        "n_obs": 70,
+        "n_clusters": 28
+      },
+      "seen_archetype_decks_cluster_ci": {
+        "mean": 0.654,
+        "cluster_ci95": [
+          0.5851,
+          0.7193
+        ],
+        "n_obs": 138,
+        "n_clusters": 48
+      },
+      "mid_game_takeovers_cluster_ci": {
+        "mean": 0.6193,
+        "cluster_ci95": [
+          0.5625,
+          0.6756
+        ],
+        "n_obs": 174,
+        "n_clusters": 53
+      },
+      "late_overtime_takeovers_cluster_ci": {
+        "mean": 0.564,
+        "cluster_ci95": [
+          0.4726,
+          0.6603
+        ],
+        "n_obs": 82,
+        "n_clusters": 29
+      },
+      "hp_deficit_takeovers_cluster_ci": {
+        "mean": 0.525,
+        "cluster_ci95": [
+          0.445,
+          0.6064
+        ],
+        "n_obs": 100,
+        "n_clusters": 40
+      },
+      "prefix_legality_rate": 1.0,
+      "wall_seconds": 243.68
+    },
+    "O1_Human_Expert_BC_ep2": {
+      "high_fidelity_primary_cluster_ci": {
+        "mean": 0.375,
+        "cluster_ci95": [
+          0.3149,
+          0.4332
+        ],
+        "n_obs": 182,
+        "n_clusters": 49
+      },
+      "medium_fidelity_cluster_ci": {
+        "mean": 0.3977,
+        "cluster_ci95": [
+          0.2619,
+          0.5238
+        ],
+        "n_obs": 44,
+        "n_clusters": 16
+      },
+      "low_fidelity_diverged_cluster_ci": {
+        "mean": 0.4167,
+        "cluster_ci95": [
+          0.25,
+          0.5536
+        ],
+        "n_obs": 30,
+        "n_clusters": 10
+      },
+      "overall_512_takeovers_cluster_ci": {
+        "mean": 0.3838,
+        "cluster_ci95": [
+          0.3379,
+          0.43
+        ],
+        "n_obs": 256,
+        "n_clusters": 58
+      },
+      "overall_512_takeovers_naive_cutpoint_ci": {
+        "mean": 0.3838,
+        "ci95": [
+          0.334,
+          0.4355
+        ],
+        "n": 256
+      },
+      "vs_Human_BC": {
+        "mean": 0.4746,
+        "cluster_ci95": [
+          0.414,
+          0.5344
+        ],
+        "n_obs": 128,
+        "n_clusters": 58
+      },
+      "vs_u2080": {
+        "mean": 0.293,
+        "cluster_ci95": [
+          0.236,
+          0.3504
+        ],
+        "n_obs": 128,
+        "n_clusters": 58
+      },
+      "unseen_human_decks_cluster_ci": {
+        "mean": 0.3877,
+        "cluster_ci95": [
+          0.3066,
+          0.4715
+        ],
+        "n_obs": 118,
+        "n_clusters": 43
+      },
+      "high_fidelity_unseen_decks_cluster_ci": {
+        "mean": 0.4464,
+        "cluster_ci95": [
+          0.3321,
+          0.5662
+        ],
+        "n_obs": 70,
+        "n_clusters": 28
+      },
+      "seen_archetype_decks_cluster_ci": {
+        "mean": 0.3804,
+        "cluster_ci95": [
+          0.3095,
+          0.4515
+        ],
+        "n_obs": 138,
+        "n_clusters": 48
+      },
+      "mid_game_takeovers_cluster_ci": {
+        "mean": 0.3534,
+        "cluster_ci95": [
+          0.2906,
+          0.4171
+        ],
+        "n_obs": 174,
+        "n_clusters": 53
+      },
+      "late_overtime_takeovers_cluster_ci": {
+        "mean": 0.4482,
+        "cluster_ci95": [
+          0.35,
+          0.5493
+        ],
+        "n_obs": 82,
+        "n_clusters": 29
+      },
+      "hp_deficit_takeovers_cluster_ci": {
+        "mean": 0.365,
+        "cluster_ci95": [
+          0.2766,
+          0.4592
+        ],
+        "n_obs": 100,
+        "n_clusters": 40
+      },
+      "prefix_legality_rate": 1.0,
+      "wall_seconds": 219.58
+    },
+    "O2_Hist_Uniform_BC_ep2": {
+      "high_fidelity_primary_cluster_ci": {
+        "mean": 0.6099,
+        "cluster_ci95": [
+          0.55,
+          0.669
+        ],
+        "n_obs": 182,
+        "n_clusters": 49
+      },
+      "medium_fidelity_cluster_ci": {
+        "mean": 0.5739,
+        "cluster_ci95": [
+          0.4728,
+          0.6691
+        ],
+        "n_obs": 44,
+        "n_clusters": 16
+      },
+      "low_fidelity_diverged_cluster_ci": {
+        "mean": 0.5833,
+        "cluster_ci95": [
+          0.4038,
+          0.75
+        ],
+        "n_obs": 30,
+        "n_clusters": 10
+      },
+      "overall_512_takeovers_cluster_ci": {
+        "mean": 0.6006,
+        "cluster_ci95": [
+          0.5533,
+          0.6455
+        ],
+        "n_obs": 256,
+        "n_clusters": 58
+      },
+      "overall_512_takeovers_naive_cutpoint_ci": {
+        "mean": 0.6006,
+        "ci95": [
+          0.5508,
+          0.6514
+        ],
+        "n": 256
+      },
+      "vs_Human_BC": {
+        "mean": 0.6992,
+        "cluster_ci95": [
+          0.6367,
+          0.758
+        ],
+        "n_obs": 128,
+        "n_clusters": 58
+      },
+      "vs_u2080": {
+        "mean": 0.502,
+        "cluster_ci95": [
+          0.4457,
+          0.5577
+        ],
+        "n_obs": 128,
+        "n_clusters": 58
+      },
+      "unseen_human_decks_cluster_ci": {
+        "mean": 0.553,
+        "cluster_ci95": [
+          0.4742,
+          0.6358
+        ],
+        "n_obs": 118,
+        "n_clusters": 43
+      },
+      "high_fidelity_unseen_decks_cluster_ci": {
+        "mean": 0.5893,
+        "cluster_ci95": [
+          0.473,
+          0.7022
+        ],
+        "n_obs": 70,
+        "n_clusters": 28
+      },
+      "seen_archetype_decks_cluster_ci": {
+        "mean": 0.6413,
+        "cluster_ci95": [
+          0.5739,
+          0.7044
+        ],
+        "n_obs": 138,
+        "n_clusters": 48
+      },
+      "mid_game_takeovers_cluster_ci": {
+        "mean": 0.625,
+        "cluster_ci95": [
+          0.5639,
+          0.6802
+        ],
+        "n_obs": 174,
+        "n_clusters": 53
+      },
+      "late_overtime_takeovers_cluster_ci": {
+        "mean": 0.5488,
+        "cluster_ci95": [
+          0.4562,
+          0.6447
+        ],
+        "n_obs": 82,
+        "n_clusters": 29
+      },
+      "hp_deficit_takeovers_cluster_ci": {
+        "mean": 0.545,
+        "cluster_ci95": [
+          0.4643,
+          0.6276
+        ],
+        "n_obs": 100,
+        "n_clusters": 40
+      },
+      "prefix_legality_rate": 1.0,
+      "wall_seconds": 242.21
+    },
+    "O3_Hist_CrossFit_AWBC_ep2": {
+      "high_fidelity_primary_cluster_ci": {
+        "mean": 0.603,
+        "cluster_ci95": [
+          0.5385,
+          0.6671
+        ],
+        "n_obs": 182,
+        "n_clusters": 49
+      },
+      "medium_fidelity_cluster_ci": {
+        "mean": 0.5511,
+        "cluster_ci95": [
+          0.4539,
+          0.6478
+        ],
+        "n_obs": 44,
+        "n_clusters": 16
+      },
+      "low_fidelity_diverged_cluster_ci": {
+        "mean": 0.5833,
+        "cluster_ci95": [
+          0.4038,
+          0.75
+        ],
+        "n_obs": 30,
+        "n_clusters": 10
+      },
+      "overall_512_takeovers_cluster_ci": {
+        "mean": 0.5918,
+        "cluster_ci95": [
+          0.5426,
+          0.6401
+        ],
+        "n_obs": 256,
+        "n_clusters": 58
+      },
+      "overall_512_takeovers_naive_cutpoint_ci": {
+        "mean": 0.5918,
+        "ci95": [
+          0.541,
+          0.6426
+        ],
+        "n": 256
+      },
+      "vs_Human_BC": {
+        "mean": 0.6914,
+        "cluster_ci95": [
+          0.628,
+          0.7537
+        ],
+        "n_obs": 128,
+        "n_clusters": 58
+      },
+      "vs_u2080": {
+        "mean": 0.4922,
+        "cluster_ci95": [
+          0.432,
+          0.5549
+        ],
+        "n_obs": 128,
+        "n_clusters": 58
+      },
+      "unseen_human_decks_cluster_ci": {
+        "mean": 0.5424,
+        "cluster_ci95": [
+          0.4651,
+          0.6251
+        ],
+        "n_obs": 118,
+        "n_clusters": 43
+      },
+      "high_fidelity_unseen_decks_cluster_ci": {
+        "mean": 0.5857,
+        "cluster_ci95": [
+          0.4704,
+          0.7
+        ],
+        "n_obs": 70,
+        "n_clusters": 28
+      },
+      "seen_archetype_decks_cluster_ci": {
+        "mean": 0.6341,
+        "cluster_ci95": [
+          0.5598,
+          0.7059
+        ],
+        "n_obs": 138,
+        "n_clusters": 48
+      },
+      "mid_game_takeovers_cluster_ci": {
+        "mean": 0.6178,
+        "cluster_ci95": [
+          0.5527,
+          0.6809
+        ],
+        "n_obs": 174,
+        "n_clusters": 53
+      },
+      "late_overtime_takeovers_cluster_ci": {
+        "mean": 0.5366,
+        "cluster_ci95": [
+          0.4437,
+          0.6314
+        ],
+        "n_obs": 82,
+        "n_clusters": 29
+      },
+      "hp_deficit_takeovers_cluster_ci": {
+        "mean": 0.52,
+        "cluster_ci95": [
+          0.4413,
+          0.6011
+        ],
+        "n_obs": 100,
+        "n_clusters": 40
+      },
+      "prefix_legality_rate": 1.0,
+      "wall_seconds": 240.29
+    },
+    "O4_Mixed_HumanBC_AWBC_ep2": {
+      "high_fidelity_primary_cluster_ci": {
+        "mean": 0.5934,
+        "cluster_ci95": [
+          0.5369,
+          0.6537
+        ],
+        "n_obs": 182,
+        "n_clusters": 49
+      },
+      "medium_fidelity_cluster_ci": {
+        "mean": 0.5682,
+        "cluster_ci95": [
+          0.4404,
+          0.6905
+        ],
+        "n_obs": 44,
+        "n_clusters": 16
+      },
+      "low_fidelity_diverged_cluster_ci": {
+        "mean": 0.5667,
+        "cluster_ci95": [
+          0.3667,
+          0.75
+        ],
+        "n_obs": 30,
+        "n_clusters": 10
+      },
+      "overall_512_takeovers_cluster_ci": {
+        "mean": 0.5859,
+        "cluster_ci95": [
+          0.5374,
+          0.6337
+        ],
+        "n_obs": 256,
+        "n_clusters": 58
+      },
+      "overall_512_takeovers_naive_cutpoint_ci": {
+        "mean": 0.5859,
+        "ci95": [
+          0.5381,
+          0.6338
+        ],
+        "n": 256
+      },
+      "vs_Human_BC": {
+        "mean": 0.6699,
+        "cluster_ci95": [
+          0.6074,
+          0.7321
+        ],
+        "n_obs": 128,
+        "n_clusters": 58
+      },
+      "vs_u2080": {
+        "mean": 0.502,
+        "cluster_ci95": [
+          0.4408,
+          0.562
+        ],
+        "n_obs": 128,
+        "n_clusters": 58
+      },
+      "unseen_human_decks_cluster_ci": {
+        "mean": 0.5212,
+        "cluster_ci95": [
+          0.4394,
+          0.6042
+        ],
+        "n_obs": 118,
+        "n_clusters": 43
+      },
+      "high_fidelity_unseen_decks_cluster_ci": {
+        "mean": 0.5786,
+        "cluster_ci95": [
+          0.4559,
+          0.6953
+        ],
+        "n_obs": 70,
+        "n_clusters": 28
+      },
+      "seen_archetype_decks_cluster_ci": {
+        "mean": 0.6413,
+        "cluster_ci95": [
+          0.5792,
+          0.7061
+        ],
+        "n_obs": 138,
+        "n_clusters": 48
+      },
+      "mid_game_takeovers_cluster_ci": {
+        "mean": 0.6006,
+        "cluster_ci95": [
+          0.5366,
+          0.6637
+        ],
+        "n_obs": 174,
+        "n_clusters": 53
+      },
+      "late_overtime_takeovers_cluster_ci": {
+        "mean": 0.5549,
+        "cluster_ci95": [
+          0.475,
+          0.6351
+        ],
+        "n_obs": 82,
+        "n_clusters": 29
+      },
+      "hp_deficit_takeovers_cluster_ci": {
+        "mean": 0.535,
+        "cluster_ci95": [
+          0.4423,
+          0.6322
+        ],
+        "n_obs": 100,
+        "n_clusters": 40
+      },
+      "prefix_legality_rate": 1.0,
+      "wall_seconds": 233.64
+    },
+    "O1_Human_Expert_BC_KLmatch": {
+      "high_fidelity_primary_cluster_ci": {
+        "mean": 0.5687,
+        "cluster_ci95": [
+          0.5147,
+          0.6223
+        ],
+        "n_obs": 182,
+        "n_clusters": 49
+      },
+      "medium_fidelity_cluster_ci": {
+        "mean": 0.517,
+        "cluster_ci95": [
+          0.3947,
+          0.625
+        ],
+        "n_obs": 44,
+        "n_clusters": 16
+      },
+      "low_fidelity_diverged_cluster_ci": {
+        "mean": 0.65,
+        "cluster_ci95": [
+          0.4667,
+          0.8077
+        ],
+        "n_obs": 30,
+        "n_clusters": 10
+      },
+      "overall_512_takeovers_cluster_ci": {
+        "mean": 0.5693,
+        "cluster_ci95": [
+          0.5225,
+          0.6152
+        ],
+        "n_obs": 256,
+        "n_clusters": 58
+      },
+      "overall_512_takeovers_naive_cutpoint_ci": {
+        "mean": 0.5693,
+        "ci95": [
+          0.5195,
+          0.6191
+        ],
+        "n": 256
+      },
+      "vs_Human_BC": {
+        "mean": 0.6895,
+        "cluster_ci95": [
+          0.6299,
+          0.75
+        ],
+        "n_obs": 128,
+        "n_clusters": 58
+      },
+      "vs_u2080": {
+        "mean": 0.4492,
+        "cluster_ci95": [
+          0.3869,
+          0.5116
+        ],
+        "n_obs": 128,
+        "n_clusters": 58
+      },
+      "unseen_human_decks_cluster_ci": {
+        "mean": 0.5127,
+        "cluster_ci95": [
+          0.4355,
+          0.5928
+        ],
+        "n_obs": 118,
+        "n_clusters": 43
+      },
+      "high_fidelity_unseen_decks_cluster_ci": {
+        "mean": 0.5536,
+        "cluster_ci95": [
+          0.4301,
+          0.6742
+        ],
+        "n_obs": 70,
+        "n_clusters": 28
+      },
+      "seen_archetype_decks_cluster_ci": {
+        "mean": 0.6178,
+        "cluster_ci95": [
+          0.5521,
+          0.6828
+        ],
+        "n_obs": 138,
+        "n_clusters": 48
+      },
+      "mid_game_takeovers_cluster_ci": {
+        "mean": 0.5718,
+        "cluster_ci95": [
+          0.525,
+          0.6173
+        ],
+        "n_obs": 174,
+        "n_clusters": 53
+      },
+      "late_overtime_takeovers_cluster_ci": {
+        "mean": 0.564,
+        "cluster_ci95": [
+          0.4679,
+          0.6577
+        ],
+        "n_obs": 82,
+        "n_clusters": 29
+      },
+      "hp_deficit_takeovers_cluster_ci": {
+        "mean": 0.545,
+        "cluster_ci95": [
+          0.4583,
+          0.6378
+        ],
+        "n_obs": 100,
+        "n_clusters": 40
+      },
+      "prefix_legality_rate": 1.0,
+      "wall_seconds": 239.37
+    },
+    "O2_Hist_Uniform_BC_KLmatch": {
+      "high_fidelity_primary_cluster_ci": {
+        "mean": 0.6044,
+        "cluster_ci95": [
+          0.5585,
+          0.6536
+        ],
+        "n_obs": 182,
+        "n_clusters": 49
+      },
+      "medium_fidelity_cluster_ci": {
+        "mean": 0.5341,
+        "cluster_ci95": [
+          0.4144,
+          0.6648
+        ],
+        "n_obs": 44,
+        "n_clusters": 16
+      },
+      "low_fidelity_diverged_cluster_ci": {
+        "mean": 0.6417,
+        "cluster_ci95": [
+          0.4583,
+          0.7868
+        ],
+        "n_obs": 30,
+        "n_clusters": 10
+      },
+      "overall_512_takeovers_cluster_ci": {
+        "mean": 0.5967,
+        "cluster_ci95": [
+          0.5549,
+          0.6392
+        ],
+        "n_obs": 256,
+        "n_clusters": 58
+      },
+      "overall_512_takeovers_naive_cutpoint_ci": {
+        "mean": 0.5967,
+        "ci95": [
+          0.5488,
+          0.6445
+        ],
+        "n": 256
+      },
+      "vs_Human_BC": {
+        "mean": 0.6855,
+        "cluster_ci95": [
+          0.6327,
+          0.7385
+        ],
+        "n_obs": 128,
+        "n_clusters": 58
+      },
+      "vs_u2080": {
+        "mean": 0.5078,
+        "cluster_ci95": [
+          0.4508,
+          0.562
+        ],
+        "n_obs": 128,
+        "n_clusters": 58
+      },
+      "unseen_human_decks_cluster_ci": {
+        "mean": 0.5297,
+        "cluster_ci95": [
+          0.4575,
+          0.6032
+        ],
+        "n_obs": 118,
+        "n_clusters": 43
+      },
+      "high_fidelity_unseen_decks_cluster_ci": {
+        "mean": 0.5679,
+        "cluster_ci95": [
+          0.4714,
+          0.6667
+        ],
+        "n_obs": 70,
+        "n_clusters": 28
+      },
+      "seen_archetype_decks_cluster_ci": {
+        "mean": 0.654,
+        "cluster_ci95": [
+          0.5872,
+          0.7152
+        ],
+        "n_obs": 138,
+        "n_clusters": 48
+      },
+      "mid_game_takeovers_cluster_ci": {
+        "mean": 0.6063,
+        "cluster_ci95": [
+          0.5569,
+          0.6566
+        ],
+        "n_obs": 174,
+        "n_clusters": 53
+      },
+      "late_overtime_takeovers_cluster_ci": {
+        "mean": 0.5762,
+        "cluster_ci95": [
+          0.4851,
+          0.6686
+        ],
+        "n_obs": 82,
+        "n_clusters": 29
+      },
+      "hp_deficit_takeovers_cluster_ci": {
+        "mean": 0.545,
+        "cluster_ci95": [
+          0.4693,
+          0.6275
+        ],
+        "n_obs": 100,
+        "n_clusters": 40
+      },
+      "prefix_legality_rate": 1.0,
+      "wall_seconds": 239.44
+    },
+    "O3_Hist_CrossFit_AWBC_KLmatch": {
+      "high_fidelity_primary_cluster_ci": {
+        "mean": 0.603,
+        "cluster_ci95": [
+          0.5385,
+          0.6671
+        ],
+        "n_obs": 182,
+        "n_clusters": 49
+      },
+      "medium_fidelity_cluster_ci": {
+        "mean": 0.5511,
+        "cluster_ci95": [
+          0.4539,
+          0.6478
+        ],
+        "n_obs": 44,
+        "n_clusters": 16
+      },
+      "low_fidelity_diverged_cluster_ci": {
+        "mean": 0.5833,
+        "cluster_ci95": [
+          0.4038,
+          0.75
+        ],
+        "n_obs": 30,
+        "n_clusters": 10
+      },
+      "overall_512_takeovers_cluster_ci": {
+        "mean": 0.5918,
+        "cluster_ci95": [
+          0.5426,
+          0.6401
+        ],
+        "n_obs": 256,
+        "n_clusters": 58
+      },
+      "overall_512_takeovers_naive_cutpoint_ci": {
+        "mean": 0.5918,
+        "ci95": [
+          0.541,
+          0.6426
+        ],
+        "n": 256
+      },
+      "vs_Human_BC": {
+        "mean": 0.6914,
+        "cluster_ci95": [
+          0.628,
+          0.7537
+        ],
+        "n_obs": 128,
+        "n_clusters": 58
+      },
+      "vs_u2080": {
+        "mean": 0.4922,
+        "cluster_ci95": [
+          0.432,
+          0.5549
+        ],
+        "n_obs": 128,
+        "n_clusters": 58
+      },
+      "unseen_human_decks_cluster_ci": {
+        "mean": 0.5424,
+        "cluster_ci95": [
+          0.4651,
+          0.6251
+        ],
+        "n_obs": 118,
+        "n_clusters": 43
+      },
+      "high_fidelity_unseen_decks_cluster_ci": {
+        "mean": 0.5857,
+        "cluster_ci95": [
+          0.4704,
+          0.7
+        ],
+        "n_obs": 70,
+        "n_clusters": 28
+      },
+      "seen_archetype_decks_cluster_ci": {
+        "mean": 0.6341,
+        "cluster_ci95": [
+          0.5598,
+          0.7059
+        ],
+        "n_obs": 138,
+        "n_clusters": 48
+      },
+      "mid_game_takeovers_cluster_ci": {
+        "mean": 0.6178,
+        "cluster_ci95": [
+          0.5527,
+          0.6809
+        ],
+        "n_obs": 174,
+        "n_clusters": 53
+      },
+      "late_overtime_takeovers_cluster_ci": {
+        "mean": 0.5366,
+        "cluster_ci95": [
+          0.4437,
+          0.6314
+        ],
+        "n_obs": 82,
+        "n_clusters": 29
+      },
+      "hp_deficit_takeovers_cluster_ci": {
+        "mean": 0.52,
+        "cluster_ci95": [
+          0.4413,
+          0.6011
+        ],
+        "n_obs": 100,
+        "n_clusters": 40
+      },
+      "prefix_legality_rate": 1.0,
+      "wall_seconds": 240.33
+    },
+    "O4_Mixed_HumanBC_AWBC_KLmatch": {
+      "high_fidelity_primary_cluster_ci": {
+        "mean": 0.581,
+        "cluster_ci95": [
+          0.5288,
+          0.6333
+        ],
+        "n_obs": 182,
+        "n_clusters": 49
+      },
+      "medium_fidelity_cluster_ci": {
+        "mean": 0.5511,
+        "cluster_ci95": [
+          0.4148,
+          0.6719
+        ],
+        "n_obs": 44,
+        "n_clusters": 16
+      },
+      "low_fidelity_diverged_cluster_ci": {
+        "mean": 0.6333,
+        "cluster_ci95": [
+          0.4333,
+          0.8
+        ],
+        "n_obs": 30,
+        "n_clusters": 10
+      },
+      "overall_512_takeovers_cluster_ci": {
+        "mean": 0.582,
+        "cluster_ci95": [
+          0.5356,
+          0.629
+        ],
+        "n_obs": 256,
+        "n_clusters": 58
+      },
+      "overall_512_takeovers_naive_cutpoint_ci": {
+        "mean": 0.582,
+        "ci95": [
+          0.5322,
+          0.6309
+        ],
+        "n": 256
+      },
+      "vs_Human_BC": {
+        "mean": 0.7031,
+        "cluster_ci95": [
+          0.6437,
+          0.762
+        ],
+        "n_obs": 128,
+        "n_clusters": 58
+      },
+      "vs_u2080": {
+        "mean": 0.4609,
+        "cluster_ci95": [
+          0.4008,
+          0.5217
+        ],
+        "n_obs": 128,
+        "n_clusters": 58
+      },
+      "unseen_human_decks_cluster_ci": {
+        "mean": 0.5275,
+        "cluster_ci95": [
+          0.4442,
+          0.6152
+        ],
+        "n_obs": 118,
+        "n_clusters": 43
+      },
+      "high_fidelity_unseen_decks_cluster_ci": {
+        "mean": 0.575,
+        "cluster_ci95": [
+          0.4543,
+          0.6983
+        ],
+        "n_obs": 70,
+        "n_clusters": 28
+      },
+      "seen_archetype_decks_cluster_ci": {
+        "mean": 0.6286,
+        "cluster_ci95": [
+          0.5642,
+          0.6884
+        ],
+        "n_obs": 138,
+        "n_clusters": 48
+      },
+      "mid_game_takeovers_cluster_ci": {
+        "mean": 0.5963,
+        "cluster_ci95": [
+          0.5475,
+          0.6446
+        ],
+        "n_obs": 174,
+        "n_clusters": 53
+      },
+      "late_overtime_takeovers_cluster_ci": {
+        "mean": 0.5518,
+        "cluster_ci95": [
+          0.4593,
+          0.6424
+        ],
+        "n_obs": 82,
+        "n_clusters": 29
+      },
+      "hp_deficit_takeovers_cluster_ci": {
+        "mean": 0.5225,
+        "cluster_ci95": [
+          0.4352,
+          0.6144
+        ],
+        "n_obs": 100,
+        "n_clusters": 40
+      },
+      "prefix_legality_rate": 1.0,
+      "wall_seconds": 239.59
+    }
+  },
+  "paired_comparisons_match_clustered": {
+    "u2396_vs_Human_BC_high_fidelity_cluster": {
+      "delta": 0.2212,
+      "cluster_ci95": [
+        0.1611,
+        0.2844
+      ],
+      "p_gt_0": 1.0,
+      "n_obs": 182,
+      "n_clusters": 49
+    },
+    "u2396_vs_Human_BC_all_strata_cluster": {
+      "delta": 0.2041,
+      "cluster_ci95": [
+        0.1512,
+        0.2587
+      ],
+      "p_gt_0": 1.0,
+      "n_obs": 256,
+      "n_clusters": 58
+    },
+    "O1_Human_Expert_BC_ep2_vs_Human_BC_high_fidelity_cluster": {
+      "delta": -0.0027,
+      "cluster_ci95": [
+        -0.0673,
+        0.0618
+      ],
+      "p_gt_0": 0.4545,
+      "n_obs": 182,
+      "n_clusters": 49
+    },
+    "O1_Human_Expert_BC_ep2_vs_Human_BC_all_strata_cluster": {
+      "delta": -0.0137,
+      "cluster_ci95": [
+        -0.0679,
+        0.0397
+      ],
+      "p_gt_0": 0.3003,
+      "n_obs": 256,
+      "n_clusters": 58
+    },
+    "O2_Hist_Uniform_BC_ep2_vs_Human_BC_high_fidelity_cluster": {
+      "delta": 0.2321,
+      "cluster_ci95": [
+        0.1662,
+        0.2989
+      ],
+      "p_gt_0": 1.0,
+      "n_obs": 182,
+      "n_clusters": 49
+    },
+    "O2_Hist_Uniform_BC_ep2_vs_Human_BC_all_strata_cluster": {
+      "delta": 0.2031,
+      "cluster_ci95": [
+        0.1484,
+        0.2551
+      ],
+      "p_gt_0": 1.0,
+      "n_obs": 256,
+      "n_clusters": 58
+    },
+    "O3_Hist_CrossFit_AWBC_ep2_vs_Human_BC_high_fidelity_cluster": {
+      "delta": 0.2253,
+      "cluster_ci95": [
+        0.1566,
+        0.2939
+      ],
+      "p_gt_0": 1.0,
+      "n_obs": 182,
+      "n_clusters": 49
+    },
+    "O3_Hist_CrossFit_AWBC_ep2_vs_Human_BC_all_strata_cluster": {
+      "delta": 0.1943,
+      "cluster_ci95": [
+        0.1378,
+        0.249
+      ],
+      "p_gt_0": 1.0,
+      "n_obs": 256,
+      "n_clusters": 58
+    },
+    "O4_Mixed_HumanBC_AWBC_ep2_vs_Human_BC_high_fidelity_cluster": {
+      "delta": 0.2157,
+      "cluster_ci95": [
+        0.1484,
+        0.2842
+      ],
+      "p_gt_0": 1.0,
+      "n_obs": 182,
+      "n_clusters": 49
+    },
+    "O4_Mixed_HumanBC_AWBC_ep2_vs_Human_BC_all_strata_cluster": {
+      "delta": 0.1885,
+      "cluster_ci95": [
+        0.137,
+        0.2389
+      ],
+      "p_gt_0": 1.0,
+      "n_obs": 256,
+      "n_clusters": 58
+    },
+    "O1_Human_Expert_BC_KLmatch_vs_Human_BC_high_fidelity_cluster": {
+      "delta": 0.1909,
+      "cluster_ci95": [
+        0.1335,
+        0.2513
+      ],
+      "p_gt_0": 1.0,
+      "n_obs": 182,
+      "n_clusters": 49
+    },
+    "O1_Human_Expert_BC_KLmatch_vs_Human_BC_all_strata_cluster": {
+      "delta": 0.1719,
+      "cluster_ci95": [
+        0.1221,
+        0.2236
+      ],
+      "p_gt_0": 1.0,
+      "n_obs": 256,
+      "n_clusters": 58
+    },
+    "O2_Hist_Uniform_BC_KLmatch_vs_Human_BC_high_fidelity_cluster": {
+      "delta": 0.2266,
+      "cluster_ci95": [
+        0.1635,
+        0.2952
+      ],
+      "p_gt_0": 1.0,
+      "n_obs": 182,
+      "n_clusters": 49
+    },
+    "O2_Hist_Uniform_BC_KLmatch_vs_Human_BC_all_strata_cluster": {
+      "delta": 0.1992,
+      "cluster_ci95": [
+        0.1437,
+        0.2566
+      ],
+      "p_gt_0": 1.0,
+      "n_obs": 256,
+      "n_clusters": 58
+    },
+    "O3_Hist_CrossFit_AWBC_KLmatch_vs_Human_BC_high_fidelity_cluster": {
+      "delta": 0.2253,
+      "cluster_ci95": [
+        0.1566,
+        0.2939
+      ],
+      "p_gt_0": 1.0,
+      "n_obs": 182,
+      "n_clusters": 49
+    },
+    "O3_Hist_CrossFit_AWBC_KLmatch_vs_Human_BC_all_strata_cluster": {
+      "delta": 0.1943,
+      "cluster_ci95": [
+        0.1378,
+        0.249
+      ],
+      "p_gt_0": 1.0,
+      "n_obs": 256,
+      "n_clusters": 58
+    },
+    "O4_Mixed_HumanBC_AWBC_KLmatch_vs_Human_BC_high_fidelity_cluster": {
+      "delta": 0.2033,
+      "cluster_ci95": [
+        0.1437,
+        0.2651
+      ],
+      "p_gt_0": 1.0,
+      "n_obs": 182,
+      "n_clusters": 49
+    },
+    "O4_Mixed_HumanBC_AWBC_KLmatch_vs_Human_BC_all_strata_cluster": {
+      "delta": 0.1846,
+      "cluster_ci95": [
+        0.1321,
+        0.2376
+      ],
+      "p_gt_0": 1.0,
+      "n_obs": 256,
+      "n_clusters": 58
+    },
+    "Human_BC_vs_u2396_high_fidelity_cluster": {
+      "delta": -0.2212,
+      "cluster_ci95": [
+        -0.2844,
+        -0.1611
+      ],
+      "p_gt_0": 0.0,
+      "n_obs": 182,
+      "n_clusters": 49
+    },
+    "Human_BC_vs_u2396_all_strata_cluster": {
+      "delta": -0.2041,
+      "cluster_ci95": [
+        -0.2587,
+        -0.1512
+      ],
+      "p_gt_0": 0.0,
+      "n_obs": 256,
+      "n_clusters": 58
+    },
+    "O1_Human_Expert_BC_ep2_vs_u2396_high_fidelity_cluster": {
+      "delta": -0.2239,
+      "cluster_ci95": [
+        -0.2941,
+        -0.1555
+      ],
+      "p_gt_0": 0.0,
+      "n_obs": 182,
+      "n_clusters": 49
+    },
+    "O1_Human_Expert_BC_ep2_vs_u2396_all_strata_cluster": {
+      "delta": -0.2178,
+      "cluster_ci95": [
+        -0.285,
+        -0.1538
+      ],
+      "p_gt_0": 0.0,
+      "n_obs": 256,
+      "n_clusters": 58
+    },
+    "O2_Hist_Uniform_BC_ep2_vs_u2396_high_fidelity_cluster": {
+      "delta": 0.011,
+      "cluster_ci95": [
+        -0.044,
+        0.0633
+      ],
+      "p_gt_0": 0.654,
+      "n_obs": 182,
+      "n_clusters": 49
+    },
+    "O2_Hist_Uniform_BC_ep2_vs_u2396_all_strata_cluster": {
+      "delta": -0.001,
+      "cluster_ci95": [
+        -0.0446,
+        0.0436
+      ],
+      "p_gt_0": 0.4592,
+      "n_obs": 256,
+      "n_clusters": 58
+    },
+    "O3_Hist_CrossFit_AWBC_ep2_vs_u2396_high_fidelity_cluster": {
+      "delta": 0.0041,
+      "cluster_ci95": [
+        -0.0518,
+        0.0578
+      ],
+      "p_gt_0": 0.5615,
+      "n_obs": 182,
+      "n_clusters": 49
+    },
+    "O3_Hist_CrossFit_AWBC_ep2_vs_u2396_all_strata_cluster": {
+      "delta": -0.0098,
+      "cluster_ci95": [
+        -0.0559,
+        0.0352
+      ],
+      "p_gt_0": 0.3152,
+      "n_obs": 256,
+      "n_clusters": 58
+    },
+    "O4_Mixed_HumanBC_AWBC_ep2_vs_u2396_high_fidelity_cluster": {
+      "delta": -0.0055,
+      "cluster_ci95": [
+        -0.0592,
+        0.0439
+      ],
+      "p_gt_0": 0.407,
+      "n_obs": 182,
+      "n_clusters": 49
+    },
+    "O4_Mixed_HumanBC_AWBC_ep2_vs_u2396_all_strata_cluster": {
+      "delta": -0.0156,
+      "cluster_ci95": [
+        -0.063,
+        0.0298
+      ],
+      "p_gt_0": 0.2427,
+      "n_obs": 256,
+      "n_clusters": 58
+    },
+    "O1_Human_Expert_BC_KLmatch_vs_u2396_high_fidelity_cluster": {
+      "delta": -0.0302,
+      "cluster_ci95": [
+        -0.0815,
+        0.0177
+      ],
+      "p_gt_0": 0.1005,
+      "n_obs": 182,
+      "n_clusters": 49
+    },
+    "O1_Human_Expert_BC_KLmatch_vs_u2396_all_strata_cluster": {
+      "delta": -0.0322,
+      "cluster_ci95": [
+        -0.0775,
+        0.0136
+      ],
+      "p_gt_0": 0.0805,
+      "n_obs": 256,
+      "n_clusters": 58
+    },
+    "O2_Hist_Uniform_BC_KLmatch_vs_u2396_high_fidelity_cluster": {
+      "delta": 0.0055,
+      "cluster_ci95": [
+        -0.0444,
+        0.0526
+      ],
+      "p_gt_0": 0.5823,
+      "n_obs": 182,
+      "n_clusters": 49
+    },
+    "O2_Hist_Uniform_BC_KLmatch_vs_u2396_all_strata_cluster": {
+      "delta": -0.0049,
+      "cluster_ci95": [
+        -0.043,
+        0.033
+      ],
+      "p_gt_0": 0.3837,
+      "n_obs": 256,
+      "n_clusters": 58
+    },
+    "O3_Hist_CrossFit_AWBC_KLmatch_vs_u2396_high_fidelity_cluster": {
+      "delta": 0.0041,
+      "cluster_ci95": [
+        -0.0518,
+        0.0578
+      ],
+      "p_gt_0": 0.5615,
+      "n_obs": 182,
+      "n_clusters": 49
+    },
+    "O3_Hist_CrossFit_AWBC_KLmatch_vs_u2396_all_strata_cluster": {
+      "delta": -0.0098,
+      "cluster_ci95": [
+        -0.0559,
+        0.0352
+      ],
+      "p_gt_0": 0.3152,
+      "n_obs": 256,
+      "n_clusters": 58
+    },
+    "O4_Mixed_HumanBC_AWBC_KLmatch_vs_u2396_high_fidelity_cluster": {
+      "delta": -0.0179,
+      "cluster_ci95": [
+        -0.0646,
+        0.0275
+      ],
+      "p_gt_0": 0.2145,
+      "n_obs": 182,
+      "n_clusters": 49
+    },
+    "O4_Mixed_HumanBC_AWBC_KLmatch_vs_u2396_all_strata_cluster": {
+      "delta": -0.0195,
+      "cluster_ci95": [
+        -0.0615,
+        0.0242
+      ],
+      "p_gt_0": 0.183,
+      "n_obs": 256,
+      "n_clusters": 58
+    }
+  }
+}

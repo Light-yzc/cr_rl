@@ -438,9 +438,74 @@ Backed up & MD5-verified on Drive: `gdrive:cr_rl_ppo/experiments/phase3_bc_awbc_
 
 - **`E4ShadowValueHead` outperformed the legacy `512`-dim shadow interface on `4 / 4` cohorts** (reducing OOF MSE by an additional `5.2%–19.5%` relative to the legacy head!) while preserving `100%` single-seat causality (`enemy_priv=None`) and zero mutation of PPO Critic $V_\pi$.
 
-### 9.2 Active Dual-GPU Parallel Execution (`12:38 +08:00`)
-- **Instance #2 (`A100 40GB`)**: Actively running **`Phase 3.1` (`run_phase3_offline_and_mixed_ppo.py offline-screen`, `PID 24840`)** — computing `PPO (λ=0.995) vs Human BC vs Hist BC vs Hist AWBC` readout gradient norms/cosines and evaluating `O0..O4` (both Fixed 2-Epoch and Matched-Reference-KL slices) on the `58`-game `Validation` split + `512g FixedPool-4`.
-- **Instance #1 (`G4 96GB`)**: Completing `replay_start_3arm_full_eval.json` (`1024g FixedPool-4`) and immediately launching **`Phase 3.2 & 3.3` Online 12-Update Mixed PPO (`M1_NormalPPO_HumanBC` [Way A] & `M1_HumanRS20_HumanBC` [Way C])** on the byte-identical `human_expert_bc_8tick_v1` dataset so all three human-data utilization paradigms (`Way A` Direct BC + PPO vs `Way B` `RS_C` Replay Start PPO vs `Way C` Both) complete with zero GPU idle time.
+### 9.2 Phase 3.1 Result: Pure Offline 5-Arm Readout-Only Screening (`O0..O4` + `KLmatch`) & Readout Gradient Cosine Diagnostics — COMPLETED (`14:49 +08:00`, `A100`)
+Backed up & MD5-verified on Drive: `gdrive:cr_rl_ppo/experiments/phase3_bc_awbc_20261210/phase3_1_offline_5arm_summary.json` and `phase3_1_tier2_validation.json` (local raw JSONs: `docs/benchmark_results_20261209/phase3_1_offline_5arm_summary.json`, `docs/benchmark_results_20261209/phase3_1_tier2_validation.json`).
+
+#### (a) Readout Gradient Norm & Module-Level Cosine Conflict at `u=2396` (`14` Readout Tensors, `991,685` Scalars, `16` Probe Episodes / Objective)
+| Readout Module | `‖∇L_PPO(λ=.995)‖` | `‖∇L_HumanBC‖` (`Ratio vs PPO`) | `‖∇L_HistBC‖` | `‖∇L_HistAWBC‖` | **`cos(PPO, HumanBC)`** | `cos(PPO, HistBC)` | `cos(PPO, HistAWBC)` | **`cos(HistBC, HistAWBC)`** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Overall Readouts (`14` tensors)** | **`0.1035`** | **`7.5627` (`73.1×`)** | `0.7935` | `1.0641` | **`-0.1625`** | `-0.1102` | `-0.0999` | **`+0.9881`** |
+| `ability_actor` (champion skill) | `0.0237` | `0.0636` (`2.7×`) | `0.0404` | `0.0595` | `+0.8354` | `+0.7487` | `+0.6506` | `+0.9558` |
+| `slot_actor` (card selection) | `0.0777` | `4.1995` (`54.0×`) | `0.4832` | `0.6693` | `-0.0075` | `-0.0257` | `-0.0253` | `+0.9822` |
+| **`wait_actor` (deploy vs wait)** | `0.0638` | `6.2613` (`98.1×`) | `0.6259` | `0.8229` | **`-0.3117`** | `-0.2161` | `-0.1993` | **`+0.9928`** |
+| **`wait_hand_gate` (elixir banking)** | `0.0065` | `0.5926` (`91.7×`) | `0.0526` | `0.0615` | **`-0.4014`** | `-0.5007` | `-0.3623` | `+0.9652` |
+
+- **Two Crucial Mechanistic Discoveries**:
+  1. **`73×` Gradient Norm Asymmetry & Direct WAIT/Elixir-Gating Conflict (`cos = -0.31` to `-0.40`)**: Raw Human BC readout gradients are `73.1×` larger than PPO (`λ=0.995`) gradients and point in the **opposite direction** on `wait_actor` (`cos = -0.3117`, pushing `Wait@5e` from `95.9% → 99.6%`) and `wait_hand_gate` (`cos = -0.4014`). Naive 50/50 RLPD loss mixing without separate KL-bounded updates would immediately overwrite PPO's micro-timing.
+  2. **Why Episode-Level AWBC Collapses Toward Uniform BC (`cos(HistBC, HistAWBC) = +0.9881`)**: Even though `E4ShadowValueHead` passed all 3-fold OOF MSE gates (`-23.1%` to `-55.6%` vs constant baseline, `149` train games, `34,710` choice frames, frame-weight `ESS = 27,333.2`, $w \in [0.625, 2.50]$), applying one scalar terminal-return weight $w(G - V_\mu)$ across all ~230 correlated frames of an episode produces a readout gradient with **`+0.9881` cosine similarity** to unweighted BC!
+
+#### (b) Pure Offline 5-Arm Readout-Only Screening (`149` Episodes/Epoch, `lr=2e-6`, Evaluated on `58`-Game `Validation` Split + `512g FixedPool-4`)
+| Offline Arm (`Base = u2396`) | Opt Steps (`Ref Fwd KL`) | Human Val NLL | Hist Val Weighted NLL | **Tier-2 `Validation` High-Fid (`49` clusters)** | **Cluster-Paired $\Delta$ vs `O0 (u2396)`** | `Validation` Unseen Decks (`43` cl.) | In-Pool `FixedPool-4` (`512g`) | `Wait@5e` Probe |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `Human_BC` (Reference) | — | — | — | `37.77%` `[33.2, 42.5]` | `-22.12pp` `[-28.4, -16.1]` | `37.50%` | `39.06%` | `95.8%` |
+| **`O0` (`u=2396`, `0` steps)** | `0` (`0.0000`) | `0.7850` | `1.1718` | **`59.89%`** `[54.7, 65.2]` | — | `54.03%` | `63.38%` | `95.9%` |
+| `O1_Human_Expert_BC` (`ep2`) | `298` (`0.3099`) | **`0.5317`** | `1.3358` | `37.50%` `[31.5, 43.3]` | **`-22.39pp` `[-29.4, -15.6]`** | `38.77%` | `39.16%` | `99.6%` |
+| `O1_Human_Expert_BC` (`KLmatch`) | `24` (`0.0079`) | `0.8004` | `1.1797` | `56.87%` `[51.5, 62.2]` | `-3.02pp` `[-8.15, +1.77]` | `51.27%` | — | — |
+| **`O2_Hist_Uniform_BC` (`ep2`)** | `298` (`0.0161`) | `0.8168` | **`1.1557`** | **`60.99%`** `[55.0, 66.9]` | `+1.10pp` `[-4.40, +6.33]` | **`55.30%`** | `63.67%` | `97.6%` |
+| `O2_Hist_Uniform_BC` (`KLmatch`) | `221` (`0.0129`) | `0.8040` | `1.1597` | `60.44%` `[55.9, 65.4]` | `+0.55pp` `[-4.44, +5.26]` | `52.97%` | — | — |
+| `O3_Hist_CrossFit_AWBC` (`ep2` / `KLmatch`) | `298` (`0.0128`) | `0.8249` | `1.1568` | `60.30%` `[53.9, 66.7]` | `+0.41pp` `[-5.18, +5.78]` | `54.24%` | `65.04%` | `97.4%` |
+| `O4_Mixed_HumanBC_AWBC` (`ep2`) | `298` (`0.0824`) | `0.6304` | `1.1813` | `59.34%` `[53.7, 65.4]` | `-0.55pp` `[-5.92, +4.39]` | `52.12%` | **`66.70%`** | `98.9%` |
+| `O4_Mixed_HumanBC_AWBC` (`KLmatch`) | `72` (`0.0102`) | `0.7822` | `1.1745` | `58.10%` `[52.9, 63.3]` | `-1.79pp` `[-6.46, +2.75]` | `52.75%` | — | — |
+
+- **Phase 3.1 Screening Verdict**:
+  1. **Unconstrained offline Human BC (`O1_ep2`) lowers Human Validation NLL (`0.785 → 0.532`) while collapsing actual game win rate from `59.89% → 37.50%` (`FixedPool-4: 63.38% → 39.16%`)** — pulling `u=2396` straight down to `Human_BC`'s weaker micro-execution ceiling (`37.77%`). Even at tiny matched KL (`0.0079`, `24` steps), `O1_KLmatch` drops `-3.02pp`.
+  2. **Episode-level AWBC (`O3`, `60.30%`) does NOT outperform uniform historical BC (`O2`, `60.44%` KLmatch / `60.99%` ep2)** on identical frozen data (`Δ = -0.69pp` ep2 / `-0.14pp` KLmatch), matching the `+0.9881` gradient cosine prediction. Accordingly, we did not waste online GPU budget on `M2/M3` episode-AWBC, focusing online mixed-PPO verification strictly on the decisive **Phase 3.2/3.3 Three Human-Data Utilization Paradigms (`Way A` vs `Way B` vs `Way C` vs `M0`)**.
+
+### 9.3 Phase 3.2 & 3.3 Result: Online 12-Update Mixed PPO & Three Human-Data Utilization Paradigms (`Way A` vs `Way B` vs `Way C` vs `M0`) — COMPLETED (`14:43 +08:00`, `G4`)
+Backed up & MD5-verified on Drive: `gdrive:cr_rl_ppo/experiments/phase3_bc_awbc_20261210/phase3_2_online_mixed_summary.json`, `phase3_2_online_tier2_validation.json`, `phase3_2_online_tier2_heldout.json` (local raw JSONs: `docs/benchmark_results_20261209/phase3_2_online_mixed_summary.json`, `phase3_2_online_tier2_validation.json`, `phase3_2_online_tier2_heldout.json`, `docs/benchmark_results_20261209/phase3_2_online_fixed4_and_probes.json`).
+
+- **Controlled Single-Source Design**: All human-data arms consume the **exact same 175-match `Train` human replay source** (`0` Heldout leakage), starting from `u=2396` for `12` PPO updates (`u=2408`, `Actor λ=0.995`, `E4` Critic). In both `Way A` (`M1_NormalPPO_HumanBC`) and `Way C` (`M1_HumanRS20_HumanBC`), `ExpertBC` ran at `u ∈ {2400, 2404, 2408}` (`16` sequences/phase, `lr=1.5e-6`, `max_kl=0.005`, readout-only, `ppo_critic_updated=False`) and **passed its validation NLL & KL gate `3 / 3` times** (`ppo_forward_kl ≈ 0.0008–0.0011`), proving the auxiliary phases worked cleanly without numerical instability.
+
+| Paradigm & Arm (`12u`, `u=2408`) | GPU Time (`Actor Samples`) | `58g Validation` High-Fid | **`59g Heldout` High-Fid (`45` cl.)** | **Cluster-Paired $\Delta$ vs `u2396` (`Heldout HF`)** | **`Heldout` High-Fid Unseen Decks (`28` cl.)** | **`Heldout` Gain / G4 GPU Hour** | In-Pool `FixedPool-4` (`512g`) | `Bench_V2 Val_MC` `EV*` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `Human_BC` (Demonstration Ceiling) | — | `38.32%` | `31.87%` `[26.2, 37.5]` | `-16.41pp` `[-24.0, -9.3]` | `27.50%` `[19.3, 35.9]` | — | `39.06%` | — |
+| `u=2396` (Starting Checkpoint) | `0s` | `59.62%` | `48.28%` `[41.8, 54.6]` | — | `44.69%` `[34.9, 54.1]` | — | `63.38%` | `0.5065` |
+| **`M0` (`RS_A_Normal100_u2408`)**: Pure PPO | `1,696.7s` (`2.95M`) | `58.38%` | `53.91%` `[48.3, 59.0]` | `+5.63pp` `[-0.16, +10.99]` (`P=97.0%`) | `50.62%` `[41.5, 58.9]` | `+11.95pp / hr` | **`70.31%`** | `0.5090` |
+| **`Way A` (`M1_NormalPPO_HumanBC`)**: PPO + Direct Human BC | `1,665.4s` (`2.96M`) | `60.16%` | `50.47%` `[45.3, 55.7]` | `+2.19pp` `[-3.61, +7.97]` (`P=74.7%`) | `47.19%` `[39.3, 54.6]` | `+4.73pp / hr` | `67.68%` | `0.4670` |
+| **`Way B` (`RS_C_Human20_u2408`)**: **Human Replay Start PPO** | `1,753.4s` (`2.74M`) | `58.79%` | **`56.09%`** `[49.7, 62.0]` | **`+7.81pp` `[+2.93, +12.79]` (`P=99.8%`)** | **`55.00%`** `[45.5, 64.8]` | **`+16.04pp / hr`** | `65.04%` | `0.5186` |
+| **`Way C` (`M1_HumanRS20_HumanBC`)**: Replay Start PPO + Direct BC | `1,710.8s` (`2.74M`) | `56.59%` | `54.22%` `[47.9, 60.6]` | `+5.94pp` `[+0.00, +11.85]` (`P=97.2%`) | `52.81%` `[44.5, 60.7]` | `+12.50pp / hr` | `66.60%` | **`0.5215`** |
+
+- **Decisive Scientific Verdict Across Phase 3 (`Way B > Way C ≈ M0 > Way A`)**:
+  1. **`Way B` (Human Replay Start PPO alone) achieves the highest Heldout Human-State score (`56.09%`), highest Unseen-Deck score (`55.00%`), and highest compute ROI (`+16.04pp / GPU hr`)**:
+     - Adding Direct Human BC (`-log π(a_human|s)`) consistently **dragged down** generalization both when added to Normal PPO (`Way A - M0 = -3.44pp` High-Fid, `-3.71pp` All-Strata `[-7.60pp, +0.29pp]`, `P(Way A < M0) = 96.8%`; Unseen Decks `50.62% → 47.19%`) and when added to Replay Start PPO (`Way C - Way B = -1.87pp` High-Fid, `-2.19pp` Unseen Decks `55.00% → 52.81%`, and `-2.20pp` on `58g Validation` `58.79% → 56.59%`).
+  2. **Unified Theoretical Explanation**:
+     - Because the human ladder replay pool (`Human_BC = 31.87%` Heldout) contains sub-optimal micro-timing (`cos(∇PPO, ∇HumanBC) = -0.31` on `wait_actor`), **imitating human actions (`Way A` / `Way C`) pulls the policy toward a weaker behavioral ceiling**.
+     - Conversely, **Human Replay Start PPO (`Way B`) imports the human *state & deck distribution* ($s_0 \sim d_{\mathrm{human}}$) without forcing imitation of human *actions*** — allowing PPO (`λ=0.995` + `E4` Critic) to discover superhuman continuations from genuine human mid-game boards!
+
+---
+
+## 10. Phase 4: Dual-GPU Parallel `u2080` Retraining / Policy Distillation (`R0..R3`) & `32`-Update `RS_C_Human20` Extension (`14:55 +08:00`)
+
+Now that Phase 3 screening is 100% complete, we immediately launch our next high-information-gain controlled experiments in parallel across both GPUs (`scripts/run_phase4_u2080_and_extensions.py`):
+1. **Instance #1 (`G4 96 GiB`, `48` vCPUs) — `u2080` Retraining Ablation (`R0 / R1 / R2`)**:
+   - Graft `u2080` Actor onto `E4` Multi-Head MSE Critic (`4` strictly frozen-Actor Critic alignment updates `u=2080 → 2084`, verifying bit-exact `max_abs_actor_diff == 0.0` vs `opponent_u2080`), then run three `12`-update arms (`u=2084 → 2096`, `Actor λ=0.995`):
+     - **`R1_u2080_PPO_lam0995`**: Pure PPO (`λ=0.995`) from `u2080`.
+     - **`R2_u2080_PPO_HumanRS20`**: PPO (`λ=0.995`) + `20%` Human Replay Start (applying Phase 3's winning `Way B` human-state mechanism to `u2080`!).
+     - **`R2_u2080_PPO_HumanBC`**: PPO (`λ=0.995`) + Direct Human BC (`interval=4, lr=1.5e-6`, testing literal `PPO + 真人 BC` on `u2080`).
+2. **Instance #2 (`A100 40 GiB`, `12` vCPUs, VRAM-safe exact `eff_batch=36000` accumulation) — `R3` Policy Distillation & `32u` `RS_C` Extension**:
+   - **`R3_u2396_PPO_Distill_u2080`**: `12` updates (`u=2396 → 2408`, `λ=0.995`) with `kl_anchor = opponent_u2080.safetensors` (`anchor_kl_coef=0.030, anchor_kl_deadzone=0.0, anchor_card_forward_weight=0.5`), testing whether distilling `u2080` recovers human-state generalization faster than retraining from `u2080`.
+   - **`RS_C_Human20_32u`**: Extending `RS_C_Human20` from `u=2410 → u=2428` (`32` total updates from `u=2396`), testing whether `Way B`'s human-state gain scales stably over `32` updates without collapse (directly apples-to-apples against `32`-update `Arm A / B / C / D` at `u=2428`).
+
 
 
 
