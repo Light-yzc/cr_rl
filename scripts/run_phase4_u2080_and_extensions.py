@@ -25,6 +25,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -895,8 +896,52 @@ def _pull_latest_remote_actor(remote_root: str, arm_name: str, local_dst: Path) 
     return cp.returncode == 0 and local_dst.is_file()
 
 
+def _remote_arm_owned_by_other_vm(remote_root: str, arm_name: str) -> str | None:
+    """Return owning hostname if another VM claimed `arm_name` on Google Drive, else None."""
+    my_host = socket.gethostname()
+    tmp_p = Path(f"/tmp/_owner_check_{arm_name}_{os.getpid()}.json")
+    try:
+        r = subprocess.run(
+            ["rclone", "copyto", f"{remote_root.rstrip('/')}/{arm_name}/_owner_vm.json", str(tmp_p), "--retries", "2"],
+            capture_output=True,
+            text=True,
+        )
+        if r.returncode == 0 and tmp_p.is_file():
+            obj = json.loads(tmp_p.read_text(encoding="utf-8"))
+            owner = str(obj.get("hostname", "")).strip()
+            if owner and owner != my_host:
+                return owner
+    except Exception:
+        pass
+    finally:
+        tmp_p.unlink(missing_ok=True)
+    return None
+
+
+def _claim_remote_arm(remote_root: str, arm_dir: Path, arm_name: str, *, skip_drive: bool = False) -> bool:
+    """Claim `arm_name` on Google Drive for this VM; return False if already claimed by another VM."""
+    if not skip_drive:
+        other = _remote_arm_owned_by_other_vm(remote_root, arm_name)
+        if other:
+            print(f"[Multi-VM Lock] {arm_name} is already owned by VM {other}; skipping on {socket.gethostname()}.", flush=True)
+            return False
+    arm_dir.mkdir(parents=True, exist_ok=True)
+    own_p = arm_dir / "_owner_vm.json"
+    own_p.write_text(json.dumps({
+        "hostname": socket.gethostname(),
+        "arm_name": arm_name,
+        "claimed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }, indent=2) + "\n", encoding="utf-8")
+    if not skip_drive:
+        subprocess.run(
+            ["rclone", "copyto", str(own_p), f"{remote_root.rstrip('/')}/{arm_name}/_owner_vm.json", "--retries", "4"],
+            check=False,
+        )
+    return True
+
+
 def eval_handicap_arm(args: argparse.Namespace) -> int:
-    """Comprehensive evaluation of Handicap Curriculum arm (e.g., HC1@u2096 12u & HC1@u2098 14u, or League_HC@32u):
+    """Comprehensive evaluation of Handicap Curriculum arm (e.g., HC1@u2096 12u & HC1@u2098 14u, or League/RND@32u):
       1. 58g Validation + 59g Heldout v1 + 64g Blind Holdout v2 with CRN-paired match-clustered CIs vs all 10 Phase 4 models.
       2. 1024g FixedPool-4 + 384g PFSP-6 + 10-column tactical probe + budget accounting (actor_training_samples).
       3. +0 / +1 / +2 Level Handicap Stress Test (256 symmetric games per level vs FixedPool-4).
@@ -914,18 +959,36 @@ def eval_handicap_arm(args: argparse.Namespace) -> int:
     manifest_p = work_dir / "drive_manifest.json"
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
 
-    # Collect milestone actors inside arm_dir (e.g., actor_u002096, actor_u002098, ..., actor_export)
-    milestone_specs: list[tuple[str, Path]] = []
-    seen_paths: set[str] = set()
+    if not args.skip_drive and not (arm_dir / "progress.jsonl").is_file():
+        other = _remote_arm_owned_by_other_vm(remote_root, arm_name)
+        if other:
+            print(f"[Handicap Eval] {arm_name} is owned by VM {other} and has no local run dir; skipping duplicate eval.", flush=True)
+            return 0
+
+    # Collect all exported milestone actors inside arm_dir (e.g., actor_u002096 .. actor_u002116)
+    all_milestone_specs: list[tuple[str, Path]] = []
     for act_p in sorted(arm_dir.glob("actor_u*.safetensors")):
         tag = f"{arm_name}_{act_p.stem.replace('actor_', '')}"
-        milestone_specs.append((tag, act_p))
-        seen_paths.add(str(act_p.resolve()))
+        all_milestone_specs.append((tag, act_p))
     exp_p = arm_dir / "actor_export.safetensors"
-    if exp_p.is_file() and not milestone_specs:
-        milestone_specs.append((arm_name, exp_p))
-    assert milestone_specs, f"No exported milestone actors found in {arm_dir}"
-    print(f"[Handicap Eval] Milestones to evaluate: {[n for n, _ in milestone_specs]}", flush=True)
+    if exp_p.is_file() and not all_milestone_specs:
+        all_milestone_specs.append((arm_name, exp_p))
+    assert all_milestone_specs, f"No exported milestone actors found in {arm_dir}"
+
+    # Run fast 10-column tactical probe on EVERY exported milestone (<10s each)
+    all_milestone_probes: dict[str, dict] = {}
+    for m_nm, act_p in all_milestone_specs:
+        all_milestone_probes[m_nm] = abl.raa.run_actor_tactical_probe(act_p)
+
+    # For 32u runs (6 milestones: 12u, 16u, 20u, 24u, 28u, 32u), evaluate canonical [12u, 24u, 32u] trajectory points unless --eval-all-milestones
+    if not getattr(args, "eval_all_milestones", False) and len(all_milestone_specs) > 3:
+        mid_idx = next((i for i, (nm, _) in enumerate(all_milestone_specs) if nm.endswith("u002108")), len(all_milestone_specs) // 2)
+        sel_indices = sorted({0, mid_idx, len(all_milestone_specs) - 1})
+        milestone_specs = [all_milestone_specs[i] for i in sel_indices]
+    else:
+        milestone_specs = list(all_milestone_specs)
+    print(f"[Handicap Eval] All probed milestones ({len(all_milestone_specs)}): {[n for n, _ in all_milestone_specs]}", flush=True)
+    print(f"[Handicap Eval] Full-rollout milestones ({len(milestone_specs)}): {[n for n, _ in milestone_specs]}", flush=True)
 
     # Budget accounting from progress.jsonl
     prog_p = arm_dir / "progress.jsonl"
@@ -1006,7 +1069,7 @@ def eval_handicap_arm(args: argparse.Namespace) -> int:
 
     pool_and_probes: dict[str, dict] = {}
     for m_nm, act_p in milestone_specs:
-        pr = abl.raa.run_actor_tactical_probe(act_p)
+        pr = all_milestone_probes.get(m_nm) or abl.raa.run_actor_tactical_probe(act_p)
         sel_f4 = abl.eval_actor_vs_fixed_pool(act_p, run_dir=eval_view, n_pairs_per_opp=64, seed=abl.SEL_SEED)
         ho_f4 = abl.eval_actor_vs_fixed_pool(act_p, run_dir=eval_view, n_pairs_per_opp=64, seed=abl.HOLDOUT_SEED)
         ood6 = abl.eval_actor_vs_holdout_pool6(act_p, tpl_dir=tpl_dir, n_pairs_per_opp=32, seed=abl.OOD6_SEED)
@@ -1030,7 +1093,12 @@ def eval_handicap_arm(args: argparse.Namespace) -> int:
     r2_rs_p = work_dir / "R2_u2080_PPO_HumanRS20/actor_export.safetensors"
     if r2_rs_p.is_file():
         stress_ckpts.append(("R2_u2080_PPO_HumanRS20", r2_rs_p))
-    stress_ckpts.extend(milestone_specs)
+    stress_milestones = (
+        [milestone_specs[0], milestone_specs[-1]]
+        if (not getattr(args, "eval_all_milestones", False) and len(milestone_specs) > 2)
+        else list(milestone_specs)
+    )
+    stress_ckpts.extend(stress_milestones)
     handicap_stress = run_handicap_stress_test(
         run_dir=eval_view,
         checkpoints=stress_ckpts,
@@ -1059,6 +1127,7 @@ def eval_handicap_arm(args: argparse.Namespace) -> int:
         "arm_name": arm_name,
         "wall_seconds": round(time.perf_counter() - t0, 2),
         "budget_by_update": budget_by_u,
+        "all_milestone_probes": all_milestone_probes,
         "pool_and_probes": pool_and_probes,
         "tier2_human_benchmarks": tier2_results,
         "handicap_stress_test": {
@@ -1188,6 +1257,9 @@ def run_rnd_ablation(args: argparse.Namespace) -> int:
     for rho in ratios:
         pct_tag = f"{int(round(rho * 100)):02d}pct"
         arm_name = f"{args.arm_prefix}_{pct_tag}"
+        arm_dir = work_dir / arm_name
+        if not _claim_remote_arm(remote_root, arm_dir, arm_name, skip_drive=bool(args.skip_drive)):
+            continue
         cmd = [
             sys.executable, "-u", str(crrl_root / "scripts/run_controlled_lambda_ppo_ablation.py"),
             "run-arm",
@@ -1282,8 +1354,14 @@ def eval_exploiter_payoff_matrix(args: argparse.Namespace) -> int:
         ("R2_u2080_PPO_HumanRS20", work_dir / "R2_u2080_PPO_HumanRS20/actor_export.safetensors"),
         ("R2_u2080_PPO_HumanBC", work_dir / "R2_u2080_PPO_HumanBC/actor_export.safetensors"),
         ("HC1_u2080_Handicap", work_dir / "HC1_u2080_20RS_40Eq_35P1_05P2/actor_export.safetensors"),
+        ("LEAGUE_u2080_Exploiters_12u", work_dir / "LEAGUE_u2080_Exploiters_RS20_32u/actor_u002096.safetensors"),
+        ("LEAGUE_u2080_Exploiters_32u", work_dir / "LEAGUE_u2080_Exploiters_RS20_32u/actor_u002116.safetensors"),
     ]
-    targets = [(n, p) for n, p in targets if p.is_file()]
+    only_set = {s.strip() for s in str(getattr(args, "only_targets", "")).split(",") if s.strip()}
+    indexed_targets = [
+        (ti, n, p) for ti, (n, p) in enumerate(targets)
+        if p.is_file() and (not only_set or n in only_set)
+    ]
 
     # Include initialization baselines (Human_BC_FastCycle_Init, R0_u2080_HeavyAir_Init) so paired Exploitation Gain is exact!
     exploiters = [
@@ -1297,7 +1375,7 @@ def eval_exploiter_payoff_matrix(args: argparse.Namespace) -> int:
     exploiters = [(n, p, fd, ff) for n, p, fd, ff in exploiters if p.is_file()]
 
     tmp_env = CrForgeVector(count=1, threads=1, independent=True, decision_ticks=DECISION_TICKS)
-    sample_ck = load_checkpoint(targets[0][1], map_location="cpu", mmap=True)
+    sample_ck = load_checkpoint(indexed_targets[0][2], map_location="cpu", mmap=True)
     sample_m = state_model_from_checkpoint(sample_ck, device=device).eval()
     adapter = CrForgeObservationAdapter(tmp_env.vector.schema, vocabulary_size=int(sample_m.cfg.vocab_size), entity_bucket=0)
     tmp_env.close()
@@ -1313,7 +1391,7 @@ def eval_exploiter_payoff_matrix(args: argparse.Namespace) -> int:
         matrix[ename] = {"full_meta_151decks": {}, "focal_archetype_decks": {}}
         # Pair CRN seeds between Init_* and E* so paired Exploitation Gain CI95 is variance-reduced!
         seed_grp = ei // 2
-        for ti, (tname, tp) in enumerate(targets):
+        for ti, tname, tp in indexed_targets:
             tck = load_checkpoint(tp, map_location="cpu", mmap=True)
             tmod = state_model_from_checkpoint(tck, device=device).eval()
             del tck
@@ -1343,7 +1421,7 @@ def eval_exploiter_payoff_matrix(args: argparse.Namespace) -> int:
         ("E2_u2080_vs_ArmB_HeavyAir", "Init_u2080_HeavyAir", "meta"),
         ("E3_HumanBC_vs_u2080_AllMeta", "Init_HumanBC_AllMeta", "meta"),
     ]:
-        for tname, _ in targets:
+        for _, tname, _ in indexed_targets:
             if (exp_nm, tname, mode) in pair_cache and (init_nm, tname, mode) in pair_cache:
                 paired_gains[f"{exp_nm}_minus_{init_nm}_vs_{tname}_{mode}"] = v20e._paired_bootstrap_delta(
                     pair_cache[(exp_nm, tname, mode)],
@@ -1351,7 +1429,8 @@ def eval_exploiter_payoff_matrix(args: argparse.Namespace) -> int:
                     seed=20269555,
                 )
 
-    out_p = work_dir / "phase4_exploiter_payoff_matrix.json"
+    out_fn = str(getattr(args, "out_name", "phase4_exploiter_payoff_matrix.json")).strip() or "phase4_exploiter_payoff_matrix.json"
+    out_p = work_dir / out_fn
     out_p.write_text(json.dumps({
         "n_pairs_per_cell": n_pairs,
         "games_per_cell": 2 * n_pairs,
@@ -1360,7 +1439,7 @@ def eval_exploiter_payoff_matrix(args: argparse.Namespace) -> int:
         "paired_exploitation_gains_vs_init": paired_gains,
     }, indent=2) + "\n", encoding="utf-8")
     if not args.skip_drive:
-        abl.rclone_upload_verified(out_p, f"{remote_root}/phase4_exploiter_payoff_matrix.json", manifest_path=manifest_p)
+        abl.rclone_upload_verified(out_p, f"{remote_root}/{out_fn}", manifest_path=manifest_p)
     print("[Phase 4 Exploiter Payoff Matrix] Saved:", out_p, flush=True)
     return 0
 
@@ -1414,6 +1493,7 @@ def main() -> int:
 
     p_ehc = sub.add_parser("eval-handicap-arm")
     p_ehc.add_argument("--arm-name", type=str, default="HC1_u2080_20RS_40Eq_35P1_05P2")
+    p_ehc.add_argument("--eval-all-milestones", action="store_true")
     p_ehc.add_argument("--remote-root", type=str, default=DEFAULT_REMOTE)
     p_ehc.add_argument("--skip-drive", action="store_true")
 
@@ -1444,6 +1524,8 @@ def main() -> int:
 
     p_pm = sub.add_parser("eval-payoff-matrix")
     p_pm.add_argument("--n-pairs", type=int, default=64)
+    p_pm.add_argument("--only-targets", type=str, default="")
+    p_pm.add_argument("--out-name", type=str, default="phase4_exploiter_payoff_matrix.json")
     p_pm.add_argument("--remote-root", type=str, default=DEFAULT_REMOTE)
     p_pm.add_argument("--skip-drive", action="store_true")
 
