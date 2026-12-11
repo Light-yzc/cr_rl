@@ -121,9 +121,9 @@ def test_sparse_placement_parity_and_critic_gc_flag():
     # Only 2 out of 16 frames are PLAY frames (87.5% WAIT sparsity, matching production ~84% WAIT)
     mask = torch.zeros(bsz, 2307, dtype=torch.bool)
     mask[:, 0] = True
-    mask[3, 3 + 0 * 576 : 3 + 0 * 576 + 40] = True
-    mask[11, 3 + 2 * 576 : 3 + 2 * 576 + 60] = True
-    mask[11, 3 + 3 * 576 : 3 + 3 * 576 + 20] = True
+    mask[3, 1 + 0 * 576 : 1 + 0 * 576 + 40] = True
+    mask[11, 1 + 2 * 576 : 1 + 2 * 576 + 60] = True
+    mask[11, 1 + 3 * 576 : 1 + 3 * 576 + 20] = True
 
     # Compare sparse unique-row SpatialResidual against dense all-row projection (with non-zero output conv)
     sr = lp.decoder.spatial
@@ -131,7 +131,7 @@ def test_sparse_placement_parity_and_critic_gc_flag():
         sr.output.weight.normal_(0.0, 0.25)
         sr.output.bias.fill_(0.1)
     card_feat = torch.randn(bsz, 4, mod.cfg.entity_dim)
-    legal_slots = mask[:, 3:].reshape(bsz, 4, 576).any(dim=-1)
+    legal_slots = mask[:, 1:2305].reshape(bsz, 4, 576).any(dim=-1)
     sparse_out = sr.legal_residual_logits(g, ent, emask, card_feat, xy, legal_slots)
     dense_out = torch.stack(
         [sr.residual_logits(g, ent, emask, card_feat, torch.full((bsz,), s, dtype=torch.long), xy) for s in range(4)],
@@ -150,6 +150,50 @@ def test_sparse_placement_parity_and_critic_gc_flag():
     assert critic.gradient_checkpointing is False
     critic.set_unfreeze_top_backbone_for_multi_head(top_temporal_layers=4, gradient_checkpointing=True)
     assert critic.gradient_checkpointing is True
+
+    # Also test `forward_state` vs `forward_state_compact` forward + backward gradient parity!
+    import copy
+    import torch.nn.functional as F
+    sml_mod, _ = build_downsized_actor(t_ckpt, tier="small_17m", device="cpu")
+    mod_a = sml_mod.train()
+    mod_b = copy.deepcopy(mod_a).train()
+    B, T = 2, 8
+    h_in = torch.zeros((B, T, mod_a.cfg.header_dim), dtype=torch.float32)
+    e_in = torch.randn((B, T, 12, mod_a.cfg.entity_feature_dim)) * 0.2
+    em_in = torch.ones((B, T, 12), dtype=torch.bool)
+    leg_in = torch.zeros((B, T, mod_a.cfg.action_count), dtype=torch.bool)
+    leg_in[:, :, 0] = True
+    leg_in[:, ::4, 1:41] = True
+    hand_in = torch.tensor([12, 27, 45, 88], dtype=torch.long).view(1, 1, 4).expand(B, T, 4).contiguous()
+    tm_in = torch.ones((B, T), dtype=torch.bool)
+    sampled_act = torch.zeros((B, T), dtype=torch.long)
+    sampled_act[:, ::4] = 15
+
+    lp_full, _, _ = mod_a.forward_state(
+        h_in, e_in, em_in, leg_in, state=mod_a.initial_state(B, device="cpu"),
+        hand_card_ids=hand_in, time_mask=tm_in, compute_value=False,
+    )
+    chosen_full = lp_full.gather(-1, sampled_act.unsqueeze(-1)).squeeze(-1)
+    (-chosen_full.mean()).backward()
+
+    play_mask = (sampled_act >= 1) & (sampled_act < 2305) & tm_in
+    play_slots = torch.div((sampled_act - 1).clamp_min(0), 576, rounding_mode="floor").clamp(0, 3)
+    card_idx = torch.where(sampled_act == 0, torch.zeros_like(sampled_act), play_slots + 1)
+    card_lp, _, play_tile_lp, _, _, _ = mod_b.forward_state_compact(
+        h_in, e_in, em_in, leg_in, state=mod_b.initial_state(B, device="cpu"),
+        hand_card_ids=hand_in, time_mask=tm_in, compute_value=False,
+        play_mask=play_mask, play_slots=play_slots,
+    )
+    chosen_comp = card_lp.gather(-1, card_idx.unsqueeze(-1)).squeeze(-1)
+    play_tiles = ((sampled_act - 1) % 576)[play_mask]
+    chosen_comp = chosen_comp.clone()
+    chosen_comp[play_mask] = chosen_comp[play_mask] + play_tile_lp.gather(-1, play_tiles.unsqueeze(-1)).squeeze(-1)
+    (-chosen_comp.mean()).backward()
+
+    assert float((chosen_full - chosen_comp).abs().max().item()) < 1e-4
+    ga = torch.cat([p.grad.detach().flatten() for p in mod_a.parameters() if p.grad is not None])
+    gb = torch.cat([p.grad.detach().flatten() for p in mod_b.parameters() if p.grad is not None])
+    assert float(F.cosine_similarity(ga.unsqueeze(0), gb.unsqueeze(0)).item()) > 0.99999
 
 
 def test_rnd_cross_gen_memory_schedule_and_tactical_coverage():

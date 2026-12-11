@@ -338,8 +338,8 @@ def compute_policy_board_distributions(
     probs = torch.where(mask_t, lp.exp(), torch.zeros_like(lp))
     probs = probs / probs.sum(dim=-1, keepdim=True).clamp_min(1e-12)
 
-    p_wait = probs[:, 0:1] + probs[:, 1:3].sum(dim=-1, keepdim=True)
-    p_cards = probs[:, 3:].reshape(bsz, 4, 576).sum(dim=-1)  # [B, 4]
+    p_wait = probs[:, 0:1] + probs[:, 2305:2307].sum(dim=-1, keepdim=True)
+    p_cards = probs[:, 1:2305].reshape(bsz, 4, 576).sum(dim=-1)  # [B, 4]
     card5 = torch.cat([p_wait, p_cards], dim=-1)
     card5 = card5 / card5.sum(dim=-1, keepdim=True).clamp_min(1e-12)
 
@@ -636,9 +636,9 @@ def run_numerical_parity_and_pipeline_benchmark(args: argparse.Namespace) -> int
     em_in[:, :, 14:] = False
     leg_in = torch.zeros((B, T, mod_a.cfg.action_count), dtype=torch.bool, device=device)
     leg_in[:, :, 0] = True
-    # ~16.7% PLAY frames matching real matches
-    leg_in[:, ::6, 3 : 3 + 120] = True
-    leg_in[:, 3::12, 3 + 576 : 3 + 576 + 80] = True
+    # ~16.7% PLAY frames matching real matches (indices 1..2304 are 4x576 card placement tiles)
+    leg_in[:, ::6, 1 : 1 + 120] = True
+    leg_in[:, 3::12, 1 + 576 : 1 + 576 + 80] = True
     hand_in = torch.tensor([12, 27, 45, 88], dtype=torch.long, device=device).view(1, 1, 4).expand(B, T, 4).contiguous()
     tm_in = torch.ones((B, T), dtype=torch.bool, device=device)
 
@@ -664,13 +664,26 @@ def run_numerical_parity_and_pipeline_benchmark(args: argparse.Namespace) -> int
     loss_full.backward()
 
     mod_b.zero_grad(set_to_none=True)
+    play_mask = (sampled_act >= 1) & (sampled_act < 2305) & tm_in
+    play_slots = torch.div((sampled_act - 1).clamp_min(0), 576, rounding_mode="floor").clamp(0, 3)
+    card_idx = torch.where(
+        sampled_act == 0,
+        torch.zeros_like(sampled_act),
+        torch.where(sampled_act >= 2305, sampled_act - 2300, play_slots + 1),
+    )
     with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
-        comp_out, mem_comp = mod_b.forward_state_compact(
-            h_in, e_in, em_in, leg_in, sampled_act,
+        card_logp, _, play_tile_logp, _, _, mem_comp = mod_b.forward_state_compact(
+            h_in, e_in, em_in, leg_in,
             state=mod_b.initial_state(B, device=device),
             hand_card_ids=hand_in, time_mask=tm_in, compute_value=False,
+            play_mask=play_mask, play_slots=play_slots,
         )
-        chosen_lp_comp = comp_out["action_log_prob"]
+        chosen_lp_comp = card_logp.gather(-1, card_idx.unsqueeze(-1)).squeeze(-1)
+        if play_mask.any():
+            play_tiles = ((sampled_act - 1) % 576)[play_mask]
+            tile_chosen = play_tile_logp.gather(-1, play_tiles.unsqueeze(-1)).squeeze(-1)
+            chosen_lp_comp = chosen_lp_comp.clone()
+            chosen_lp_comp[play_mask] = chosen_lp_comp[play_mask] + tile_chosen
         loss_comp = -(chosen_lp_comp.float().mean())
     loss_comp.backward()
 
