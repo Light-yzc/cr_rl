@@ -340,8 +340,8 @@ def _build_locked_reference_boards_cuda(
                 dones = env.dones.astype(bool)
                 if dones.any():
                     d_idx = torch.as_tensor(np.flatnonzero(dones), dtype=torch.long, device=device)
-                    r0.reset_rows(d_idx)
-                    r1.reset_rows(d_idx)
+                    r0.reset_lanes(d_idx)
+                    r1.reset_lanes(d_idx)
     finally:
         env.close()
 
@@ -1600,7 +1600,13 @@ def run_exploiter_rnd_ablation(args: argparse.Namespace) -> int:
 
     out_p = work_dir / "exploiter_rnd_ablation_results.json"
     out_p.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
-    if not args.skip_drive:
+    if only_set:
+        tag = "_".join(sorted(only_set))[:80]
+        part_p = work_dir / f"exploiter_rnd_ablation_part_{tag}.json"
+        part_p.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+        if not args.skip_drive:
+            abl.rclone_upload_verified(part_p, f"{remote_root}/{part_p.name}", manifest_path=work_dir / "drive_manifest.json")
+    elif not args.skip_drive:
         abl.rclone_upload_verified(out_p, f"{remote_root}/{out_p.name}", manifest_path=work_dir / "drive_manifest.json")
     print(f"[Pillar II] Saved Exploiter RND ablation -> {out_p}", flush=True)
     return 0
