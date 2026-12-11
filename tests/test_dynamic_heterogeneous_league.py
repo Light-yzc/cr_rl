@@ -403,3 +403,34 @@ def test_orchestrator_archetypes_jsd_and_monopoly_audit():
         assert aud["overall_specialist_compliance_rate"] == 1.0
         assert aud["monopoly_free"] is True
 
+    # Verify milestone guardrail & 6-Gate Long-Run Entry Audit
+    cyc_rec = {
+        "main_throughput_and_health": {
+            "mean_sec_per_update": 115.0,
+            "critic_health": {"mean_slope": 0.98, "last_card_entropy": 0.31, "last_play_frac": 0.16},
+        },
+        "sampling_audit": {"monopoly_free": True},
+        "probe": {"summary": {"giant_open_prob": 0.44}},
+        "dev_eval_summary": {
+            "val_58g": {"overall_score": 0.635},
+            "heldout_v1_59g": {"overall_score": 0.602},
+            "blind_v2_dev_64g": {"overall_score": 0.618},
+        },
+        "exploiters_trained": [
+            {
+                "pure_external_attack_metrics": {
+                    "specialist_vs_151meta": {"exploiter_score_vs_main": 0.44},
+                    "focal_mirror": {"exploiter_score_vs_main": 0.53},
+                },
+                "three_criteria_gate": {"admitted": True},
+            }
+        ],
+    }
+    guard = dhl.evaluate_milestone_guardrail(cyc_rec, {"val_58g": 0.620, "heldout_v1_59g": 0.590, "blind_v2_dev_64g": 0.605})
+    assert guard["all_healthy"] is True
+    cyc_rec["guardrail"] = guard
+
+    gates = dhl.evaluate_six_longrun_entry_gates({"cycles": [cyc_rec, cyc_rec, cyc_rec, cyc_rec]}, plain_ppo_dev_score=0.610)
+    assert gates["ready_for_production_long_run"] is True
+
+

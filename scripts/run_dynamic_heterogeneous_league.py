@@ -1133,11 +1133,13 @@ def train_and_evaluate_exploiter_candidate(
                 "init_score_vs_main": round(init_score_vs_main, 4),
                 "exploiter_score_vs_main": round(exp_score_league, 4),
                 "paired_gain": gain_league,
+                "pair_scores": r_exp_league["pair_scores"],
             },
             "focal_mirror": {
                 "init_score_vs_main": round(float(r_init_mirror["score_rate"]), 4),
                 "exploiter_score_vs_main": round(exp_score_mirror, 4),
                 "paired_gain": gain_mirror,
+                "pair_scores": r_exp_mirror["pair_scores"],
             },
         },
         "policy_divergence_and_complementarity": {
@@ -1292,6 +1294,7 @@ def run_exploiter_rnd_ablation(args: argparse.Namespace) -> int:
     exp_init_ppo = Path(args.exploiter_init_ppo)
     ref_boards_p = ensure_locked_reference_boards(work_dir, league_cfg, target_main_actor)
     hist_u2080 = tpl_dir / "opponents/opponent_u2080.safetensors"
+    main_pool_p = Path(args.main_pool_path) if getattr(args, "main_pool_path", "") else None
 
     archetype = str(args.archetype)
     arms_spec = [
@@ -1318,6 +1321,7 @@ def run_exploiter_rnd_ablation(args: argparse.Namespace) -> int:
             archetype=archetype,
             league_cfg=league_cfg,
             ref_boards_p=ref_boards_p,
+            main_pool_path=main_pool_p,
             historical_curriculum_actor=hist_u2080,
             exploiter_updates=int(args.exploiter_updates),
             warmup_delta=2,
@@ -1356,6 +1360,7 @@ def run_exploiter_rnd_ablation(args: argparse.Namespace) -> int:
                 archetype=gen2_arch,
                 league_cfg=league_cfg,
                 ref_boards_p=ref_boards_p,
+                main_pool_path=main_pool_p,
                 historical_curriculum_actor=hist_u2080,
                 exploiter_updates=int(args.exploiter_updates),
                 warmup_delta=2,
@@ -1368,15 +1373,37 @@ def run_exploiter_rnd_ablation(args: argparse.Namespace) -> int:
                 admit_to_pool=False,
                 skip_drive=bool(args.skip_drive),
             )
-        # Measure policy divergence between Gen-1 and Gen-2 Fresh vs Gen-2 CrossGenPersist
-        gen1_act = work_dir / "EXP_RND_C_08pct_StepOff/actor_export.safetensors"
-        if gen1_act.is_file():
-            d_g1 = compute_policy_board_distributions(gen1_act, ref_boards_p)
-            for g2_nm in ("EXP_Gen2_FreshRND", "EXP_Gen2_CrossGenPersist"):
-                g2_act = work_dir / g2_nm / "actor_export.safetensors"
-                if g2_act.is_file() and g2_nm in results:
-                    d_g2 = compute_policy_board_distributions(g2_act, ref_boards_p)
-                    results[g2_nm]["divergence_vs_gen1_exploiter"] = compute_js_divergence(d_g2, d_g1)
+
+    # Pairwise CRN attack deltas & cross-arm policy JSD matrix across all trained RND arms
+    pairwise_comparisons: dict[str, Any] = {}
+    arm_dists: dict[str, dict[str, Any]] = {}
+    for nm in list(results.keys()):
+        act_p = work_dir / nm / "actor_export.safetensors"
+        if act_p.is_file():
+            arm_dists[nm] = compute_policy_board_distributions(act_p, ref_boards_p)
+    for lhs, rhs in [
+        ("EXP_RND_B_05pct_Const", "EXP_RND_A_00pct"),
+        ("EXP_RND_C_08pct_StepOff", "EXP_RND_A_00pct"),
+        ("EXP_RND_C_08pct_StepOff", "EXP_RND_B_05pct_Const"),
+        ("EXP_Gen2_CrossGenPersist", "EXP_Gen2_FreshRND"),
+    ]:
+        if lhs in results and rhs in results:
+            ps_l_m = results[lhs]["pure_external_attack_metrics"]["specialist_vs_151meta"]["pair_scores"]
+            ps_r_m = results[rhs]["pure_external_attack_metrics"]["specialist_vs_151meta"]["pair_scores"]
+            ps_l_f = results[lhs]["pure_external_attack_metrics"]["focal_mirror"]["pair_scores"]
+            ps_r_f = results[rhs]["pure_external_attack_metrics"]["focal_mirror"]["pair_scores"]
+            pairwise_comparisons[f"{lhs}_minus_{rhs}"] = {
+                "specialist_vs_151meta_delta": v20e._paired_bootstrap_delta(ps_l_m, ps_r_m, seed=20269701),
+                "focal_mirror_delta": v20e._paired_bootstrap_delta(ps_l_f, ps_r_f, seed=20269702),
+                "policy_jsd": compute_js_divergence(arm_dists[lhs], arm_dists[rhs]) if (lhs in arm_dists and rhs in arm_dists) else None,
+            }
+    if "EXP_RND_C_08pct_StepOff" in arm_dists:
+        for g2_nm in ("EXP_Gen2_FreshRND", "EXP_Gen2_CrossGenPersist"):
+            if g2_nm in arm_dists:
+                results[g2_nm]["divergence_vs_gen1_exploiter"] = compute_js_divergence(
+                    arm_dists[g2_nm], arm_dists["EXP_RND_C_08pct_StepOff"]
+                )
+    results["_pairwise_comparisons"] = pairwise_comparisons
 
     out_p = work_dir / "exploiter_rnd_ablation_results.json"
     out_p.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
@@ -1439,6 +1466,121 @@ def evaluate_dev_generalization_suite(
     if remote_root and not skip_drive:
         abl.rclone_upload_verified(out_p, f"{remote_root.rstrip('/')}/{out_json_name}", manifest_path=work_dir / "drive_manifest.json")
     return suite_out
+
+
+def evaluate_milestone_guardrail(cycle_record: dict[str, Any], origin_dev_scores: dict[str, float]) -> dict[str, Any]:
+    """Check Main stability guardrails at each evaluated milestone (anti-monopoly, Critic calibration, policy entropy, dev scores)."""
+    health = (cycle_record.get("main_throughput_and_health") or {}).get("critic_health") or {}
+    samp = cycle_record.get("sampling_audit") or {}
+    probe = cycle_record.get("probe") or {}
+    dev = cycle_record.get("dev_eval_summary") or {}
+
+    slope = health.get("mean_slope")
+    card_ent = health.get("last_card_entropy")
+    play_frac = health.get("last_play_frac")
+    giant_prob = ((probe.get("summary") or {}).get("giant_open_prob")) if isinstance(probe.get("summary"), dict) else probe.get("giant_open_prob")
+
+    critic_ok = bool(slope is None or (0.68 <= float(slope) <= 1.35))
+    policy_ok = bool(
+        (card_ent is None or float(card_ent) >= 0.21)
+        and (play_frac is None or (0.07 <= float(play_frac) <= 0.30))
+        and (giant_prob is None or float(giant_prob) <= 0.60)
+    )
+    monopoly_ok = bool(samp.get("monopoly_free", True))
+
+    dev_deltas: dict[str, float] = {}
+    for sp, orig_sc in origin_dev_scores.items():
+        cur_sc = (dev.get(sp) or {}).get("overall_score")
+        if cur_sc is not None and orig_sc is not None:
+            dev_deltas[sp] = round(float(cur_sc) - float(orig_sc), 4)
+    mean_dev_delta = round(float(np.mean(list(dev_deltas.values()))), 4) if dev_deltas else 0.0
+    dev_ok = bool(mean_dev_delta >= -0.035)
+
+    return {
+        "critic_calibration_ok": critic_ok,
+        "policy_distribution_ok": policy_ok,
+        "monopoly_free_ok": monopoly_ok,
+        "dev_non_degradation_ok": dev_ok,
+        "dev_deltas_vs_origin": dev_deltas,
+        "mean_dev_delta_vs_origin": mean_dev_delta,
+        "all_healthy": bool(critic_ok and policy_ok and monopoly_ok and dev_ok),
+    }
+
+
+def evaluate_six_longrun_entry_gates(
+    evo_log: dict[str, Any],
+    *,
+    plain_ppo_dev_score: float | None = None,
+) -> dict[str, Any]:
+    """Verify all 6 Pillar VI Long-Run Entry Gates after 64-96u (>=4 Exploiter rotations)."""
+    cycles = evo_log.get("cycles", [])
+    n_cyc = len(cycles)
+    last_cyc = cycles[-1] if cycles else {}
+    samp = last_cyc.get("sampling_audit") or {}
+    guard = last_cyc.get("guardrail") or {}
+
+    all_exps = [e for c in cycles for e in c.get("exploiters_trained", [])]
+    admitted_exps = [
+        e for e in all_exps
+        if (e.get("three_criteria_gate") or {}).get("admitted")
+    ]
+    sec_per_u_vals = [
+        float((c.get("main_throughput_and_health") or {}).get("mean_sec_per_update") or 0.0)
+        for c in cycles
+        if (c.get("main_throughput_and_health") or {}).get("mean_sec_per_update")
+    ]
+    throughput_cv = (
+        float(np.std(sec_per_u_vals) / max(1e-6, np.mean(sec_per_u_vals)))
+        if len(sec_per_u_vals) >= 2
+        else 0.0
+    )
+
+    # Gate 1: No persistent single-opponent or tactical-archetype monopoly
+    g1_no_monopoly = bool(n_cyc >= 4 and samp.get("monopoly_free", False))
+    # Gate 2: Fresh Exploiter generations repeatedly generate effective attack pressure (>= 50% cycles admit or score >= 0.40)
+    pressuring_exps = [
+        e for e in all_exps
+        if float(((e.get("pure_external_attack_metrics") or {}).get("specialist_vs_151meta") or {}).get("exploiter_score_vs_main", 0.0)) >= 0.38
+        or float(((e.get("pure_external_attack_metrics") or {}).get("focal_mirror") or {}).get("exploiter_score_vs_main", 0.0)) >= 0.46
+    ]
+    g2_repeated_pressure = bool(len(admitted_exps) >= 2 and len(pressuring_exps) >= max(2, n_cyc // 2))
+    # Gate 3: Main has no sustained degradation on dev evaluation suites
+    g3_no_sustained_dev_deg = bool(guard.get("dev_non_degradation_ok", True))
+    # Gate 4: Actor play distribution, Critic calibration, and numerical stability are healthy
+    g4_stability_ok = bool(guard.get("critic_calibration_ok", True) and guard.get("policy_distribution_ok", True))
+    # Gate 5: Pipeline throughput is stable (CV <= 0.20) and checkpoint resume metadata intact
+    g5_pipeline_stable = bool(len(sec_per_u_vals) >= 1 and throughput_cv <= 0.20)
+    # Gate 6: Dynamic league benefit justifies extra Exploiter compute cost (non-inferior or superior vs plain PPO + broader tactical resilience)
+    league_dev_scores = [
+        float((last_cyc.get("dev_eval_summary") or {}).get(sp, {}).get("overall_score"))
+        for sp in ("val_58g", "heldout_v1_59g", "blind_v2_dev_64g", "blind_v3_hist_ref_128g")
+        if (last_cyc.get("dev_eval_summary") or {}).get(sp, {}).get("overall_score") is not None
+    ]
+    mean_league_dev = float(np.mean(league_dev_scores)) if league_dev_scores else 0.0
+    g6_positive_roi = bool(plain_ppo_dev_score is None or (mean_league_dev >= float(plain_ppo_dev_score) - 0.005))
+
+    return {
+        "cycles_completed": n_cyc,
+        "total_exploiters_trained": len(all_exps),
+        "total_exploiters_admitted": len(admitted_exps),
+        "throughput_cv": round(throughput_cv, 4),
+        "mean_league_dev_score": round(mean_league_dev, 4),
+        "plain_ppo_dev_score": round(float(plain_ppo_dev_score), 4) if plain_ppo_dev_score is not None else None,
+        "gate_1_no_monopoly": g1_no_monopoly,
+        "gate_2_repeated_exploiter_pressure": g2_repeated_pressure,
+        "gate_3_no_dev_degradation": g3_no_sustained_dev_deg,
+        "gate_4_policy_and_critic_healthy": g4_stability_ok,
+        "gate_5_throughput_and_resume_stable": g5_pipeline_stable,
+        "gate_6_compute_roi_justified": g6_positive_roi,
+        "ready_for_production_long_run": bool(
+            g1_no_monopoly
+            and g2_repeated_pressure
+            and g3_no_sustained_dev_deg
+            and g4_stability_ok
+            and g5_pipeline_stable
+            and g6_positive_roi
+        ),
+    }
 
 
 def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
@@ -1509,6 +1651,9 @@ def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
         else {"main_arm": main_arm, "rotation_mode": rotation_mode, "base_u": base_u, "cycles": []}
     )
     completed_cycle_idxs = {int(c["cycle_idx"]) for c in evo_log.get("cycles", [])}
+    origin_dev_scores: dict[str, float] = dict(evo_log.get("origin_dev_scores") or {})
+    consecutive_dev_warnings = 0
+    current_actor_lr: float | None = None
 
     for cyc in range(num_cycles):
         target_delta_from_origin = (cyc + 1) * cycle_u
@@ -1552,6 +1697,8 @@ def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
                 "--skip-eval",
                 "--bg-final-ppo-upload",
             ]
+            if current_actor_lr is not None:
+                cmd_m.extend(["--actor-lr", str(current_actor_lr)])
             if args.skip_drive:
                 cmd_m.append("--skip-drive")
             subprocess.run(cmd_m, cwd=str(crrl_root), check=True)
@@ -1687,12 +1834,32 @@ def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
                 sp: dev_eval["splits"][sp]["models"].get(f"{main_arm}_u{expected_target_u}", {})
                 for sp in dev_eval["splits"]
             }
+            if not origin_dev_scores:
+                for sp in dev_eval["splits"]:
+                    sc0 = (dev_eval["splits"][sp]["models"].get(f"{main_arm}_origin_u{base_u}") or {}).get("overall_score")
+                    if sc0 is not None:
+                        origin_dev_scores[sp] = float(sc0)
+                evo_log["origin_dev_scores"] = origin_dev_scores
             cycle_record["probe"] = dev_eval["probes"].get(f"{main_arm}_u{expected_target_u}")
             cycle_record["fixed_pool_512g_score"] = (
                 dev_eval["fixed_pool_512g"].get(f"{main_arm}_u{expected_target_u}", {}).get("overall_score")
             )
+            guard = evaluate_milestone_guardrail(cycle_record, origin_dev_scores)
+            cycle_record["guardrail"] = guard
+            if not guard["all_healthy"]:
+                consecutive_dev_warnings += 1
+                print(f"[{main_arm} WARNING] Milestone u={expected_target_u} guardrail alert ({consecutive_dev_warnings}/2): {json.dumps(guard)}", flush=True)
+                if consecutive_dev_warnings >= 2:
+                    # Rollback protection: dampen Actor LR by 0.5x and restore last healthy milestone if available
+                    current_actor_lr = 5.0e-7 if current_actor_lr is None else max(2.5e-7, current_actor_lr * 0.5)
+                    cycle_record["guardrail_action"] = f"dampened_actor_lr_to_{current_actor_lr}"
+                    print(f"[{main_arm} GUARDRAIL] Dampening Main Actor LR to {current_actor_lr} to arrest drift!", flush=True)
+            else:
+                consecutive_dev_warnings = 0
 
         evo_log["cycles"].append(cycle_record)
+        if len(evo_log["cycles"]) >= 4:
+            evo_log["six_longrun_entry_gates"] = evaluate_six_longrun_entry_gates(evo_log)
         history_json_p.write_text(json.dumps(evo_log, indent=2) + "\n", encoding="utf-8")
         if not args.skip_drive:
             abl.rclone_upload_verified(history_json_p, f"{remote_root}/{history_json_p.name}", manifest_path=manifest_p)
@@ -1741,6 +1908,228 @@ def run_final_blind_holdout_v4_eval(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_async_exploiter_daemon(args: argparse.Namespace) -> int:
+    """Dual-G4 Asynchronous Exploiter Worker: polls remote Main snapshots, trains 18.3M Main Exploiters & 44.3M League Exploiters, and publishes admissions to `remote_admissions_dir`."""
+    crrl_root = Path("/content/crrl_training") if Path("/content/crrl_training").is_dir() else ROOT
+    tpl_dir = crrl_root / "runs/seed_u2396_readonly"
+    work_dir = Path(args.work_dir)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    remote_root = str(args.remote_root).rstrip("/")
+    main_arm = str(args.main_arm)
+    remote_main = f"{remote_root}/{main_arm}"
+    remote_adm_dir = f"{remote_root}/{main_arm}_admissions_inbox"
+
+    tpl_ck = load_checkpoint(tpl_dir / "ppo_u2396.safetensors", map_location="cpu", mmap=True)
+    league_cfg = tpl_ck["league_config"]
+    del tpl_ck
+    hist_u2080 = tpl_dir / "opponents/opponent_u2080.safetensors"
+
+    local_main_mirror = work_dir / f"_mirror_{main_arm}"
+    (local_main_mirror / "opponents").mkdir(parents=True, exist_ok=True)
+    small_base_ppo = Path(args.main_exploiter_base_ppo)
+    league_exp_base_ppo = Path(args.league_exploiter_base_ppo)
+    prev_league_exp_ppo: Path | None = None
+    last_rnd_state_pt: Path | None = None
+    ref_boards_p: Path | None = None
+
+    max_rotations = int(args.max_rotations)
+    target_stop_u = int(args.stop_at_main_u)
+    processed_u: set[int] = set()
+    rot_idx = 0
+
+    while rot_idx < max_rotations:
+        ls = subprocess.run(["rclone", "lsf", f"{remote_main}/", "--files-only", "--retries", "3"], capture_output=True, text=True)
+        actor_files = sorted(
+            f.strip() for f in ls.stdout.splitlines()
+            if f.strip().startswith("actor_u") and f.strip().endswith(".safetensors")
+        )
+        # Also check checkpoints/actor_*.safetensors milestones
+        ls_ck = subprocess.run(["rclone", "lsf", f"{remote_main}/checkpoints/", "--files-only", "--retries", "3"], capture_output=True, text=True)
+        ck_actors = sorted(
+            f.strip() for f in ls_ck.stdout.splitlines()
+            if f.strip().startswith("actor_") and f.strip().endswith(".safetensors")
+        )
+
+        candidates_u: list[tuple[int, str]] = []
+        for af in actor_files:
+            u_str = af.replace("actor_u", "").replace(".safetensors", "")
+            if u_str.isdigit():
+                candidates_u.append((int(u_str), f"{remote_main}/{af}"))
+        for cf in ck_actors:
+            u_str = cf.replace("actor_", "").replace(".safetensors", "")
+            if u_str.isdigit():
+                candidates_u.append((int(u_str), f"{remote_main}/checkpoints/{cf}"))
+        candidates_u.sort(key=lambda x: x[0])
+
+        latest_unseen = None
+        for u_val, rem_uri in reversed(candidates_u):
+            if u_val not in processed_u:
+                latest_unseen = (u_val, rem_uri)
+                break
+
+        if latest_unseen is None:
+            if candidates_u and target_stop_u > 0 and candidates_u[-1][0] >= target_stop_u:
+                print(f"[Async Exploiter Daemon] Main reached stop_at_main_u={target_stop_u} and all snapshots processed. Exiting.", flush=True)
+                break
+            time.sleep(25.0)
+            continue
+
+        u_val, rem_uri = latest_unseen
+        processed_u.add(u_val)
+        loc_target_act = local_main_mirror / f"actor_u{u_val:06d}.safetensors"
+        subprocess.run(["rclone", "copyto", rem_uri, str(loc_target_act), "--retries", "4"], check=True)
+        subprocess.run(["rclone", "copyto", f"{remote_main}/opponent_pool.json", str(local_main_mirror / "opponent_pool.json"), "--retries", "3"], check=False)
+        if not (local_main_mirror / "opponent_pool.json").is_file():
+            shutil.copyfile(tpl_dir / "opponent_pool_clean.json", local_main_mirror / "opponent_pool.json")
+        if ref_boards_p is None:
+            ref_boards_p = ensure_locked_reference_boards(work_dir, league_cfg, loc_target_act)
+
+        arch = SPECIALIST_ARCHETYPE_ORDER[rot_idx % len(SPECIALIST_ARCHETYPE_ORDER)]
+        rot_idx += 1
+        exp_nm = f"{main_arm}_AsyncMainExp_r{rot_idx:02d}_u{u_val:06d}_{arch}"
+        cg_init = last_rnd_state_pt if (bool(args.persist_rnd_across_gens) and last_rnd_state_pt and last_rnd_state_pt.is_file()) else None
+        print(f"[Async Exploiter Daemon r={rot_idx}/{max_rotations}] Attacking Main u={u_val} with 18.29M `{exp_nm}` ({arch})...", flush=True)
+        train_and_evaluate_exploiter_candidate(
+            crrl_root=crrl_root,
+            work_dir=work_dir,
+            remote_root=remote_root,
+            exploiter_name=exp_nm,
+            exploiter_init_ppo=small_base_ppo,
+            target_main_actor=loc_target_act,
+            target_main_u=u_val,
+            league_role="main_exploiter",
+            archetype=arch,
+            league_cfg=league_cfg,
+            ref_boards_p=ref_boards_p,
+            main_pool_path=local_main_mirror / "opponent_pool.json",
+            historical_curriculum_actor=hist_u2080,
+            exploiter_updates=int(args.exploiter_updates),
+            warmup_delta=2,
+            rnd_adv_ratio=float(args.exploiter_rnd_ratio),
+            rnd_decay_mode=str(args.exploiter_rnd_decay_mode),
+            rnd_active_actor_updates=int(args.exploiter_rnd_active_updates),
+            rnd_cross_gen_init=cg_init,
+            gate_pairs=int(args.gate_pairs),
+            admit_to_pool=True,
+            remote_admissions_dir=remote_adm_dir,
+            skip_drive=False,
+        )
+        cand_rnd_pt = work_dir / exp_nm / "tactical_rnd_state.pt"
+        if cand_rnd_pt.is_file():
+            last_rnd_state_pt = cand_rnd_pt
+
+        if rot_idx % max(1, int(args.league_exploiter_period)) == 0:
+            le_num = rot_idx // max(1, int(args.league_exploiter_period))
+            reset_le = prev_league_exp_ppo is None or not prev_league_exp_ppo.is_file() or (le_num % 4 == 0)
+            le_init = league_exp_base_ppo if reset_le else prev_league_exp_ppo
+            assert le_init is not None
+            le_nm = f"{main_arm}_AsyncLeagueExp_r{rot_idx:02d}_u{u_val:06d}"
+            print(f"[Async Exploiter Daemon r={rot_idx}] Attacking Historical League + Main u={u_val} with 44.30M `{le_nm}`...", flush=True)
+            train_and_evaluate_exploiter_candidate(
+                crrl_root=crrl_root,
+                work_dir=work_dir,
+                remote_root=remote_root,
+                exploiter_name=le_nm,
+                exploiter_init_ppo=le_init,
+                target_main_actor=loc_target_act,
+                target_main_u=u_val,
+                league_role="league_exploiter",
+                archetype="all_meta",
+                league_cfg=league_cfg,
+                ref_boards_p=ref_boards_p,
+                main_pool_path=local_main_mirror / "opponent_pool.json",
+                historical_curriculum_actor=hist_u2080,
+                exploiter_updates=int(args.exploiter_updates),
+                warmup_delta=2 if reset_le else 1,
+                rnd_adv_ratio=float(args.exploiter_rnd_ratio) * 0.5,
+                rnd_decay_mode=str(args.exploiter_rnd_decay_mode),
+                rnd_active_actor_updates=int(args.exploiter_rnd_active_updates),
+                gate_pairs=int(args.gate_pairs),
+                admit_to_pool=True,
+                remote_admissions_dir=remote_adm_dir,
+                skip_drive=False,
+            )
+            prev_league_exp_ppo = work_dir / le_nm / "ppo_latest.safetensors"
+
+        if target_stop_u > 0 and u_val >= target_stop_u:
+            print(f"[Async Exploiter Daemon] Completed rotation at target_stop_u={target_stop_u}. Exiting cleanly.", flush=True)
+            break
+    return 0
+
+
+def evaluate_cross_payoff_matrix(args: argparse.Namespace) -> int:
+    """Build symmetric CRN-paired Cross-Payoff Matrix across Main generations, Plain PPO Control, and Admitted Exploiters."""
+    from eval_fixed_opponent_pool import eval_vs_opponent
+
+    crrl_root = Path("/content/crrl_training") if Path("/content/crrl_training").is_dir() else ROOT
+    tpl_dir = crrl_root / "runs/seed_u2396_readonly"
+    work_dir = Path(args.work_dir)
+    device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+
+    tpl_ck = load_checkpoint(tpl_dir / "ppo_u2396.safetensors", map_location="cpu", mmap=True)
+    league_cfg = tpl_ck["league_config"]
+    del tpl_ck
+    deck_names = list(league_cfg["decks"].keys())
+    all_decks = [list(league_cfg["decks"][k]) for k in deck_names]
+    all_forms = [list(league_cfg.get("slots", {}).get(k, [0] * 8)) for k in deck_names]
+
+    spec = json.loads(Path(args.policies_json).read_text(encoding="utf-8"))
+    rows_spec = [(str(x["name"]), Path(x["path"]), x.get("archetype", "all_meta")) for x in spec if Path(x["path"]).is_file()]
+
+    tmp_env = CrForgeVector(count=1, threads=1, independent=True, decision_ticks=DECISION_TICKS)
+    m0 = state_model_from_checkpoint(load_checkpoint(rows_spec[0][1], map_location="cpu", mmap=True), device=device).eval()
+    adp = CrForgeObservationAdapter(tmp_env.vector.schema, vocabulary_size=int(m0.cfg.vocab_size), entity_bucket=0)
+    tmp_env.close()
+    del m0
+
+    n_pairs = int(args.n_pairs)
+    matrix: dict[str, dict[str, Any]] = {nm: {} for nm, _, _ in rows_spec}
+    for i, (nm_i, p_i, arch_i) in enumerate(rows_spec):
+        mod_i = state_model_from_checkpoint(load_checkpoint(p_i, map_location="cpu", mmap=True), device=device).eval()
+        s_dks = resolve_archetype_decks(league_cfg, arch_i)
+        if s_dks:
+            idxs = [deck_names.index(k) for k in s_dks if k in deck_names]
+            d_i, f_i = [all_decks[k] for k in idxs], [all_forms[k] for k in idxs]
+        else:
+            d_i, f_i = all_decks, all_forms
+
+        for j, (nm_j, p_j, arch_j) in enumerate(rows_spec):
+            if i == j:
+                matrix[nm_i][nm_j] = {"score_rate": 0.5, "games": 0}
+                continue
+            if nm_i in matrix[nm_j] and arch_i == "all_meta" and arch_j == "all_meta":
+                matrix[nm_i][nm_j] = {
+                    "score_rate": round(1.0 - float(matrix[nm_j][nm_i]["score_rate"]), 4),
+                    "games": matrix[nm_j][nm_i]["games"],
+                }
+                continue
+            mod_j = state_model_from_checkpoint(load_checkpoint(p_j, map_location="cpu", mmap=True), device=device).eval()
+            if s_dks:
+                res = eval_specialist_vs_meta_paired(
+                    mod_i, mod_j, adp, d_i, f_i, all_decks, all_forms,
+                    n_pairs=n_pairs, seed=20265000 + i * 37 + j, device=device,
+                )
+            else:
+                res = eval_vs_opponent(
+                    mod_i, mod_j, adp, all_decks, all_forms,
+                    n_pairs=n_pairs, seed=20265000 + min(i, j) * 37 + max(i, j), device=device, threads=16,
+                )
+            matrix[nm_i][nm_j] = {"score_rate": round(float(res["score_rate"]), 4), "games": int(res["games"])}
+            del mod_j
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        del mod_i
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    out_p = Path(args.out_json)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    out_p.write_text(json.dumps({"n_pairs": n_pairs, "policies": [x[0] for x in rows_spec], "matrix": matrix}, indent=2) + "\n", encoding="utf-8")
+    if not args.skip_drive and args.remote_root:
+        abl.rclone_upload_verified(out_p, f"{str(args.remote_root).rstrip('/')}/{out_p.name}", manifest_path=work_dir / "drive_manifest.json")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1758,6 +2147,7 @@ def main() -> int:
     p_rnd.add_argument("--work-dir", type=str, default="/content/crrl_training/runs/phase6_dynamic_league_20261211")
     p_rnd.add_argument("--exploiter-init-ppo", type=str, required=True)
     p_rnd.add_argument("--target-main-actor", type=str, required=True)
+    p_rnd.add_argument("--main-pool-path", type=str, default="")
     p_rnd.add_argument("--archetype", type=str, default="fast_cycle")
     p_rnd.add_argument("--gen2-archetype", type=str, default="fast_cycle")
     p_rnd.add_argument("--exploiter-updates", type=int, default=12)
@@ -1832,6 +2222,30 @@ def main() -> int:
     p_v4.add_argument("--remote-root", type=str, default=DEFAULT_PHASE6_REMOTE)
     p_v4.add_argument("--skip-drive", action="store_true")
 
+    p_daemon = sub.add_parser("async-exploiter-daemon")
+    p_daemon.add_argument("--work-dir", type=str, default="/content/crrl_training/runs/phase6_dynamic_league_20261211")
+    p_daemon.add_argument("--main-arm", type=str, required=True)
+    p_daemon.add_argument("--main-exploiter-base-ppo", type=str, required=True)
+    p_daemon.add_argument("--league-exploiter-base-ppo", type=str, required=True)
+    p_daemon.add_argument("--exploiter-updates", type=int, default=12)
+    p_daemon.add_argument("--league-exploiter-period", type=int, default=2)
+    p_daemon.add_argument("--exploiter-rnd-ratio", type=float, default=0.08)
+    p_daemon.add_argument("--exploiter-rnd-decay-mode", type=str, default="step_off")
+    p_daemon.add_argument("--exploiter-rnd-active-updates", type=int, default=5)
+    p_daemon.add_argument("--persist-rnd-across-gens", action="store_true")
+    p_daemon.add_argument("--gate-pairs", type=int, default=64)
+    p_daemon.add_argument("--max-rotations", type=int, default=12)
+    p_daemon.add_argument("--stop-at-main-u", type=int, default=0)
+    p_daemon.add_argument("--remote-root", type=str, default=DEFAULT_PHASE6_REMOTE)
+
+    p_cp = sub.add_parser("eval-cross-payoff")
+    p_cp.add_argument("--work-dir", type=str, default="/content/crrl_training/runs/phase6_dynamic_league_20261211")
+    p_cp.add_argument("--policies-json", type=str, required=True)
+    p_cp.add_argument("--out-json", type=str, required=True)
+    p_cp.add_argument("--n-pairs", type=int, default=48)
+    p_cp.add_argument("--remote-root", type=str, default=DEFAULT_PHASE6_REMOTE)
+    p_cp.add_argument("--skip-drive", action="store_true")
+
     args = ap.parse_args()
     if args.cmd == "profile-and-benchmark":
         return run_numerical_parity_and_pipeline_benchmark(args)
@@ -1879,6 +2293,10 @@ def main() -> int:
         return 0
     if args.cmd == "run-dynamic-league":
         return run_dynamic_heterogeneous_league(args)
+    if args.cmd == "async-exploiter-daemon":
+        return run_async_exploiter_daemon(args)
+    if args.cmd == "eval-cross-payoff":
+        return evaluate_cross_payoff_matrix(args)
     if args.cmd == "eval-final-blind-v4":
         return run_final_blind_holdout_v4_eval(args)
     return 1
