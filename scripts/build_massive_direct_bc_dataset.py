@@ -932,15 +932,68 @@ def main() -> int:
         atomic_json(args.out_dir / "dataset_live_manifest.json", manifest)
         return manifest
 
-    # Load all already-completed receipts across full dataset first so live manifest always reflects global totals
+    def _reconstruct_receipt_from_npz(sh_p: Path, shard_name: str, partition: str, n_cands: int) -> dict[str, Any]:
+        digest = hashlib.sha256()
+        with sh_p.open("rb") as fh:
+            for blk in iter(lambda: fh.read(4 * 1024 * 1024), b""):
+                digest.update(blk)
+        with np.load(sh_p, allow_pickle=False) as z:
+            acts_all = z["actions_i16"]
+            sup_all = z["sup_mask_u8"] != 0
+            ep_tier = z["ep_tier_u8"]
+            ep_sigs = z["ep_sigs"]
+            n_ents = int(len(z["flat_ents_i32"]))
+        sup_acts = acts_all[sup_all]
+        comp_bytes = int(sh_p.stat().st_size)
+        total_frames = int(len(acts_all))
+        dense_equiv = int(total_frames * DENSE_FRAME_EQUIVALENT_BYTES)
+        return {
+            "format": DIRECT_BC_FORMAT,
+            "path": sh_p.name,
+            "shard_name": shard_name,
+            "partition": partition,
+            "empty": False,
+            "candidate_matches": n_cands,
+            "sha256": digest.hexdigest(),
+            "compressed_bytes": comp_bytes,
+            "dense_model_equivalent_bytes": dense_equiv,
+            "compression_ratio": round(dense_equiv / max(1, comp_bytes), 2),
+            "unique_games": int(len(set(str(s) for s in ep_sigs.tolist()))),
+            "episodes": int(len(ep_tier)),
+            "total_frames": total_frames,
+            "supervised_frames": int(sup_all.sum()),
+            "play_rows": int(((sup_acts > 0) & (sup_acts < 2305)).sum()),
+            "ability_rows": int((sup_acts >= 2305).sum()),
+            "wait_rows": int((sup_acts == 0).sum()),
+            "total_live_entities": n_ents,
+            "tier_episode_counts": {
+                "tier1_gold": int((ep_tier == 1).sum()),
+                "tier2_silver": int((ep_tier == 2).sum()),
+                "tier3_bronze": int((ep_tier == 3).sum()),
+            },
+            "reconstructed_from_shard": True,
+        }
+
+    # Load all already-completed receipts (or auto-reconstruct from valid .npz shards synced from Drive!)
     for t in all_tasks:
         sh_p = args.out_dir / "shards" / t["shard_name"]
         rc_p = args.out_dir / "receipts" / (Path(t["shard_name"]).stem + ".json")
+        reconstructed_rc = False
+        if sh_p.is_file() and sh_p.stat().st_size > 0 and not rc_p.is_file():
+            try:
+                rec_auto = _reconstruct_receipt_from_npz(sh_p, t["shard_name"], t["partition"], len(t.get("items", [])))
+                atomic_json(rc_p, rec_auto)
+                reconstructed_rc = True
+            except Exception as exc:
+                print(f"[Warn] Corrupt pre-existing shard {sh_p.name} ({exc}); removing for clean rebuild.", flush=True)
+                sh_p.unlink(missing_ok=True)
         if sh_p.is_file() and rc_p.is_file():
             rec = json.loads(rc_p.read_text(encoding="utf-8"))
             completed_receipts[t["shard_name"]] = rec
             if args.drive_remote and not rec.get("empty", False):
                 if args.skip_reupload_existing:
+                    if reconstructed_rc:
+                        _rclone_upload_verified(rc_p, f"{args.drive_remote.rstrip('/')}/receipts")
                     with upload_lock:
                         uploaded_shards.add(sh_p.name)
                 else:
