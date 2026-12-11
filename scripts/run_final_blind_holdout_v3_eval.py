@@ -124,13 +124,16 @@ def resolve_candidates(
                 ["rclone", "copyto", f"{remote_root}/{rel_remote}", str(p), "--drive-chunk-size", "256M", "--retries", "6"],
                 check=False,
             )
-            # Fallback for shared read-only folder if R2_HumanBC was stored there
-            if not p.is_file() and "R2_u2080_PPO_HumanBC" in rel_remote:
+            # Fallback for shared previous-account Google Drive folder (1OxzfumXsWSEYcYyTAISEcAJ3avZCK8o2)
+            if not p.is_file():
                 subprocess.run(
                     [
                         "rclone", "copyto",
-                        "gdrive:cr_rl_ppo/shared_prev_account/phase4_u2080_20261210/R2_u2080_PPO_HumanBC/actor_u002096.safetensors",
-                        str(p), "--retries", "4",
+                        f"gdrive:experiments/phase4_u2080_20261210/{rel_remote}",
+                        str(p),
+                        "--drive-root-folder-id", "1OxzfumXsWSEYcYyTAISEcAJ3avZCK8o2",
+                        "--drive-chunk-size", "256M",
+                        "--retries", "4",
                     ],
                     check=False,
                 )
