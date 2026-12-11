@@ -626,6 +626,7 @@ def update_bc_plateau_tracker(
     reduce_lr_every_vals: int = 2,
     lr_reduce_factor: float = 0.5,
     overfit_val_tolerance: float = 0.0080,
+    allow_overfit_stop: bool = True,
 ) -> dict[str, Any]:
     """Evaluate whether BC is still meaningfully improving or has reached true capacity/data saturation."""
     if val_loss <= patience_ref_loss - float(min_val_delta):
@@ -648,7 +649,7 @@ def update_bc_plateau_tracker(
             new_scale = reduced
             lr_reduced = True
 
-    if patience_vals > 0 and val_loss > float(best_val_loss) + float(overfit_val_tolerance):
+    if allow_overfit_stop and patience_vals > 0 and val_loss > float(best_val_loss) + float(overfit_val_tolerance):
         return {
             "meaningful_gain": False,
             "patience_ref_loss": float(patience_ref_loss),
@@ -724,7 +725,8 @@ def main() -> int:
     ap.add_argument("--min-val-delta", type=float, default=0.0015)
     ap.add_argument("--reduce-lr-every-vals", type=int, default=2)
     ap.add_argument("--lr-reduce-factor", type=float, default=0.5)
-    ap.add_argument("--overfit-val-tolerance", type=float, default=0.0080)
+    ap.add_argument("--overfit-val-tolerance", type=float, default=0.0150)
+    ap.add_argument("--restore-best-on-resume", action="store_true", help="Restore exact best_*_bc_actor weights and reset plateau counters on warm-restart")
     ap.add_argument("--val-every-steps", type=int, default=500)
     ap.add_argument("--save-every-steps", type=int, default=500)
     ap.add_argument("--min-initial-train-shards", type=int, default=8)
@@ -871,6 +873,22 @@ def main() -> int:
             f"best_val_loss={best_val_loss:.5f}, no_improve_vals={no_improve_vals}, lr_scale={lr_scale:.3f}",
             flush=True,
         )
+        tier_tag_res = "18m" if args.tier == "small_17m" else "44m"
+        best_act_res = args.out_dir / f"best_{tier_tag_res}_bc_actor.safetensors"
+        if args.restore_best_on_resume and best_act_res.is_file():
+            b_ck = load_checkpoint(best_act_res, map_location="cpu", mmap=True)
+            b_sd = b_ck.get("actor") or b_ck.get("model")
+            if b_sd:
+                model.load_state_dict(b_sd, strict=True)
+                model.mark_weights_updated()
+                opt_step = int(b_ck.get("updates", opt_step))
+                patience_ref_loss = best_val_loss
+                no_improve_vals = 0
+                lr_scale = 1.0
+                print(
+                    f"[RestoreBest] Reverted weights cleanly to best_{tier_tag_res}_bc_actor (step={opt_step}, best_val_loss={best_val_loss:.5f}) for shock-free continuation!",
+                    flush=True,
+                )
     else:
         prior_info = fit_empirical_card_location_prior_from_shards(
             model, train_paths[: min(16, len(train_paths))], schema, sigma=1.0
@@ -1098,6 +1116,10 @@ def main() -> int:
                             is_best = val_m["loss"] < best_val_loss
                             if is_best:
                                 best_val_loss = val_m["loss"]
+                            past_restart_grace = (
+                                args.restart_origin_step < 0
+                                or (opt_step - args.restart_origin_step) >= max(2 * args.val_every_steps, args.restart_warmup_steps + args.val_every_steps)
+                            )
                             plat = update_bc_plateau_tracker(
                                 float(val_m["loss"]),
                                 patience_ref_loss=patience_ref_loss,
@@ -1109,6 +1131,7 @@ def main() -> int:
                                 reduce_lr_every_vals=args.reduce_lr_every_vals,
                                 lr_reduce_factor=args.lr_reduce_factor,
                                 overfit_val_tolerance=args.overfit_val_tolerance,
+                                allow_overfit_stop=past_restart_grace,
                             )
                             patience_ref_loss = plat["patience_ref_loss"]
                             no_improve_vals = plat["no_improve_vals"]
