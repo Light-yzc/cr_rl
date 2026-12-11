@@ -535,8 +535,26 @@ def eval_specialist_vs_meta_paired(
 
 def summarize_progress_throughput_and_coverage(prog_path: Path) -> dict[str, Any]:
     """Extract end-to-end phase timers, samples/sec, peak VRAM, GPU-time per 1M samples, and tactical coverage."""
-    rows = abl.parse_progress_rows(prog_path)
-    upd_rows = [r for r in rows if r.get("phase") in ("update", "critic_warmup")]
+    if not prog_path.is_file():
+        return {"updates": 0}
+    by_u: dict[int, dict[str, Any]] = {}
+    for ln in prog_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if '"phase": "state_ppo"' not in ln and '"phase": "update"' not in ln and '"phase": "critic_warmup"' not in ln:
+            continue
+        try:
+            d = json.loads(ln)
+        except Exception:
+            continue
+        if d.get("phase") not in ("state_ppo", "update", "critic_warmup"):
+            continue
+        merged: dict[str, Any] = {}
+        for sub_k in ("metrics", "tactical_rnd", "tactical_coverage"):
+            sub_d = d.get(sub_k)
+            if isinstance(sub_d, dict):
+                merged.update(sub_d)
+        merged.update(d)
+        by_u[int(d.get("update", len(by_u)))] = merged
+    upd_rows = [by_u[k] for k in sorted(by_u.keys())]
     if not upd_rows:
         return {"updates": 0}
 
@@ -545,7 +563,17 @@ def summarize_progress_throughput_and_coverage(prog_path: Path) -> dict[str, Any
         return round(float(np.mean(vals)), 4) if vals else None
 
     tot_sec = sum(float(r.get("sec") or r.get("seconds") or 0.0) for r in upd_rows)
-    tot_samples = sum(int(r.get("actor_samples") or r.get("critic_samples") or 0) for r in upd_rows)
+    tot_samples = sum(
+        int(
+            r.get("valid_learner_samples")
+            or r.get("actor_training_samples")
+            or r.get("actor_samples")
+            or r.get("critic_training_samples")
+            or r.get("critic_samples")
+            or 0
+        )
+        for r in upd_rows
+    )
     n_u = len(upd_rows)
     mean_sec_u = tot_sec / max(1, n_u)
     eff_sps = tot_samples / max(1e-6, tot_sec)
@@ -553,13 +581,20 @@ def summarize_progress_throughput_and_coverage(prog_path: Path) -> dict[str, Any
     vram_peaks = [
         float(r[k]) / (1024.0**3) if float(r[k]) > 1000.0 else float(r[k])
         for r in upd_rows
-        for k in ("peak_vram_gib", "cuda_max_memory_allocated_bytes", "max_memory_bytes", "peak_memory_gib")
+        for k in (
+            "peak_cuda_allocated_gib",
+            "peak_vram_gib",
+            "cuda_max_memory_allocated_bytes",
+            "max_memory_bytes",
+            "peak_memory_gib",
+        )
         if r.get(k) is not None
     ]
     cov_keys = (
         "unique_zone_formations", "zone_formation_entropy", "active_own_zones_mean",
         "building_present_rate", "building_econ_synergy_rate", "buffed_push_synergy_rate",
-        "center_pull_kite_rate", "split_lane_pressure_rate", "rnd_pred_mse", "rnd_adv_ratio_achieved",
+        "center_pull_kite_rate", "split_lane_pressure_rate",
+        "rnd_pred_mse", "rnd_raw_err_mean", "rnd_adv_ratio_achieved",
     )
     cov_summary = {}
     for ck in cov_keys:
@@ -579,7 +614,7 @@ def summarize_progress_throughput_and_coverage(prog_path: Path) -> dict[str, Any
         "peak_vram_gib": round(max(vram_peaks), 2) if vram_peaks else None,
         "phase_breakdown_sec": {
             "rollout_sec": _mean(("rollout_sec", "rollout_seconds", "collect_seconds")),
-            "critic_eval_sec": _mean(("critic_eval_sec", "critic_eval_seconds", "value_eval_seconds")),
+            "critic_eval_sec": _mean(("critic_eval_sec", "critic_eval_seconds", "critic_value_seconds", "value_eval_seconds")),
             "actor_update_sec": _mean(("actor_sec", "actor_update_seconds", "ppo_actor_seconds")),
             "critic_update_sec": _mean(("critic_sec", "critic_update_seconds", "ppo_critic_seconds")),
             "rnd_sec": _mean(("rnd_sec", "rnd_seconds")),
@@ -587,7 +622,7 @@ def summarize_progress_throughput_and_coverage(prog_path: Path) -> dict[str, Any
         },
         "critic_health": {
             "mean_ev_mc": _mean(("critic_ev_mc", "ev_mc")),
-            "mean_slope": _mean(("critic_cal_slope", "cal_slope", "critic_slope")),
+            "mean_slope": _mean(("critic_cal_slope", "mc_calib_slope", "cal_slope", "critic_slope")),
             "last_card_entropy": upd_rows[-1].get("card_ent") or upd_rows[-1].get("card_entropy"),
             "last_play_frac": upd_rows[-1].get("play_frac"),
         },
@@ -799,10 +834,10 @@ def run_numerical_parity_and_pipeline_benchmark(args: argparse.Namespace) -> int
 
     def _run_bench_arm(arm_name: str, ckpt_p: Path, extra_flags: list[str], extra_env: dict[str, str] | None = None) -> dict[str, Any]:
         prog_p = work_dir / arm_name / "progress.jsonl"
-        if prog_p.is_file() and len([ln for ln in prog_p.read_text(encoding="utf-8").splitlines() if ln.strip()]) >= int(args.bench_updates):
-            stats = summarize_progress_throughput_and_coverage(prog_p)
-            stats["outer_wall_seconds"] = round(float(stats["mean_sec_per_update"]) * int(args.bench_updates), 2)
-            return stats
+        existing_stats = summarize_progress_throughput_and_coverage(prog_p)
+        if int(existing_stats.get("updates", 0)) >= int(args.bench_updates):
+            existing_stats["outer_wall_seconds"] = round(float(existing_stats["mean_sec_per_update"]) * int(args.bench_updates), 2)
+            return existing_stats
         env_d = os.environ.copy()
         env_d.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
         if extra_env:
