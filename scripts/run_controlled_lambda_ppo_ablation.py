@@ -553,14 +553,21 @@ def run_arm(args: argparse.Namespace) -> dict[str, Any]:
         saved["anchor_kl_deadzone"] = float(args.anchor_kl_deadzone)
     if getattr(args, "anchor_card_forward_weight", None) is not None:
         saved["anchor_card_forward_weight"] = float(args.anchor_card_forward_weight)
+    orig_base_batch = int(saved.get("batch_size") or 8)
+    orig_grad_acc = int(saved.get("grad_accumulation") or 1)
+    orig_actor_eff = int(saved.get("actor_effective_batch_size") or (orig_base_batch * orig_grad_acc))
+    orig_critic_eff = int(saved.get("critic_effective_batch_size") or (orig_base_batch * orig_grad_acc))
     if getattr(args, "actor_batch_size", None) is not None:
         saved["actor_batch_size"] = int(args.actor_batch_size)
         saved["batch_size"] = int(args.actor_batch_size)
+        saved["actor_effective_batch_size"] = orig_actor_eff
+        saved["critic_effective_batch_size"] = orig_critic_eff
         if int(args.actor_batch_size) <= 2:
             saved["cache_state_frames"] = False
-            saved["rollout_opponent_cache_size"] = 2
+            saved["rollout_opponent_cache_size"] = min(2, int(saved.get("rollout_opponent_cache_size") or 2))
     if getattr(args, "critic_batch_size", None) is not None:
         saved["critic_batch_size"] = int(args.critic_batch_size)
+        saved.setdefault("critic_effective_batch_size", orig_critic_eff)
     if getattr(args, "frame_microbatch", None) is not None:
         saved["frame_microbatch"] = int(args.frame_microbatch)
     if getattr(args, "gradient_checkpointing", None) is not None:

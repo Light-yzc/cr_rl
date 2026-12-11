@@ -88,6 +88,47 @@ SPECIALIST_ARCHETYPE_ORDER: tuple[str, ...] = (
 )
 
 
+def detect_gpu_vram_gib() -> float:
+    if not torch.cuda.is_available():
+        return 0.0
+    return float(torch.cuda.get_device_properties(0).total_memory) / (1024.0**3)
+
+
+def adaptive_hardware_ppo_flags(*, is_small_exploiter: bool = False, optimized: bool = True) -> list[str]:
+    """Return VRAM-safe PPO flags while preserving identical effective batch sizes across L4 (23 GiB) & G4 (96 GiB)."""
+    vram_gib = detect_gpu_vram_gib()
+    if vram_gib >= 70.0 or vram_gib == 0.0:
+        if optimized:
+            return [
+                "--critic-gradient-checkpointing", "0",
+                "--play-only-placement", "1",
+                "--cache-state-frames", "1",
+                "--async-checkpoint", "1",
+            ]
+        return [
+            "--critic-gradient-checkpointing", "1",
+            "--play-only-placement", "0",
+            "--async-checkpoint", "0",
+        ]
+    # L4 (~22.5 GiB) or 40 GiB GPU: micro-batch physical passes while preserving exact effective batch accumulation!
+    act_mb = "2" if (is_small_exploiter or vram_gib >= 35.0) else "1"
+    crit_mb = "2" if vram_gib < 35.0 else "4"
+    f_mb = "512" if vram_gib < 35.0 else "1024"
+    opp_cache = "1" if vram_gib < 35.0 else "2"
+    base_vram_flags = [
+        "--actor-batch-size", act_mb,
+        "--critic-batch-size", crit_mb,
+        "--frame-microbatch", f_mb,
+        "--gradient-checkpointing", "1",
+        "--critic-gradient-checkpointing", "1",
+        "--cache-state-frames", "0",
+        "--opponent-cache-size", opp_cache,
+    ]
+    if optimized:
+        return base_vram_flags + ["--play-only-placement", "1", "--async-checkpoint", "1"]
+    return base_vram_flags + ["--play-only-placement", "0", "--async-checkpoint", "0"]
+
+
 def resolve_archetype_decks(league_cfg: dict[str, Any], archetype: str) -> list[str] | None:
     """Deterministically resolve 8-14 authentic specialist decks from `league_cfg['decks']` for 5 archetypes."""
     if archetype in ("all_meta", "league_pfsp", "general"):
@@ -711,11 +752,7 @@ def run_numerical_parity_and_pipeline_benchmark(args: argparse.Namespace) -> int
     prof_before = _run_bench_arm(
         "PROF_187M_Baseline",
         base_ppo_p,
-        [
-            "--critic-gradient-checkpointing", "1",
-            "--play-only-placement", "0",
-            "--async-checkpoint", "0",
-        ],
+        adaptive_hardware_ppo_flags(is_small_exploiter=False, optimized=False),
         extra_env={"CRRL_STRICT_PLACEMENT_SYNC_VALIDATE": "1"},
     )
 
@@ -723,18 +760,16 @@ def run_numerical_parity_and_pipeline_benchmark(args: argparse.Namespace) -> int
     prof_after_187m = _run_bench_arm(
         "PROF_187M_Optimized",
         base_ppo_p,
-        [
-            "--critic-gradient-checkpointing", "0",
-            "--play-only-placement", "1",
-            "--cache-state-frames", "1",
-            "--async-checkpoint", "1",
-        ],
+        adaptive_hardware_ppo_flags(is_small_exploiter=False, optimized=True),
         extra_env={"CRRL_STRICT_PLACEMENT_SYNC_VALIDATE": "0"},
     )
 
     # 4. Build & Distill Intermediate `Mid125-126.60M` Candidate (short 25-round online distillation + 2u optimized PPO benchmark)
     print("[Pillar I] Distilling & Benchmarking Intermediate `Mid125-126.60M` Main Candidate...", flush=True)
     distill_mid125_name = "DISTILL_Mid126M_Candidate"
+    vram_now = detect_gpu_vram_gib()
+    dist_envs = "24" if (0.0 < vram_now < 35.0) else "48"
+    dist_mb = "8" if (0.0 < vram_now < 35.0) else "16"
     subprocess.run(
         [
             sys.executable, "-u", str(crrl_root / "scripts/distill_and_ablate_downsized_actor.py"),
@@ -745,11 +780,11 @@ def run_numerical_parity_and_pipeline_benchmark(args: argparse.Namespace) -> int
             "--teacher-ckpt", str(teacher_act_p),
             "--ppo-critic-template", str(base_ppo_p),
             "--base-u", str(base_u),
-            "--envs", "48",
+            "--envs", dist_envs,
             "--seq-len", "32",
             "--rounds", str(int(args.mid125_distill_rounds)),
             "--epochs-per-round", "2",
-            "--minibatch-envs", "16",
+            "--minibatch-envs", dist_mb,
             "--lr", "3e-4",
             "--remote-root", remote_root,
             *(["--skip-drive"] if args.skip_drive else []),
@@ -763,12 +798,7 @@ def run_numerical_parity_and_pipeline_benchmark(args: argparse.Namespace) -> int
     prof_mid125 = _run_bench_arm(
         "PROF_Mid126M_Optimized",
         mid125_ppo_p,
-        [
-            "--critic-gradient-checkpointing", "0",
-            "--play-only-placement", "1",
-            "--cache-state-frames", "1",
-            "--async-checkpoint", "1",
-        ],
+        adaptive_hardware_ppo_flags(is_small_exploiter=False, optimized=True),
         extra_env={"CRRL_STRICT_PLACEMENT_SYNC_VALIDATE": "0"},
     )
 
@@ -1007,13 +1037,9 @@ def train_and_evaluate_exploiter_candidate(
         "--rnd-active-actor-updates", str(int(rnd_active_actor_updates)),
         "--rnd-end-ratio", str(float(rnd_end_ratio)),
         "--track-tactical-coverage",
-        "--critic-gradient-checkpointing", "0",
-        "--play-only-placement", "1",
-        "--cache-state-frames", "1",
-        "--async-checkpoint", "1",
         "--skip-eval",
         "--bg-final-ppo-upload",
-    ] + role_flags
+    ] + adaptive_hardware_ppo_flags(is_small_exploiter=(league_role == "main_exploiter"), optimized=True) + role_flags
     if rnd_cross_gen_init is not None and rnd_cross_gen_init.is_file():
         cmd.extend(["--rnd-cross-gen-init", str(rnd_cross_gen_init)])
     if spec_decks:
@@ -1690,13 +1716,9 @@ def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
                 "--max-single-exploiter-share", str(float(args.max_single_exploiter_share)),
                 "--max-archetype-exploiter-share", str(float(args.max_archetype_exploiter_share)),
                 "--anti-forgetting-mix", str(float(args.anti_forgetting_mix)),
-                "--critic-gradient-checkpointing", "0",
-                "--play-only-placement", "1",
-                "--cache-state-frames", "1",
-                "--async-checkpoint", "1",
                 "--skip-eval",
                 "--bg-final-ppo-upload",
-            ]
+            ] + adaptive_hardware_ppo_flags(is_small_exploiter=False, optimized=True)
             if current_actor_lr is not None:
                 cmd_m.extend(["--actor-lr", str(current_actor_lr)])
             if args.skip_drive:
