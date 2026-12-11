@@ -68,18 +68,19 @@ TIER_WEIGHTS = {1: 1.00, 2: 0.90, 3: 0.85}
 def build_fresh_medium_44m_actor(
     schema_meta: dict[str, Any],
     *,
+    tier: str = "medium_41m",
     reference_config_ckpt: Path | None = None,
     frame_microbatch: int = 512,
     decision_ticks: int = 8,
     device: str | torch.device = "cuda",
 ) -> tuple[StateActorCritic, dict[str, Any]]:
-    """Construct a 100% fresh from-scratch `Medium-44.30M` Architecture-v3 `StateActorCritic`."""
+    """Construct a 100% fresh from-scratch `Medium-44.30M` or `Small-18.29M` Architecture-v3 `StateActorCritic`."""
     dev = torch.device(device)
     if reference_config_ckpt is not None and reference_config_ckpt.is_file():
         ref = load_checkpoint(reference_config_ckpt, map_location="cpu", mmap=True)
         model, stats = build_downsized_actor(
             ref,
-            tier="medium_41m",
+            tier=tier,
             transplant_matching_weights=False,
             device=dev,
         )
@@ -604,6 +605,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--dataset-dir", type=Path, default=ROOT / "datasets/massive_human_bc_8tick_v2")
     ap.add_argument("--out-dir", type=Path, default=ROOT / "runs/massive_44m_bc_20261211")
+    ap.add_argument("--tier", choices=("medium_41m", "small_17m"), default="medium_41m")
     ap.add_argument("--reference-config-ckpt", type=Path, default=ROOT / "checkpoints/seed_u2396_readonly/latest.pt")
     ap.add_argument("--ppo-critic-template", type=Path, default=ROOT / "checkpoints/seed_u2396_readonly/latest.pt")
     ap.add_argument("--episode-batch-size", type=int, default=32)
@@ -638,17 +640,31 @@ def main() -> int:
     # Wait for dataset builder to publish backend_schema_metadata.json & initial shards
     schema_meta_path = args.dataset_dir / "backend_schema_metadata.json"
     manifest_path = args.dataset_dir / "dataset_live_manifest.json"
-    print(f"[Init] Waiting for {args.min_initial_train_shards} train shards & {args.min_initial_val_shards} val shards in {args.dataset_dir}...", flush=True)
-    while True:
-        if schema_meta_path.is_file() and manifest_path.is_file():
+    def _discover_dataset_files() -> tuple[list[Path], list[Path], bool, float]:
+        sh_dir = args.dataset_dir / "shards"
+        tr_disk = sorted(p for p in sh_dir.glob("train_block_*.npz") if ".tmp" not in p.name and ".partial" not in p.name)
+        va_disk = sorted(p for p in sh_dir.glob("val_block_*.npz") if ".tmp" not in p.name and ".partial" not in p.name)
+        completed = False
+        prior = 0.06
+        if manifest_path.is_file():
             try:
-                m_doc = json.loads(manifest_path.read_text(encoding="utf-8"))
-                n_tr = len(m_doc.get("train_shards", []))
-                n_va = len(m_doc.get("val_shards", []))
-                if (n_tr >= args.min_initial_train_shards and n_va >= args.min_initial_val_shards) or m_doc.get("completed", False):
-                    break
+                doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+                completed = bool(doc.get("completed", False))
+                tots = doc.get("totals", {})
+                act_rows = int(tots.get("play_rows", 0)) + int(tots.get("ability_rows", 0))
+                sup_rows = max(1, int(tots.get("supervised_frames", 1)))
+                if sup_rows > 100:
+                    prior = min(0.25, max(0.02, act_rows / sup_rows))
             except Exception:
                 pass
+        return tr_disk, va_disk, completed, prior
+
+    print(f"[Init] Waiting for {args.min_initial_train_shards} train shards & {args.min_initial_val_shards} val shards in {args.dataset_dir}...", flush=True)
+    while True:
+        if schema_meta_path.is_file():
+            tr0, va0, done0, _ = _discover_dataset_files()
+            if (len(tr0) >= args.min_initial_train_shards and len(va0) >= args.min_initial_val_shards) or done0:
+                break
         time.sleep(5.0)
 
     schema_meta = json.loads(schema_meta_path.read_text(encoding="utf-8"))
@@ -659,12 +675,13 @@ def main() -> int:
 
     model, model_stats = build_fresh_medium_44m_actor(
         schema_meta,
+        tier=args.tier,
         reference_config_ckpt=args.reference_config_ckpt if args.reference_config_ckpt.is_file() else None,
         frame_microbatch=args.frame_microbatch,
         decision_ticks=8,
         device=dev,
     )
-    print("[Model] Built fresh Medium-44.30M StateActorCritic:", json.dumps(model_stats), flush=True)
+    print(f"[Model] Built fresh {args.tier} StateActorCritic:", json.dumps(model_stats), flush=True)
 
     # Separate weight decay: no decay on norms, biases, embeddings, or card_location_bias
     decay_params, nodecay_params = [], []
@@ -696,16 +713,7 @@ def main() -> int:
     cum_frames_trained = 0
 
     def _discover_shards() -> tuple[list[Path], list[Path], bool, float]:
-        doc = json.loads(manifest_path.read_text(encoding="utf-8"))
-        tr = [args.dataset_dir / "shards" / r["shard_name"] for r in doc.get("train_shards", [])]
-        va = [args.dataset_dir / "shards" / r["shard_name"] for r in doc.get("val_shards", [])]
-        tr = [p for p in tr if p.is_file()]
-        va = [p for p in va if p.is_file()]
-        tots = doc.get("totals", {})
-        act_rows = int(tots.get("play_rows", 0)) + int(tots.get("ability_rows", 0))
-        sup_rows = max(1, int(tots.get("supervised_frames", 1)))
-        prior = min(0.25, max(0.02, act_rows / sup_rows))
-        return tr, va, bool(doc.get("completed", False)), prior
+        return _discover_dataset_files()
 
     train_paths, val_paths, _, sampled_prior = _discover_shards()
 
@@ -728,6 +736,7 @@ def main() -> int:
         model.mark_weights_updated()
         print("[PlacementPrior] Initialized card_location_bias from train shards:", json.dumps(prior_info), flush=True)
 
+    tier_tag = "18m" if args.tier == "small_17m" else "44m"
     bg_uploader = ThreadPoolExecutor(max_workers=2)
     bg_upload_futs: list[Future[bool]] = []
 
@@ -751,7 +760,7 @@ def main() -> int:
             bc_anchor_path=str(best_actor_path),
             kl_anchor_path=str(best_actor_path),
         )
-        ppo_p = args.out_dir / "best_44m_bc_with_e4_critic_ppo.safetensors"
+        ppo_p = args.out_dir / f"best_{tier_tag}_bc_with_e4_critic_ppo.safetensors"
         ppo_tmp = ppo_p.with_suffix(".safetensors.tmp")
         save_safetensors_checkpoint(ppo_grafted, ppo_tmp, fsync=True)
         ppo_tmp.replace(ppo_p)
@@ -762,7 +771,7 @@ def main() -> int:
 
     def _save_checkpoints(tag: str, val_metrics: dict[str, Any] | None = None, is_best: bool = False) -> None:
         actor_payload = export_actor_checkpoint(model, updates=opt_step)
-        latest_st_p = args.out_dir / "latest_44m_bc_actor.safetensors"
+        latest_st_p = args.out_dir / f"latest_{tier_tag}_bc_actor.safetensors"
         tmp_st = latest_st_p.with_suffix(".safetensors.tmp")
         save_safetensors_checkpoint(actor_payload, tmp_st, fsync=True)
         tmp_st.replace(latest_st_p)
@@ -795,17 +804,17 @@ def main() -> int:
         })
 
         if is_best:
-            best_st_p = args.out_dir / "best_44m_bc_actor.safetensors"
+            best_st_p = args.out_dir / f"best_{tier_tag}_bc_actor.safetensors"
             tmp_b = best_st_p.with_suffix(".safetensors.tmp")
             save_safetensors_checkpoint(actor_payload, tmp_b, fsync=True)
             tmp_b.replace(best_st_p)
             _queue_sync(best_st_p)
 
         if tag.startswith("milestone_"):
-            ms_p = args.out_dir / f"{tag}_44m_bc_actor.safetensors"
+            ms_p = args.out_dir / f"{tag}_{tier_tag}_bc_actor.safetensors"
             save_safetensors_checkpoint(actor_payload, ms_p, fsync=True)
             _queue_sync(ms_p)
-            best_now = args.out_dir / "best_44m_bc_actor.safetensors"
+            best_now = args.out_dir / f"best_{tier_tag}_bc_actor.safetensors"
             if best_now.is_file():
                 _export_grafted_e4_ppo(best_now)
 
@@ -955,8 +964,8 @@ def main() -> int:
                 if unseen_now and seen_shards_count.get(sp.name, 0) >= 1 and len(tr_latest) > len(train_paths) + 3:
                     break
 
-    best_final_p = args.out_dir / "best_44m_bc_actor.safetensors"
-    if best_final_p.is_file() and not (args.out_dir / "best_44m_bc_with_e4_critic_ppo.safetensors").is_file():
+    best_final_p = args.out_dir / f"best_{tier_tag}_bc_actor.safetensors"
+    if best_final_p.is_file() and not (args.out_dir / f"best_{tier_tag}_bc_with_e4_critic_ppo.safetensors").is_file():
         _export_grafted_e4_ppo(best_final_p)
     for fut in list(bg_upload_futs):
         try:
