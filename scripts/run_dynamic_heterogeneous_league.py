@@ -146,22 +146,50 @@ def run_in_isolated_cuda_subprocess(fn, *args, **kwargs) -> Any:
             tmp_p.unlink()
 
 
-def adaptive_hardware_ppo_flags(*, is_small_exploiter: bool = False, optimized: bool = True) -> list[str]:
-    """Return VRAM-safe PPO flags while preserving identical effective batch sizes across L4 (23 GiB) & G4 (96 GiB)."""
+def adaptive_hardware_ppo_flags(
+    *,
+    is_small_exploiter: bool = False,
+    optimized: bool = True,
+    turbo_44m: bool = False,
+    use_bf16_actor: bool = False,
+    joint_bc_scales: bool = False,
+) -> list[str]:
+    """Return VRAM-safe & Blackwell-Turbo PPO flags while preserving identical effective batch sizes across L4 (23 GiB) & G4 (96 GiB)."""
     vram_gib = detect_gpu_vram_gib()
+    extra_lr_flags: list[str] = []
+    if joint_bc_scales:
+        extra_lr_flags = [
+            "--actor-head-lr-scale", "1.5",
+            "--actor-bridge-lr-scale", "1.5",
+            "--actor-tactical-direct-lr-scale", "2.0",
+        ]
     if vram_gib >= 70.0 or vram_gib == 0.0:
+        if turbo_44m and optimized:
+            return [
+                "--actor-batch-size", "32",
+                "--critic-batch-size", "32",
+                "--frame-microbatch", "8192",
+                "--gradient-checkpointing", "0",
+                "--critic-gradient-checkpointing", "0",
+                "--opponent-cache-size", "24",
+                "--play-only-placement", "1",
+                "--cache-state-frames", "1",
+                "--async-checkpoint", "1",
+                "--allow-tf32", "1",
+                "--ppo-actor-fp32", "0" if use_bf16_actor else "1",
+            ] + extra_lr_flags
         if optimized:
             return [
                 "--critic-gradient-checkpointing", "0",
                 "--play-only-placement", "1",
                 "--cache-state-frames", "1",
                 "--async-checkpoint", "1",
-            ]
+            ] + extra_lr_flags
         return [
             "--critic-gradient-checkpointing", "1",
             "--play-only-placement", "0",
             "--async-checkpoint", "0",
-        ]
+        ] + extra_lr_flags
     # L4 (~22.5 GiB) or 40 GiB GPU: micro-batch physical passes while preserving exact effective batch accumulation!
     act_mb = "2" if (is_small_exploiter or vram_gib >= 35.0) else "1"
     crit_mb = "2" if vram_gib < 35.0 else "4"
@@ -177,8 +205,8 @@ def adaptive_hardware_ppo_flags(*, is_small_exploiter: bool = False, optimized: 
         "--opponent-cache-size", opp_cache,
     ]
     if optimized:
-        return base_vram_flags + ["--play-only-placement", "1", "--async-checkpoint", "1"]
-    return base_vram_flags + ["--play-only-placement", "0", "--async-checkpoint", "0"]
+        return base_vram_flags + ["--play-only-placement", "1", "--async-checkpoint", "1"] + extra_lr_flags
+    return base_vram_flags + ["--play-only-placement", "0", "--async-checkpoint", "0"] + extra_lr_flags
 
 
 def resolve_archetype_decks(league_cfg: dict[str, Any], archetype: str) -> list[str] | None:
@@ -625,6 +653,13 @@ def summarize_progress_throughput_and_coverage(prog_path: Path) -> dict[str, Any
             "mean_slope": _mean(("critic_cal_slope", "mc_calib_slope", "cal_slope", "critic_slope")),
             "last_card_entropy": upd_rows[-1].get("card_ent") or upd_rows[-1].get("card_entropy"),
             "last_play_frac": upd_rows[-1].get("play_frac"),
+            "max_initial_logp_error": round(
+                max((float(r["initial_logp_max_error"]) for r in upd_rows if r.get("initial_logp_max_error") is not None), default=0.0),
+                6,
+            ),
+            "mean_clip_fraction": _mean(("clip_fraction", "clip")),
+            "last_anchor_kl": upd_rows[-1].get("anchor_kl"),
+            "mean_approx_kl": _mean(("approx_kl", "card_kl")),
         },
         "tactical_coverage": cov_summary,
     }
@@ -1153,6 +1188,10 @@ def train_and_evaluate_exploiter_candidate(
     admit_to_pool: bool = False,
     remote_admissions_dir: str | None = None,
     skip_drive: bool = False,
+    turbo_44m: bool = False,
+    use_bf16_actor: bool = False,
+    joint_bc_scales: bool = False,
+    exploiter_actor_lr: float = 1.0e-6,
 ) -> dict[str, Any]:
     """Train a `Main Exploiter` (18.29M specialist) or `League Exploiter` (44.30M PFSP generalist) and run Pure-External 3-Criteria Gate."""
     t0 = time.perf_counter()
@@ -1261,7 +1300,7 @@ def train_and_evaluate_exploiter_candidate(
         "--checkpoint-interval", "4",
         "--gae-lambda", "0.995",
         "--critic-warmup-updates", str(warmup_abs_u),
-        "--actor-lr", "1.0e-6",
+        "--actor-lr", str(float(exploiter_actor_lr)),
         "--pure-win-loss",
         "--bc-anchor-override", str(target_main_actor),
         "--kl-anchor-override", str(init_actor_p),
@@ -1275,7 +1314,13 @@ def train_and_evaluate_exploiter_candidate(
         "--track-tactical-coverage",
         "--skip-eval",
         "--bg-final-ppo-upload",
-    ] + adaptive_hardware_ppo_flags(is_small_exploiter=(league_role == "main_exploiter"), optimized=True) + role_flags
+    ] + adaptive_hardware_ppo_flags(
+        is_small_exploiter=(league_role == "main_exploiter"),
+        optimized=True,
+        turbo_44m=bool(turbo_44m),
+        use_bf16_actor=bool(use_bf16_actor),
+        joint_bc_scales=bool(joint_bc_scales),
+    ) + role_flags
     if rnd_cross_gen_init is not None and rnd_cross_gen_init.is_file():
         cmd.extend(["--rnd-cross-gen-init", str(rnd_cross_gen_init)])
     if spec_decks:
@@ -1889,6 +1934,15 @@ def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
     total_u_budget = int(args.total_main_updates)
     num_cycles = max(1, total_u_budget // cycle_u)
 
+    # Publish origin Main actor + opponent_pool at T=0 so dual-G4 `async-exploiter-daemon` starts attacking at T=0 with zero idle wait!
+    if rotation_mode != "plain_ppo_control" and not bool(args.skip_drive):
+        t0_act_p = main_dir / f"actor_u{base_u:06d}.safetensors"
+        if not t0_act_p.is_file():
+            shutil.copyfile(init_main_actor, t0_act_p)
+        abl.rclone_upload_verified(t0_act_p, f"{remote_root}/{main_arm}/actor_u{base_u:06d}.safetensors", manifest_path=manifest_p)
+        if main_pool_p.is_file():
+            abl.rclone_upload_verified(main_pool_p, f"{remote_root}/{main_arm}/opponent_pool.json", manifest_path=manifest_p)
+
     small_base_ppo = Path(args.main_exploiter_base_ppo)
     league_exp_base_ppo = Path(args.league_exploiter_base_ppo)
     prev_main_exp_ppo: Path | None = None
@@ -1905,7 +1959,13 @@ def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
     completed_cycle_idxs = {int(c["cycle_idx"]) for c in evo_log.get("cycles", [])}
     origin_dev_scores: dict[str, float] = dict(evo_log.get("origin_dev_scores") or {})
     consecutive_dev_warnings = 0
-    current_actor_lr: float | None = None
+    current_actor_lr: float | None = (
+        float(args.main_actor_lr) if getattr(args, "main_actor_lr", None) is not None else None
+    )
+    use_turbo = bool(getattr(args, "turbo_44m", False))
+    use_bf16 = bool(getattr(args, "use_bf16_actor", False))
+    use_joint_scales = bool(getattr(args, "joint_bc_lr_scales", False))
+    exp_actor_lr = float(getattr(args, "exploiter_actor_lr", 1.5e-6) or 1.5e-6)
 
     for cyc in range(num_cycles):
         target_delta_from_origin = (cyc + 1) * cycle_u
@@ -1944,9 +2004,21 @@ def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
                 "--anti-forgetting-mix", str(float(args.anti_forgetting_mix)),
                 "--skip-eval",
                 "--bg-final-ppo-upload",
-            ] + adaptive_hardware_ppo_flags(is_small_exploiter=False, optimized=True)
+            ] + adaptive_hardware_ppo_flags(
+                is_small_exploiter=False,
+                optimized=True,
+                turbo_44m=use_turbo,
+                use_bf16_actor=use_bf16,
+                joint_bc_scales=use_joint_scales,
+            )
             if current_actor_lr is not None:
                 cmd_m.extend(["--actor-lr", str(current_actor_lr)])
+            if getattr(args, "main_anchor_kl_coef", None) is not None:
+                cmd_m.extend(["--anchor-kl-coef", str(float(args.main_anchor_kl_coef))])
+            if getattr(args, "main_bc_anchor", ""):
+                cmd_m.extend(["--bc-anchor-override", str(args.main_bc_anchor)])
+            if getattr(args, "main_kl_anchor", ""):
+                cmd_m.extend(["--kl-anchor-override", str(args.main_kl_anchor)])
             if args.skip_drive:
                 cmd_m.append("--skip-drive")
             subprocess.run(cmd_m, cwd=str(crrl_root), check=True)
@@ -2011,6 +2083,10 @@ def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
                 admit_to_pool=True,
                 remote_admissions_dir=remote_adm_dir,
                 skip_drive=bool(args.skip_drive),
+                turbo_44m=use_turbo,
+                use_bf16_actor=use_bf16,
+                joint_bc_scales=use_joint_scales,
+                exploiter_actor_lr=exp_actor_lr,
             )
             cycle_record["exploiters_trained"].append(m_gate)
             prev_main_exp_ppo = work_dir / m_exp_name / "ppo_latest.safetensors"
@@ -2060,6 +2136,10 @@ def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
                     admit_to_pool=True,
                     remote_admissions_dir=remote_adm_dir,
                     skip_drive=bool(args.skip_drive),
+                    turbo_44m=use_turbo,
+                    use_bf16_actor=use_bf16,
+                    joint_bc_scales=use_joint_scales,
+                    exploiter_actor_lr=exp_actor_lr,
                 )
                 cycle_record["exploiters_trained"].append(le_gate)
                 prev_league_exp_ppo = work_dir / le_name / "ppo_latest.safetensors"
@@ -2261,6 +2341,10 @@ def run_async_exploiter_daemon(args: argparse.Namespace) -> int:
             admit_to_pool=True,
             remote_admissions_dir=remote_adm_dir,
             skip_drive=False,
+            turbo_44m=bool(getattr(args, "turbo_44m", False)),
+            use_bf16_actor=bool(getattr(args, "use_bf16_actor", False)),
+            joint_bc_scales=bool(getattr(args, "joint_bc_lr_scales", False)),
+            exploiter_actor_lr=float(getattr(args, "exploiter_actor_lr", 1.5e-6) or 1.5e-6),
         )
         cand_rnd_pt = work_dir / exp_nm / "tactical_rnd_state.pt"
         if cand_rnd_pt.is_file():
@@ -2296,6 +2380,10 @@ def run_async_exploiter_daemon(args: argparse.Namespace) -> int:
                 admit_to_pool=True,
                 remote_admissions_dir=remote_adm_dir,
                 skip_drive=False,
+                turbo_44m=bool(getattr(args, "turbo_44m", False)),
+                use_bf16_actor=bool(getattr(args, "use_bf16_actor", False)),
+                joint_bc_scales=bool(getattr(args, "joint_bc_lr_scales", False)),
+                exploiter_actor_lr=float(getattr(args, "exploiter_actor_lr", 1.5e-6) or 1.5e-6),
             )
             prev_league_exp_ppo = work_dir / le_nm / "ppo_latest.safetensors"
 
@@ -2375,6 +2463,408 @@ def evaluate_cross_payoff_matrix(args: argparse.Namespace) -> int:
     out_p.write_text(json.dumps({"n_pairs": n_pairs, "policies": [x[0] for x in rows_spec], "matrix": matrix}, indent=2) + "\n", encoding="utf-8")
     if not args.skip_drive and args.remote_root:
         abl.rclone_upload_verified(out_p, f"{str(args.remote_root).rstrip('/')}/{out_p.name}", manifest_path=work_dir / "drive_manifest.json")
+    return 0
+
+
+HP_SWEEP_44M_SPECS: list[dict[str, Any]] = [
+    {
+        "name": "HP1_Bal_LR1e6_KL010",
+        "actor_lr": 1.0e-6,
+        "anchor_kl_coef": 0.010,
+        "joint_bc_lr_scales": True,
+        "desc": "Balanced [1.5, 1.5, 2.0] LR scales, conservative 1.0e-6 trunk LR, 0.010 KL anchor",
+    },
+    {
+        "name": "HP2_Bal_LR25e7_KL010",
+        "actor_lr": 2.5e-6,
+        "anchor_kl_coef": 0.010,
+        "joint_bc_lr_scales": True,
+        "desc": "Balanced [1.5, 1.5, 2.0] LR scales, faster 2.5e-6 44M trunk LR, 0.010 KL anchor",
+    },
+    {
+        "name": "HP3_Bal_LR25e7_KL025",
+        "actor_lr": 2.5e-6,
+        "anchor_kl_coef": 0.025,
+        "joint_bc_lr_scales": True,
+        "desc": "Balanced [1.5, 1.5, 2.0] LR scales, 2.5e-6 trunk LR, stronger 0.025 Massive-BC KL anchor",
+    },
+    {
+        "name": "HP4_Legacy250x_LR3e7_KL012",
+        "actor_lr": 3.0e-7,
+        "anchor_kl_coef": 0.012,
+        "joint_bc_lr_scales": False,
+        "desc": "Legacy [2.0, 80.0, 250.0] head/bridge/tactical LR scales control",
+    },
+]
+
+
+def ensure_clean_u0_grafted_ppo(
+    src_ppo: Path,
+    anchor_actor: Path,
+    dst_ppo: Path,
+    *,
+    normalize_joint_bc_lr_scales: bool = True,
+) -> Path:
+    """Normalize a grafted Massive-BC + E4-Critic PPO checkpoint to `updates=0` and bind Massive-BC anchors."""
+    if dst_ppo.is_file():
+        hdr_u = int(load_checkpoint(dst_ppo, map_location="cpu", mmap=True).get("updates", -1))
+        if hdr_u == 0:
+            return dst_ppo
+    ck = dict(load_checkpoint(src_ppo, map_location="cpu", mmap=False))
+    ck["updates"] = 0
+    ck["bc_anchor"] = str(anchor_actor)
+    ck["kl_anchor"] = str(anchor_actor)
+    ta = copy.deepcopy(ck.get("training_args") or {})
+    ta["bc_anchor"] = str(anchor_actor)
+    ta["kl_anchor"] = str(anchor_actor)
+    if normalize_joint_bc_lr_scales:
+        ta["actor_head_lr_scale"] = 1.5
+        ta["actor_bridge_lr_scale"] = 1.5
+        ta["actor_tactical_direct_lr_scale"] = 2.0
+    ck["training_args"] = ta
+    dst_ppo.parent.mkdir(parents=True, exist_ok=True)
+    tmp_p = dst_ppo.with_suffix(".safetensors.tmp")
+    save_safetensors_checkpoint(ck, tmp_p, fsync=True)
+    tmp_p.replace(dst_ppo)
+    del ck
+    gc.collect()
+    return dst_ppo
+
+
+def select_best_44m_hyperparams(
+    arm_records: dict[str, dict[str, Any]],
+    *,
+    baseline_dev_scores: dict[str, float],
+) -> dict[str, Any]:
+    """Rank 44.30M PPO hyperparameter candidates by human-takeover generalization + pool strength under Critic/entropy guardrails."""
+    ranked: list[dict[str, Any]] = []
+    for spec in HP_SWEEP_44M_SPECS:
+        nm = spec["name"]
+        rec = arm_records.get(nm)
+        if not rec:
+            continue
+        health = (rec.get("throughput_and_health") or {}).get("critic_health") or {}
+        slope = health.get("mean_slope")
+        ent = health.get("last_card_entropy")
+        init_err = float(health.get("max_initial_logp_error") or 0.0)
+        splits = rec.get("dev_splits") or {}
+        human_scores = [
+            float(splits[sp]["overall_score"])
+            for sp in ("val_58g", "heldout_v1_59g", "blind_v2_dev_64g")
+            if sp in splits and splits[sp].get("overall_score") is not None
+        ]
+        mean_human = float(np.mean(human_scores)) if human_scores else 0.0
+        fp_score = float(rec.get("fixed_pool_512g_score") or 0.0)
+        base_human_vals = [float(baseline_dev_scores[k]) for k in ("val_58g", "heldout_v1_59g", "blind_v2_dev_64g") if k in baseline_dev_scores]
+        base_human = float(np.mean(base_human_vals)) if base_human_vals else mean_human
+
+        healthy = bool(
+            (slope is None or 0.70 <= float(slope) <= 1.32)
+            and (ent is None or float(ent) >= 0.22)
+            and init_err <= 0.12
+            and (mean_human >= base_human - 0.030)
+        )
+        composite = round(0.70 * mean_human + 0.30 * fp_score, 5)
+        ranked.append({
+            "arm_name": nm,
+            "actor_lr": spec["actor_lr"],
+            "anchor_kl_coef": spec["anchor_kl_coef"],
+            "joint_bc_lr_scales": spec["joint_bc_lr_scales"],
+            "healthy": healthy,
+            "mean_human_dev_score": round(mean_human, 5),
+            "human_delta_vs_massive_bc": round(mean_human - base_human, 5),
+            "fixed_pool_512g_score": round(fp_score, 5),
+            "composite_score": composite,
+            "critic_slope": slope,
+            "last_card_entropy": ent,
+            "max_initial_logp_error": init_err,
+            "mean_sec_per_update": (rec.get("throughput_and_health") or {}).get("mean_sec_per_update"),
+        })
+
+    if not ranked:
+        raise RuntimeError("No completed hyperparameter sweep arms available to select from!")
+
+    healthy_pool = [r for r in ranked if r["healthy"]]
+    pool_to_sort = healthy_pool if healthy_pool else ranked
+    pool_to_sort.sort(key=lambda r: (r["composite_score"], r["mean_human_dev_score"]), reverse=True)
+    winner = pool_to_sort[0]
+    return {
+        "winner": winner,
+        "all_ranked": sorted(ranked, key=lambda r: (r["healthy"], r["composite_score"]), reverse=True),
+    }
+
+
+def run_44m_turbo_benchmark_and_hp_tuning(args: argparse.Namespace) -> int:
+    """Blackwell 44.30M Turbo PPO Throughput Benchmark + 6u E4 Critic Alignment + 4-Arm 12u Hyperparameter Sweep."""
+    crrl_root = Path("/content/crrl_training") if Path("/content/crrl_training").is_dir() else ROOT
+    work_dir = Path(args.work_dir)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    remote_root = str(args.remote_root).rstrip("/")
+    manifest_p = work_dir / "drive_manifest.json"
+    human_rs_ds = crrl_root / "datasets/human_replays_8tick_v1"
+
+    base_ppo_raw = Path(args.base_44m_ppo)
+    bc_actor_p = Path(args.bc_44m_actor)
+    stage = str(args.stage)
+
+    clean_u0_p = work_dir / "ppo_44m_bc_e4_clean_u000000.safetensors"
+    if base_ppo_raw.is_file() and bc_actor_p.is_file():
+        ensure_clean_u0_grafted_ppo(base_ppo_raw, bc_actor_p, clean_u0_p, normalize_joint_bc_lr_scales=True)
+
+    bench_json_p = work_dir / "44m_turbo_throughput_benchmark.json"
+
+    # Stage A: 3-Mode Blackwell 44.30M Throughput & Numerical Log-Prob Parity Benchmark (2u each: 1u Critic + 1u Actor+Critic)
+    if stage in ("benchmark", "all"):
+        bench_modes = [
+            (
+                "BENCH_44M_StandardOpt",
+                [
+                    "--critic-gradient-checkpointing", "0",
+                    "--play-only-placement", "1",
+                    "--cache-state-frames", "1",
+                    "--async-checkpoint", "1",
+                    "--ppo-actor-fp32", "1",
+                    "--allow-tf32", "0",
+                ],
+            ),
+            (
+                "BENCH_44M_Turbo_TF32",
+                adaptive_hardware_ppo_flags(turbo_44m=True, use_bf16_actor=False, joint_bc_scales=True),
+            ),
+            (
+                "BENCH_44M_Turbo_BF16",
+                adaptive_hardware_ppo_flags(turbo_44m=True, use_bf16_actor=True, joint_bc_scales=True),
+            ),
+        ]
+        bench_res: dict[str, Any] = {"gpu": detect_gpu_name(), "vram_gib": round(detect_gpu_vram_gib(), 2), "modes": {}}
+        for m_name, m_flags in bench_modes:
+            print(f"[44M Turbo Benchmark] Profiling {m_name} for {args.bench_updates} updates...", flush=True)
+            cmd_b = [
+                sys.executable, "-u", str(crrl_root / "scripts/run_controlled_lambda_ppo_ablation.py"),
+                "run-arm",
+                "--work-root", str(work_dir),
+                "--remote-root", remote_root,
+                "--arm-name", m_name,
+                "--base-ckpt", str(clean_u0_p),
+                "--base-u", "0",
+                "--target-delta", str(int(args.bench_updates)),
+                "--checkpoint-interval", str(int(args.bench_updates)),
+                "--gae-lambda", "0.995",
+                "--critic-warmup-delta", "1",
+                "--actor-lr", "1.5e-6",
+                "--bc-anchor-override", str(bc_actor_p),
+                "--kl-anchor-override", str(bc_actor_p),
+                "--replay-start-prob", "0.20",
+                "--replay-start-dataset", str(human_rs_ds),
+                "--replay-start-counter-prob", "0.60",
+                "--skip-eval",
+                "--skip-drive",
+            ] + m_flags
+            try:
+                subprocess.run(cmd_b, cwd=str(crrl_root), check=True)
+                tp = summarize_progress_throughput_and_coverage(work_dir / m_name / "progress.jsonl")
+                tp["passed"] = True
+                bench_res["modes"][m_name] = tp
+            except Exception as exc:
+                print(f"[44M Turbo Benchmark] {m_name} failed numerical check: {exc}", flush=True)
+                bench_res["modes"][m_name] = {"passed": False, "error": str(exc)}
+
+        std_sec = float((bench_res["modes"].get("BENCH_44M_StandardOpt") or {}).get("mean_sec_per_update") or 999.0)
+        tf32_m = bench_res["modes"].get("BENCH_44M_Turbo_TF32") or {}
+        bf16_m = bench_res["modes"].get("BENCH_44M_Turbo_BF16") or {}
+        tf32_sec = float(tf32_m.get("mean_sec_per_update") or 999.0)
+        bf16_sec = float(bf16_m.get("mean_sec_per_update") or 999.0)
+        bf16_err = float(((bf16_m.get("critic_health") or {}).get("max_initial_logp_error")) or 1.0)
+        use_bf16 = bool(bf16_m.get("passed") and bf16_err <= 0.045 and bf16_sec <= tf32_sec * 0.97)
+        chosen_sec = bf16_sec if use_bf16 else tf32_sec
+        bench_res["decision"] = {
+            "selected_mode": "turbo_bf16" if use_bf16 else "turbo_tf32",
+            "use_bf16_actor": use_bf16,
+            "standard_opt_sec_per_update": round(std_sec, 2),
+            "selected_turbo_sec_per_update": round(chosen_sec, 2),
+            "speedup_vs_standard_opt": round(std_sec / max(1e-6, chosen_sec), 3),
+            "speedup_vs_187m_baseline_192s": round(192.43 / max(1e-6, chosen_sec), 3),
+            "bf16_max_initial_logp_error": bf16_err,
+        }
+        bench_json_p.write_text(json.dumps(bench_res, indent=2) + "\n", encoding="utf-8")
+        if not args.skip_drive:
+            abl.rclone_upload_verified(bench_json_p, f"{remote_root}/{bench_json_p.name}", manifest_path=manifest_p)
+        print(f"[44M Turbo Benchmark] Decision: {json.dumps(bench_res['decision'])}", flush=True)
+
+    # Load benchmark decision if present (from local or Drive)
+    if not bench_json_p.is_file() and not args.skip_drive:
+        subprocess.run(["rclone", "copyto", f"{remote_root}/{bench_json_p.name}", str(bench_json_p), "--retries", "3"], check=False)
+    use_bf16_locked = bool(args.use_bf16_actor)
+    if bench_json_p.is_file():
+        b_obj = json.loads(bench_json_p.read_text(encoding="utf-8"))
+        use_bf16_locked = bool((b_obj.get("decision") or {}).get("use_bf16_actor", use_bf16_locked))
+
+    aligned_ppo_p = work_dir / "ppo_44m_e4_aligned_u000006.safetensors"
+    align_u = int(args.align_critic_updates)
+
+    # Stage B: Shared 6u E4-Critic Value Alignment under pi_{44M_MassiveBC} (actor frozen across all 6 updates)
+    if stage in ("align-critic", "all"):
+        align_arm = "ALIGN_44M_E4Critic_6u"
+        print(f"[44M Critic Align] Aligning 184.4M E4 Multi-Head MSE Critic for {align_u} updates under Frozen 44.30M Massive-BC...", flush=True)
+        cmd_al = [
+            sys.executable, "-u", str(crrl_root / "scripts/run_controlled_lambda_ppo_ablation.py"),
+            "run-arm",
+            "--work-root", str(work_dir),
+            "--remote-root", remote_root,
+            "--arm-name", align_arm,
+            "--base-ckpt", str(clean_u0_p),
+            "--base-u", "0",
+            "--target-delta", str(align_u),
+            "--checkpoint-interval", str(align_u),
+            "--gae-lambda", "0.995",
+            "--critic-warmup-delta", str(align_u),
+            "--critic-lr", "4.0e-6",
+            "--actor-lr", "1.0e-6",
+            "--bc-anchor-override", str(bc_actor_p),
+            "--kl-anchor-override", str(bc_actor_p),
+            "--replay-start-prob", "0.20",
+            "--replay-start-dataset", str(human_rs_ds),
+            "--replay-start-counter-prob", "0.60",
+            "--skip-eval",
+            "--bg-final-ppo-upload",
+        ] + adaptive_hardware_ppo_flags(turbo_44m=True, use_bf16_actor=use_bf16_locked, joint_bc_scales=True)
+        if args.skip_drive:
+            cmd_al.append("--skip-drive")
+        subprocess.run(cmd_al, cwd=str(crrl_root), check=True)
+        shutil.copyfile(work_dir / align_arm / "ppo_latest.safetensors", aligned_ppo_p)
+        align_tp = summarize_progress_throughput_and_coverage(work_dir / align_arm / "progress.jsonl")
+        (work_dir / "44m_e4_critic_alignment_summary.json").write_text(json.dumps(align_tp, indent=2) + "\n", encoding="utf-8")
+        if not args.skip_drive:
+            abl.rclone_upload_verified(aligned_ppo_p, f"{remote_root}/{aligned_ppo_p.name}", manifest_path=manifest_p, timeout=2400)
+            abl.rclone_upload_verified(
+                work_dir / "44m_e4_critic_alignment_summary.json",
+                f"{remote_root}/44m_e4_critic_alignment_summary.json",
+                manifest_path=manifest_p,
+            )
+
+    # Stage C: Controlled 4-Arm 12u PPO Hyperparameter Sweep (can be sharded 2+2 across Dual-G4 via `--only-arms`)
+    if stage in ("sweep", "all"):
+        if not aligned_ppo_p.is_file() and not args.skip_drive:
+            subprocess.run(["rclone", "copyto", f"{remote_root}/{aligned_ppo_p.name}", str(aligned_ppo_p), "--retries", "4"], check=True)
+        if not aligned_ppo_p.is_file():
+            raise FileNotFoundError(f"Aligned E4 Critic checkpoint missing: {aligned_ppo_p}")
+
+        only_set = {s.strip() for s in str(args.only_arms).split(",") if s.strip()}
+        selected_specs = [sp for sp in HP_SWEEP_44M_SPECS if (not only_set or sp["name"] in only_set)]
+        eval_cands: list[tuple[str, Path]] = [("New_44M_MassiveBC", bc_actor_p)]
+        part_records: dict[str, Any] = {}
+
+        for sp in selected_specs:
+            nm = sp["name"]
+            print(f"[44M HP Sweep] Running {nm} ({sp['desc']}) for {args.sweep_updates} updates...", flush=True)
+            scale_flags = (
+                ["--actor-head-lr-scale", "1.5", "--actor-bridge-lr-scale", "1.5", "--actor-tactical-direct-lr-scale", "2.0"]
+                if sp["joint_bc_lr_scales"]
+                else ["--actor-head-lr-scale", "2.0", "--actor-bridge-lr-scale", "80.0", "--actor-tactical-direct-lr-scale", "250.0"]
+            )
+            cmd_hp = [
+                sys.executable, "-u", str(crrl_root / "scripts/run_controlled_lambda_ppo_ablation.py"),
+                "run-arm",
+                "--work-root", str(work_dir),
+                "--remote-root", remote_root,
+                "--arm-name", nm,
+                "--base-ckpt", str(aligned_ppo_p),
+                "--base-u", str(align_u),
+                "--target-delta", str(int(args.sweep_updates)),
+                "--checkpoint-interval", "6",
+                "--gae-lambda", "0.995",
+                "--critic-warmup-updates", "0",
+                "--actor-lr", str(float(sp["actor_lr"])),
+                "--anchor-kl-coef", str(float(sp["anchor_kl_coef"])),
+                "--bc-anchor-override", str(bc_actor_p),
+                "--kl-anchor-override", str(bc_actor_p),
+                "--replay-start-prob", "0.20",
+                "--replay-start-dataset", str(human_rs_ds),
+                "--replay-start-counter-prob", "0.60",
+                "--skip-eval",
+                "--bg-final-ppo-upload",
+            ] + adaptive_hardware_ppo_flags(turbo_44m=True, use_bf16_actor=use_bf16_locked, joint_bc_scales=False) + scale_flags
+            if args.skip_drive:
+                cmd_hp.append("--skip-drive")
+            subprocess.run(cmd_hp, cwd=str(crrl_root), check=True)
+            act_exp = work_dir / nm / "actor_export.safetensors"
+            eval_cands.append((nm, act_exp))
+            part_records[nm] = {
+                "spec": sp,
+                "throughput_and_health": summarize_progress_throughput_and_coverage(work_dir / nm / "progress.jsonl"),
+            }
+
+        tag = "_".join(sp["name"] for sp in selected_specs)[:80] if only_set else "all4"
+        # Strict protocol: include_blind_v3_ref=False during hyperparameter tuning so v3 and v4 are NEVER touched for tuning!
+        dev_suite = evaluate_dev_generalization_suite(
+            crrl_root,
+            work_dir,
+            eval_cands,
+            out_json_name=f"44m_hp_dev_eval_{tag}.json",
+            include_blind_v3_ref=False,
+            remote_root=remote_root,
+            skip_drive=bool(args.skip_drive),
+        )
+        base_dev = {
+            sp_k: (dev_suite["splits"][sp_k]["models"].get("New_44M_MassiveBC") or {}).get("overall_score")
+            for sp_k in dev_suite["splits"]
+        }
+        for nm in list(part_records.keys()):
+            part_records[nm]["dev_splits"] = {
+                sp_k: dev_suite["splits"][sp_k]["models"].get(nm, {})
+                for sp_k in dev_suite["splits"]
+            }
+            fp_m = dev_suite["fixed_pool_512g"].get(nm, {})
+            part_records[nm]["fixed_pool_512g_score"] = fp_m.get("overall_score_rate") or fp_m.get("overall_score")
+            part_records[nm]["fixed_pool_512g"] = {k: v for k, v in fp_m.items() if k != "all_pair_scores"}
+            part_records[nm]["probe"] = dev_suite["probes"].get(nm)
+
+        part_out_p = work_dir / f"44m_hp_part_{tag}.json"
+        part_out_p.write_text(json.dumps({
+            "baseline_massive_bc_dev": base_dev,
+            "baseline_massive_bc_fixed_pool_512g": {
+                k: v for k, v in (dev_suite["fixed_pool_512g"].get("New_44M_MassiveBC") or {}).items() if k != "all_pair_scores"
+            },
+            "baseline_massive_bc_probe": dev_suite["probes"].get("New_44M_MassiveBC"),
+            "arms": part_records,
+        }, indent=2) + "\n", encoding="utf-8")
+        if not args.skip_drive:
+            abl.rclone_upload_verified(part_out_p, f"{remote_root}/{part_out_p.name}", manifest_path=manifest_p)
+
+    # Stage D: Merge all 4 sweep arms and select winning hyperparameters
+    if stage in ("merge-and-select", "all"):
+        if not args.skip_drive:
+            subprocess.run(
+                ["rclone", "copy", f"{remote_root}/", str(work_dir), "--include", "44m_hp_part_*.json", "--retries", "3"],
+                check=False,
+            )
+        merged_arms: dict[str, dict[str, Any]] = {}
+        base_dev_merged: dict[str, float] = {}
+        base_meta: dict[str, Any] = {}
+        for pp in sorted(work_dir.glob("44m_hp_part_*.json")):
+            obj = json.loads(pp.read_text(encoding="utf-8"))
+            for k, v in (obj.get("baseline_massive_bc_dev") or {}).items():
+                if v is not None:
+                    base_dev_merged[k] = float(v)
+            if obj.get("baseline_massive_bc_fixed_pool_512g"):
+                base_meta["fixed_pool_512g"] = obj["baseline_massive_bc_fixed_pool_512g"]
+            if obj.get("baseline_massive_bc_probe"):
+                base_meta["probe"] = obj["baseline_massive_bc_probe"]
+            merged_arms.update(obj.get("arms") or {})
+
+        selection = select_best_44m_hyperparams(merged_arms, baseline_dev_scores=base_dev_merged)
+        selection["use_bf16_actor"] = use_bf16_locked
+        final_hp_p = work_dir / "44m_ppo_hyperparam_tuning.json"
+        final_hp_p.write_text(json.dumps({
+            "use_bf16_actor": use_bf16_locked,
+            "baseline_new_44m_massive_bc": {"dev_scores": base_dev_merged, **base_meta},
+            "selection": selection,
+            "arms": merged_arms,
+        }, indent=2) + "\n", encoding="utf-8")
+        if not args.skip_drive:
+            abl.rclone_upload_verified(final_hp_p, f"{remote_root}/{final_hp_p.name}", manifest_path=manifest_p)
+        print(f"[44M HP Tuning] SELECTED WINNER: {json.dumps(selection['winner'])}", flush=True)
+
     return 0
 
 
@@ -2459,6 +2949,14 @@ def main() -> int:
     p_dyn.add_argument("--gate-min-jsd", type=float, default=0.012)
     p_dyn.add_argument("--eval-every-cycles", type=int, default=2)
     p_dyn.add_argument("--external-exploiters-only", action="store_true")
+    p_dyn.add_argument("--turbo-44m", action="store_true")
+    p_dyn.add_argument("--use-bf16-actor", action="store_true")
+    p_dyn.add_argument("--joint-bc-lr-scales", action="store_true")
+    p_dyn.add_argument("--main-actor-lr", type=float, default=None)
+    p_dyn.add_argument("--main-anchor-kl-coef", type=float, default=None)
+    p_dyn.add_argument("--main-bc-anchor", type=str, default="")
+    p_dyn.add_argument("--main-kl-anchor", type=str, default="")
+    p_dyn.add_argument("--exploiter-actor-lr", type=float, default=1.5e-6)
     p_dyn.add_argument("--remote-root", type=str, default=DEFAULT_PHASE6_REMOTE)
     p_dyn.add_argument("--skip-drive", action="store_true")
 
@@ -2484,7 +2982,29 @@ def main() -> int:
     p_daemon.add_argument("--gate-pairs", type=int, default=64)
     p_daemon.add_argument("--max-rotations", type=int, default=12)
     p_daemon.add_argument("--stop-at-main-u", type=int, default=0)
+    p_daemon.add_argument("--turbo-44m", action="store_true")
+    p_daemon.add_argument("--use-bf16-actor", action="store_true")
+    p_daemon.add_argument("--joint-bc-lr-scales", action="store_true")
+    p_daemon.add_argument("--exploiter-actor-lr", type=float, default=1.5e-6)
     p_daemon.add_argument("--remote-root", type=str, default=DEFAULT_PHASE6_REMOTE)
+
+    p_tune = sub.add_parser("tune-44m-ppo")
+    p_tune.add_argument("--work-dir", type=str, default="/content/crrl_training/runs/phase8_44m_league_20261211")
+    p_tune.add_argument("--base-44m-ppo", type=str, required=True)
+    p_tune.add_argument("--bc-44m-actor", type=str, required=True)
+    p_tune.add_argument(
+        "--stage",
+        type=str,
+        choices=["benchmark", "align-critic", "sweep", "merge-and-select", "all"],
+        default="all",
+    )
+    p_tune.add_argument("--bench-updates", type=int, default=2)
+    p_tune.add_argument("--align-critic-updates", type=int, default=6)
+    p_tune.add_argument("--sweep-updates", type=int, default=12)
+    p_tune.add_argument("--only-arms", type=str, default="")
+    p_tune.add_argument("--use-bf16-actor", action="store_true")
+    p_tune.add_argument("--remote-root", type=str, default="gdrive:cr_rl_ppo/experiments/phase8_44m_dynamic_league_20261211")
+    p_tune.add_argument("--skip-drive", action="store_true")
 
     p_cp = sub.add_parser("eval-cross-payoff")
     p_cp.add_argument("--work-dir", type=str, default="/content/crrl_training/runs/phase6_dynamic_league_20261211")
@@ -2547,6 +3067,8 @@ def main() -> int:
         return evaluate_cross_payoff_matrix(args)
     if args.cmd == "eval-final-blind-v4":
         return run_final_blind_holdout_v4_eval(args)
+    if args.cmd == "tune-44m-ppo":
+        return run_44m_turbo_benchmark_and_hp_tuning(args)
     return 1
 
 

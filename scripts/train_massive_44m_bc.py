@@ -781,6 +781,8 @@ def main() -> int:
             best_mod,
             bc_anchor_path=str(best_actor_path),
             kl_anchor_path=str(best_actor_path),
+            reset_updates=0,
+            normalize_joint_bc_lr_scales=True,
         )
         ppo_p = args.out_dir / f"best_{tier_tag}_bc_with_e4_critic_ppo.safetensors"
         ppo_tmp = ppo_p.with_suffix(".safetensors.tmp")

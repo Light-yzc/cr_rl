@@ -544,9 +544,18 @@ def run_arm(args: argparse.Namespace) -> dict[str, Any]:
 
     if getattr(args, "allow_joint_aux_bc", False):
         saved["allow_joint_aux_bc"] = True
-    if getattr(args, "critic_warmup_updates", None) is not None:
+    if getattr(args, "critic_warmup_delta", None) is not None:
+        saved["critic_warmup_updates"] = int(base_u) + max(0, int(args.critic_warmup_delta))
+        saved["critic_warmup_games"] = 0
+    elif getattr(args, "critic_warmup_updates", None) is not None:
         saved["critic_warmup_updates"] = int(args.critic_warmup_updates)
         saved["critic_warmup_games"] = 0
+    if getattr(args, "actor_head_lr_scale", None) is not None:
+        saved["actor_head_lr_scale"] = float(args.actor_head_lr_scale)
+    if getattr(args, "actor_bridge_lr_scale", None) is not None:
+        saved["actor_bridge_lr_scale"] = float(args.actor_bridge_lr_scale)
+    if getattr(args, "actor_tactical_direct_lr_scale", None) is not None:
+        saved["actor_tactical_direct_lr_scale"] = float(args.actor_tactical_direct_lr_scale)
     if getattr(args, "anchor_kl_coef", None) is not None:
         saved["anchor_kl_coef"] = float(args.anchor_kl_coef)
     if getattr(args, "anchor_kl_deadzone", None) is not None:
@@ -584,9 +593,18 @@ def run_arm(args: argparse.Namespace) -> dict[str, Any]:
         saved["async_checkpoint"] = bool(int(args.async_checkpoint))
     if getattr(args, "precision", None) is not None:
         saved["precision"] = str(args.precision)
+    if getattr(args, "ppo_actor_fp32", None) is not None:
+        use_fp32_actor = bool(int(args.ppo_actor_fp32))
+        saved["ppo_actor_fp32"] = use_fp32_actor
+        if not use_fp32_actor and float(saved.get("max_initial_logp_error") or 0.05) <= 0.05:
+            saved["max_initial_logp_error"] = 0.15
+    if getattr(args, "allow_tf32", None) is not None and int(args.allow_tf32) != 0:
+        if float(saved.get("max_initial_logp_error") or 0.05) <= 0.05:
+            saved["max_initial_logp_error"] = 0.15
     if getattr(args, "opponent_cache_size", None) is not None:
         saved["opponent_cache_size"] = int(args.opponent_cache_size)
         saved["rollout_opponent_cache_size"] = int(args.opponent_cache_size)
+        saved["training_opponent_cache_size"] = int(args.opponent_cache_size)
     if getattr(args, "keep_checkpoints", None) is not None:
         saved["keep_checkpoints"] = int(args.keep_checkpoints)
         saved["keep_periodic_checkpoints"] = int(args.keep_checkpoints)
@@ -718,6 +736,8 @@ def run_arm(args: argparse.Namespace) -> dict[str, Any]:
             ]
             env_w = os.environ.copy()
             env_w.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+            if getattr(args, "allow_tf32", None) is not None:
+                env_w["CRRL_ALLOW_TF32"] = "1" if int(args.allow_tf32) != 0 else "0"
             proc = subprocess.Popen(cmd_w, cwd=str(ROOT), env=env_w)
             while proc.poll() is None:
                 time.sleep(20.0)
@@ -949,6 +969,12 @@ def main() -> None:
     p_arm.add_argument("--base-ckpt", type=str, default=None)
     p_arm.add_argument("--base-u", type=int, default=None)
     p_arm.add_argument("--critic-warmup-updates", type=int, default=None)
+    p_arm.add_argument("--critic-warmup-delta", type=int, default=None)
+    p_arm.add_argument("--actor-head-lr-scale", type=float, default=None)
+    p_arm.add_argument("--actor-bridge-lr-scale", type=float, default=None)
+    p_arm.add_argument("--actor-tactical-direct-lr-scale", type=float, default=None)
+    p_arm.add_argument("--ppo-actor-fp32", type=int, default=None)
+    p_arm.add_argument("--allow-tf32", type=int, default=None)
     p_arm.add_argument("--kl-anchor-override", type=str, default=None)
     p_arm.add_argument("--anchor-kl-coef", type=float, default=None)
     p_arm.add_argument("--anchor-kl-deadzone", type=float, default=None)

@@ -484,3 +484,88 @@ def test_orchestrator_archetypes_jsd_and_monopoly_audit():
     assert gates["ready_for_production_long_run"] is True
 
 
+def test_44m_turbo_flags_graft_normalization_and_hp_selection():
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import run_dynamic_heterogeneous_league as dhl
+
+    t_ckpt = _make_teacher_ckpt()
+    med_mod, med_stats = build_downsized_actor(t_ckpt, tier="medium_41m", device="cpu")
+    assert 40_000_000 <= med_stats["total_params"] <= 48_000_000
+
+    fake_ppo = dict(
+        t_ckpt,
+        updates=2396,
+        critic={"dummy": torch.ones(4)},
+        training_args={
+            "actor_head_lr_scale": 2.0,
+            "actor_bridge_lr_scale": 80.0,
+            "actor_tactical_direct_lr_scale": 250.0,
+        },
+    )
+    grafted = graft_downsized_actor_into_ppo_checkpoint(
+        fake_ppo,
+        med_mod,
+        bc_anchor_path="/tmp/best_44m_bc.safetensors",
+        kl_anchor_path="/tmp/best_44m_bc.safetensors",
+        reset_updates=0,
+        normalize_joint_bc_lr_scales=True,
+    )
+    assert grafted["updates"] == 0
+    assert grafted["training_args"]["actor_head_lr_scale"] == 1.5
+    assert grafted["training_args"]["actor_bridge_lr_scale"] == 1.5
+    assert grafted["training_args"]["actor_tactical_direct_lr_scale"] == 2.0
+    assert grafted["training_args"]["bc_anchor"] == "/tmp/best_44m_bc.safetensors"
+
+    # Also verify ensure_clean_u0_grafted_ppo normalizes legacy u=2396 checkpoints cleanly
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        legacy_p = td_p / "legacy_u2396.safetensors"
+        legacy_grafted = graft_downsized_actor_into_ppo_checkpoint(fake_ppo, med_mod)
+        assert legacy_grafted["updates"] == 2396
+        save_safetensors_checkpoint(legacy_grafted, legacy_p)
+        clean_p = td_p / "clean_u0.safetensors"
+        dhl.ensure_clean_u0_grafted_ppo(legacy_p, Path("/tmp/anc.safetensors"), clean_p)
+        reloaded = load_checkpoint(clean_p, map_location="cpu")
+        assert reloaded["updates"] == 0
+        assert reloaded["training_args"]["actor_tactical_direct_lr_scale"] == 2.0
+        assert reloaded["bc_anchor"] == "/tmp/anc.safetensors"
+
+    # Verify Blackwell Turbo flags on >=70 GiB (or CPU fallback 0.0 GiB)
+    flags_bf16 = dhl.adaptive_hardware_ppo_flags(turbo_44m=True, use_bf16_actor=True, joint_bc_scales=True)
+    assert "--actor-batch-size" in flags_bf16 and flags_bf16[flags_bf16.index("--actor-batch-size") + 1] == "32"
+    assert "--opponent-cache-size" in flags_bf16 and flags_bf16[flags_bf16.index("--opponent-cache-size") + 1] == "24"
+    assert "--gradient-checkpointing" in flags_bf16 and flags_bf16[flags_bf16.index("--gradient-checkpointing") + 1] == "0"
+    assert "--ppo-actor-fp32" in flags_bf16 and flags_bf16[flags_bf16.index("--ppo-actor-fp32") + 1] == "0"
+    assert "--actor-tactical-direct-lr-scale" in flags_bf16 and flags_bf16[flags_bf16.index("--actor-tactical-direct-lr-scale") + 1] == "2.0"
+
+    # Verify hyperparameter selection rejects unhealthy overfitted arm even if FixedPool-4 is high
+    arm_recs = {
+        "HP1_Bal_LR1e6_KL010": {
+            "throughput_and_health": {"mean_sec_per_update": 55.0, "critic_health": {"mean_slope": 0.98, "last_card_entropy": 0.30, "max_initial_logp_error": 0.012}},
+            "dev_splits": {"val_58g": {"overall_score": 0.625}, "heldout_v1_59g": {"overall_score": 0.605}, "blind_v2_dev_64g": {"overall_score": 0.610}},
+            "fixed_pool_512g_score": 0.650,
+        },
+        "HP2_Bal_LR25e7_KL010": {
+            "throughput_and_health": {"mean_sec_per_update": 54.5, "critic_health": {"mean_slope": 1.01, "last_card_entropy": 0.29, "max_initial_logp_error": 0.014}},
+            "dev_splits": {"val_58g": {"overall_score": 0.640}, "heldout_v1_59g": {"overall_score": 0.620}, "blind_v2_dev_64g": {"overall_score": 0.630}},
+            "fixed_pool_512g_score": 0.675,
+        },
+        "HP4_Legacy250x_LR3e7_KL012": {
+            # Collapsed card entropy (0.16 < 0.22) despite high FixedPool-4 score (0.730) -> must be marked unhealthy!
+            "throughput_and_health": {"mean_sec_per_update": 56.0, "critic_health": {"mean_slope": 0.95, "last_card_entropy": 0.16, "max_initial_logp_error": 0.010}},
+            "dev_splits": {"val_58g": {"overall_score": 0.635}, "heldout_v1_59g": {"overall_score": 0.615}, "blind_v2_dev_64g": {"overall_score": 0.625}},
+            "fixed_pool_512g_score": 0.730,
+        },
+    }
+    sel = dhl.select_best_44m_hyperparams(
+        arm_recs,
+        baseline_dev_scores={"val_58g": 0.610, "heldout_v1_59g": 0.590, "blind_v2_dev_64g": 0.600},
+    )
+    assert sel["winner"]["arm_name"] == "HP2_Bal_LR25e7_KL010"
+    assert sel["winner"]["actor_lr"] == 2.5e-6
+    assert sel["winner"]["joint_bc_lr_scales"] is True
+
+
+

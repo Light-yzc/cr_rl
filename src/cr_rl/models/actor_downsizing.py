@@ -217,6 +217,8 @@ def graft_downsized_actor_into_ppo_checkpoint(
     *,
     bc_anchor_path: str | None = None,
     kl_anchor_path: str | None = None,
+    reset_updates: int | None = None,
+    normalize_joint_bc_lr_scales: bool = False,
 ) -> dict[str, Any]:
     """Pair a downsized Student Actor with an intact Large E4 Multi-Head Critic for single-variable PPO comparison."""
     out = dict(ppo_template)
@@ -245,6 +247,19 @@ def graft_downsized_actor_into_ppo_checkpoint(
     out["ema_model"] = None
     out["scaler"] = None
     out["actor_amp_scaler"] = None
+    if reset_updates is not None:
+        out["updates"] = int(reset_updates)
+    if normalize_joint_bc_lr_scales or bc_anchor_path is not None or kl_anchor_path is not None:
+        ta = copy.deepcopy(out.get("training_args") or {})
+        if normalize_joint_bc_lr_scales:
+            ta["actor_head_lr_scale"] = 1.5
+            ta["actor_bridge_lr_scale"] = 1.5
+            ta["actor_tactical_direct_lr_scale"] = 2.0
+        if bc_anchor_path is not None:
+            ta["bc_anchor"] = str(bc_anchor_path)
+        if kl_anchor_path is not None:
+            ta["kl_anchor"] = str(kl_anchor_path)
+        out["training_args"] = ta
     if bc_anchor_path is not None:
         out["bc_anchor"] = str(bc_anchor_path)
     if kl_anchor_path is not None:
