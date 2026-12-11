@@ -305,11 +305,12 @@ def run_direct_episode_group(
             sup_t = torch.as_tensor(batch_np["supervised_bool"], device=device)
 
             inputs = gpu_adapter(hdr_t, ents_t, cnts_t, lpack_t, time_mask_bool=tmask_t)
-            if training:
-                is_play_sup = sup_t & (acts_t > 0) & (acts_t < 2305)
-                inputs["placement_mask"] = is_play_sup
-                if hasattr(model, "learned_placement"):
-                    inputs["placement_slots"] = ((acts_t - 1) // 576).clamp(0, 3)
+            is_play_sup = sup_t & (acts_t > 0) & (acts_t < 2305)
+            inputs["placement_mask"] = is_play_sup
+            if hasattr(model, "learned_placement"):
+                inputs["placement_slots"] = ((acts_t - 1) // 576).clamp(0, 3)
+            if not training:
+                inputs["allow_selective_placement"] = True
 
             with amp_ctx:
                 output, _, memory = model.forward_state(**inputs, state=memory, compute_value=False)
