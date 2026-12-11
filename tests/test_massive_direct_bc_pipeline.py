@@ -451,3 +451,50 @@ def test_vectorized_compact_bc_loss_and_gradient_parity(tmp_path: Path):
     for (n1, p1), (n2, p2) in zip(mod_fast.named_parameters(), mod_ref.named_parameters()):
         assert n1 == n2
         assert torch.allclose(p1, p2, atol=2.5e-5), f"Param mismatch on {n1}: max_diff={(p1-p2).abs().max().item()}"
+
+
+def test_bc_warm_restart_and_plateau_saturation_tracker():
+    from train_massive_44m_bc import compute_scheduled_bc_lr, update_bc_plateau_tracker
+
+    # 1. Warm restart at step=8000 ramps from 2e-5 to 2.0e-4 over 250 steps, then cosine decays to 1e-5 at 32000
+    lr_8000 = compute_scheduled_bc_lr(
+        8000, total_steps=32000, peak_lr=2.0e-4, min_lr=1.0e-5, warmup_steps=200,
+        restart_origin_step=8000, restart_start_lr=2.0e-5, restart_warmup_steps=250, lr_scale=1.0,
+    )
+    lr_8249 = compute_scheduled_bc_lr(
+        8249, total_steps=32000, peak_lr=2.0e-4, min_lr=1.0e-5, warmup_steps=200,
+        restart_origin_step=8000, restart_start_lr=2.0e-5, restart_warmup_steps=250, lr_scale=1.0,
+    )
+    lr_8249_halved = compute_scheduled_bc_lr(
+        8249, total_steps=32000, peak_lr=2.0e-4, min_lr=1.0e-5, warmup_steps=200,
+        restart_origin_step=8000, restart_start_lr=2.0e-5, restart_warmup_steps=250, lr_scale=0.5,
+    )
+    assert 2.0e-5 < lr_8000 < 3.0e-5
+    assert abs(lr_8249 - 2.0e-4) < 1e-7
+    assert abs(lr_8249_halved - 1.0e-4) < 1e-7
+
+    # 2. Plateau tracker: meaningful gains reset patience; 2 flat vals halve LR; 5 flat vals declare BC saturation!
+    st = {"patience_ref_loss": 2.9186, "no_improve_vals": 0, "lr_scale": 1.0}
+    r1 = update_bc_plateau_tracker(2.9050, best_val_loss=2.9050, patience_vals=5, min_val_delta=0.0015, **st)
+    assert r1["meaningful_gain"] is True and r1["no_improve_vals"] == 0 and r1["saturated"] is False
+    st = {k: r1[k] for k in ("patience_ref_loss", "no_improve_vals", "lr_scale")}
+
+    for step_idx in range(1, 5):
+        r = update_bc_plateau_tracker(2.9042, best_val_loss=2.9042, patience_vals=5, min_val_delta=0.0015, **st)
+        assert r["saturated"] is False
+        assert r["no_improve_vals"] == step_idx
+        if step_idx in (2, 4):
+            assert r["lr_reduced"] is True
+        st = {k: r[k] for k in ("patience_ref_loss", "no_improve_vals", "lr_scale")}
+    assert abs(st["lr_scale"] - 0.25) < 1e-6
+
+    r5 = update_bc_plateau_tracker(2.9040, best_val_loss=2.9040, patience_vals=5, min_val_delta=0.0015, **st)
+    assert r5["saturated"] is True and "val_plateau_saturated" in r5["reason"]
+
+    # 3. Overfitting onset triggers immediate protection stop
+    ov = update_bc_plateau_tracker(
+        2.9200, patience_ref_loss=2.9040, best_val_loss=2.9040, no_improve_vals=1,
+        lr_scale=0.5, patience_vals=5, overfit_val_tolerance=0.0080,
+    )
+    assert ov["saturated"] is True and "val_overfit_onset" in ov["reason"]
+

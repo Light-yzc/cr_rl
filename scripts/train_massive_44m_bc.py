@@ -584,11 +584,111 @@ def cosine_lr(step: int, total_steps: int, peak_lr: float, min_lr: float, warmup
     return min_lr + 0.5 * (peak_lr - min_lr) * (1.0 + math.cos(math.pi * progress))
 
 
+def compute_scheduled_bc_lr(
+    step: int,
+    *,
+    total_steps: int,
+    peak_lr: float,
+    min_lr: float,
+    warmup_steps: int,
+    restart_origin_step: int = -1,
+    restart_start_lr: float = 2.0e-5,
+    restart_warmup_steps: int = 250,
+    lr_scale: float = 1.0,
+) -> float:
+    """Compute BC learning rate supporting deterministic multi-epoch warm-restart + ReduceLROnPlateau scaling."""
+    if restart_origin_step >= 0 and step >= restart_origin_step:
+        rel_step = step - restart_origin_step
+        span_steps = max(1, total_steps - restart_origin_step)
+        rw = max(1, restart_warmup_steps)
+        if rel_step < rw:
+            frac = (rel_step + 1) / rw
+            base_lr = restart_start_lr + frac * (peak_lr - restart_start_lr)
+        elif rel_step >= span_steps:
+            base_lr = min_lr
+        else:
+            progress = (rel_step - rw) / max(1, span_steps - rw)
+            base_lr = min_lr + 0.5 * (peak_lr - min_lr) * (1.0 + math.cos(math.pi * progress))
+    else:
+        base_lr = cosine_lr(step, total_steps, peak_lr, min_lr, warmup_steps)
+    return max(min_lr * 0.5, base_lr * float(lr_scale))
+
+
+def update_bc_plateau_tracker(
+    val_loss: float,
+    *,
+    patience_ref_loss: float,
+    best_val_loss: float,
+    no_improve_vals: int,
+    lr_scale: float,
+    min_val_delta: float = 0.0015,
+    patience_vals: int = 5,
+    reduce_lr_every_vals: int = 2,
+    lr_reduce_factor: float = 0.5,
+    overfit_val_tolerance: float = 0.0080,
+) -> dict[str, Any]:
+    """Evaluate whether BC is still meaningfully improving or has reached true capacity/data saturation."""
+    if val_loss <= patience_ref_loss - float(min_val_delta):
+        return {
+            "meaningful_gain": True,
+            "patience_ref_loss": float(val_loss),
+            "no_improve_vals": 0,
+            "lr_scale": float(lr_scale),
+            "lr_reduced": False,
+            "saturated": False,
+            "reason": "",
+        }
+
+    new_no_imp = int(no_improve_vals) + 1
+    new_scale = float(lr_scale)
+    lr_reduced = False
+    if patience_vals > 0 and reduce_lr_every_vals > 0 and (new_no_imp % int(reduce_lr_every_vals) == 0):
+        reduced = max(0.125, new_scale * float(lr_reduce_factor))
+        if reduced < new_scale - 1e-9:
+            new_scale = reduced
+            lr_reduced = True
+
+    if patience_vals > 0 and val_loss > float(best_val_loss) + float(overfit_val_tolerance):
+        return {
+            "meaningful_gain": False,
+            "patience_ref_loss": float(patience_ref_loss),
+            "no_improve_vals": new_no_imp,
+            "lr_scale": new_scale,
+            "lr_reduced": lr_reduced,
+            "saturated": True,
+            "reason": f"val_overfit_onset(val={val_loss:.4f} > best={best_val_loss:.4f}+{overfit_val_tolerance:.4f})",
+        }
+
+    if patience_vals > 0 and new_no_imp >= int(patience_vals):
+        return {
+            "meaningful_gain": False,
+            "patience_ref_loss": float(patience_ref_loss),
+            "no_improve_vals": new_no_imp,
+            "lr_scale": new_scale,
+            "lr_reduced": lr_reduced,
+            "saturated": True,
+            "reason": f"val_plateau_saturated(no_gain>={min_val_delta:.4f}_for_{new_no_imp}_vals)",
+        }
+
+    return {
+        "meaningful_gain": False,
+        "patience_ref_loss": float(patience_ref_loss),
+        "no_improve_vals": new_no_imp,
+        "lr_scale": new_scale,
+        "lr_reduced": lr_reduced,
+        "saturated": False,
+        "reason": "",
+    }
+
+
 def _rclone_sync_file(local_path: Path, remote_dir: str) -> bool:
     if not remote_dir:
         return False
     remote_file = f"{remote_dir.rstrip('/')}/{local_path.name}"
-    res = subprocess.run(["rclone", "copyto", str(local_path), remote_file, "--retries", "3"], capture_output=True)
+    res = subprocess.run(
+        ["rclone", "copyto", str(local_path), remote_file, "--drive-chunk-size", "128M", "--retries", "3"],
+        capture_output=True,
+    )
     if res.returncode != 0:
         return False
     chk = subprocess.run(["rclone", "lsjson", remote_file], capture_output=True, text=True)
@@ -617,6 +717,14 @@ def main() -> int:
     ap.add_argument("--weight-decay", type=float, default=0.01)
     ap.add_argument("--warmup-steps", type=int, default=250)
     ap.add_argument("--total-steps", type=int, default=12000)
+    ap.add_argument("--restart-origin-step", type=int, default=-1)
+    ap.add_argument("--restart-start-lr", type=float, default=2.0e-5)
+    ap.add_argument("--restart-warmup-steps", type=int, default=250)
+    ap.add_argument("--patience-vals", type=int, default=0, help="Auto-stop BC when val_loss plateaus across N consecutive validations")
+    ap.add_argument("--min-val-delta", type=float, default=0.0015)
+    ap.add_argument("--reduce-lr-every-vals", type=int, default=2)
+    ap.add_argument("--lr-reduce-factor", type=float, default=0.5)
+    ap.add_argument("--overfit-val-tolerance", type=float, default=0.0080)
     ap.add_argument("--val-every-steps", type=int, default=500)
     ap.add_argument("--save-every-steps", type=int, default=500)
     ap.add_argument("--min-initial-train-shards", type=int, default=8)
@@ -729,6 +837,11 @@ def main() -> int:
     resume_path = args.out_dir / "latest_trainer_state.pt"
     opt_step = 0
     best_val_loss = float("inf")
+    patience_ref_loss = float("inf")
+    no_improve_vals = 0
+    lr_scale = 1.0
+    saturated_now = False
+    saturation_reason = ""
     seen_shards_count: dict[str, int] = {}
     history_log: list[dict[str, Any]] = []
     cum_episodes_trained = 0
@@ -746,11 +859,18 @@ def main() -> int:
         optimizer.load_state_dict(st["optimizer"])
         opt_step = int(st["opt_step"])
         best_val_loss = float(st["best_val_loss"])
+        patience_ref_loss = float(st.get("patience_ref_loss", best_val_loss))
+        no_improve_vals = int(st.get("no_improve_vals", 0))
+        lr_scale = float(st.get("lr_scale", 1.0))
         seen_shards_count = dict(st.get("seen_shards_count", {}))
         history_log = list(st.get("history_log", []))
         cum_episodes_trained = int(st.get("cum_episodes_trained", 0))
         cum_frames_trained = int(st.get("cum_frames_trained", 0))
-        print(f"[Resume] Restored Medium-44.30M BC trainer at opt_step={opt_step}, best_val_loss={best_val_loss:.5f}", flush=True)
+        print(
+            f"[Resume] Restored {args.tier} BC trainer at opt_step={opt_step}, "
+            f"best_val_loss={best_val_loss:.5f}, no_improve_vals={no_improve_vals}, lr_scale={lr_scale:.3f}",
+            flush=True,
+        )
     else:
         prior_info = fit_empirical_card_location_prior_from_shards(
             model, train_paths[: min(16, len(train_paths))], schema, sigma=1.0
@@ -807,6 +927,9 @@ def main() -> int:
                 "optimizer": optimizer.state_dict(),
                 "opt_step": opt_step,
                 "best_val_loss": best_val_loss,
+                "patience_ref_loss": patience_ref_loss,
+                "no_improve_vals": no_improve_vals,
+                "lr_scale": lr_scale,
                 "seen_shards_count": seen_shards_count,
                 "history_log": history_log,
                 "cum_episodes_trained": cum_episodes_trained,
@@ -865,7 +988,7 @@ def main() -> int:
     t_win = time.perf_counter()
 
     with ThreadPoolExecutor(max_workers=2) as prefetcher:
-        while opt_step < args.total_steps:
+        while opt_step < args.total_steps and not saturated_now:
             train_paths, val_paths, builder_done, sampled_prior = _discover_shards()
             # Prioritize least-visited shards first so newly generated shards from CPU workers are trained immediately!
             by_visits: dict[int, list[Path]] = {}
@@ -886,7 +1009,7 @@ def main() -> int:
             next_fut: Future[LoadedDirectShard] | None = prefetcher.submit(LoadedDirectShard, ordered_shards[0])
 
             for s_idx, sp in enumerate(ordered_shards):
-                if opt_step >= args.total_steps:
+                if opt_step >= args.total_steps or saturated_now:
                     break
                 assert next_fut is not None
                 cur_shard = next_fut.result()
@@ -897,9 +1020,19 @@ def main() -> int:
 
                 groups = make_length_bucketed_groups(cur_shard, args.episode_batch_size, rng, shuffle=True)
                 for grp in groups:
-                    if opt_step >= args.total_steps:
+                    if opt_step >= args.total_steps or saturated_now:
                         break
-                    lr_now = cosine_lr(opt_step, args.total_steps, args.peak_lr, args.min_lr, args.warmup_steps)
+                    lr_now = compute_scheduled_bc_lr(
+                        opt_step,
+                        total_steps=args.total_steps,
+                        peak_lr=args.peak_lr,
+                        min_lr=args.min_lr,
+                        warmup_steps=args.warmup_steps,
+                        restart_origin_step=args.restart_origin_step,
+                        restart_start_lr=args.restart_start_lr,
+                        restart_warmup_steps=args.restart_warmup_steps,
+                        lr_scale=lr_scale,
+                    )
                     for pg in optimizer.param_groups:
                         pg["lr"] = lr_now
 
@@ -965,22 +1098,62 @@ def main() -> int:
                             is_best = val_m["loss"] < best_val_loss
                             if is_best:
                                 best_val_loss = val_m["loss"]
-                            history_log.append({"kind": "val", "step": opt_step, "is_best": is_best, **val_m})
+                            plat = update_bc_plateau_tracker(
+                                float(val_m["loss"]),
+                                patience_ref_loss=patience_ref_loss,
+                                best_val_loss=best_val_loss,
+                                no_improve_vals=no_improve_vals,
+                                lr_scale=lr_scale,
+                                min_val_delta=args.min_val_delta,
+                                patience_vals=args.patience_vals,
+                                reduce_lr_every_vals=args.reduce_lr_every_vals,
+                                lr_reduce_factor=args.lr_reduce_factor,
+                                overfit_val_tolerance=args.overfit_val_tolerance,
+                            )
+                            patience_ref_loss = plat["patience_ref_loss"]
+                            no_improve_vals = plat["no_improve_vals"]
+                            lr_scale = plat["lr_scale"]
+                            saturated_now = plat["saturated"]
+                            saturation_reason = plat["reason"]
+                            history_log.append({
+                                "kind": "val",
+                                "step": opt_step,
+                                "is_best": is_best,
+                                "no_improve_vals": no_improve_vals,
+                                "lr_scale": lr_scale,
+                                "saturated": saturated_now,
+                                **val_m,
+                            })
                             print(
                                 f"[VAL step={opt_step}] loss={val_m['loss']:.4f} (best={best_val_loss:.4f} {'*BEST*' if is_best else ''}) "
                                 f"card={val_m['card_loss']:.4f} pos={val_m['position_loss']:.4f} "
                                 f"slot_acc={val_m['slot_acc']:.4f} act_rec={val_m['act_recall']:.4f} "
-                                f"wait_acc={val_m['wait_acc']:.4f} tile_d={val_m['tile_mean_dist']:.2f} ({val_m['val_seconds']}s)",
+                                f"wait_acc={val_m['wait_acc']:.4f} tile_d={val_m['tile_mean_dist']:.2f} "
+                                f"plateau={no_improve_vals}/{args.patience_vals} lr_scale={lr_scale:.3f} ({val_m['val_seconds']}s)",
                                 flush=True,
                             )
-                            tag = f"milestone_step_{opt_step:05d}" if (opt_step % 2000 == 0 or opt_step == args.total_steps) else "latest"
+                            if plat["lr_reduced"]:
+                                print(
+                                    f"[PlateauLR step={opt_step}] Validation gain < {args.min_val_delta:.4f} for {no_improve_vals} vals -> "
+                                    f"reducing LR scale to {lr_scale:.3f} to squeeze fine-grained convergence!",
+                                    flush=True,
+                                )
+                            tag = f"milestone_step_{opt_step:05d}" if (opt_step % 2000 == 0 or opt_step == args.total_steps or saturated_now) else "latest"
                             _save_checkpoints(tag, val_metrics=val_m, is_best=is_best)
+                            if saturated_now:
+                                print(
+                                    f"[BC SATURATION REACHED] step={opt_step} best_val_loss={best_val_loss:.5f} reason={saturation_reason}",
+                                    flush=True,
+                                )
                             t_win = time.perf_counter()
                         elif opt_step % args.save_every_steps == 0:
                             _save_checkpoints("latest", is_best=False)
 
                 seen_shards_count[sp.name] = seen_shards_count.get(sp.name, 0) + 1
                 del cur_shard
+
+                if saturated_now:
+                    break
 
                 # Re-check if brand-new unseen shards arrived from CPU workers so we immediately jump to unseen data!
                 tr_latest, _, _, _ = _discover_shards()
@@ -989,8 +1162,24 @@ def main() -> int:
                     break
 
     best_final_p = args.out_dir / f"best_{tier_tag}_bc_actor.safetensors"
-    if best_final_p.is_file() and not (args.out_dir / f"best_{tier_tag}_bc_with_e4_critic_ppo.safetensors").is_file():
+    if best_final_p.is_file():
         _export_grafted_e4_ppo(best_final_p)
+    sat_doc = {
+        "tier": args.tier,
+        "final_step": opt_step,
+        "best_val_loss": round(best_val_loss, 6),
+        "saturated": bool(saturated_now or opt_step >= args.total_steps),
+        "saturation_reason": saturation_reason or "reached_total_steps",
+        "no_improve_vals": no_improve_vals,
+        "final_lr_scale": lr_scale,
+        "cum_episodes_trained": cum_episodes_trained,
+        "cum_frames_trained": cum_frames_trained,
+        "approx_dataset_epochs": round(cum_episodes_trained / 729762.0, 3),
+        "unique_shards_seen": len(seen_shards_count),
+    }
+    sat_p = args.out_dir / "bc_saturation_summary.json"
+    atomic_json(sat_p, sat_doc)
+    _queue_sync(sat_p)
     for fut in list(bg_upload_futs):
         try:
             fut.result(timeout=600)
