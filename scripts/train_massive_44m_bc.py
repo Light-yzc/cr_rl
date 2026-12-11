@@ -640,10 +640,32 @@ def main() -> int:
     # Wait for dataset builder to publish backend_schema_metadata.json & initial shards
     schema_meta_path = args.dataset_dir / "backend_schema_metadata.json"
     manifest_path = args.dataset_dir / "dataset_live_manifest.json"
+    verified_size_cache: dict[str, int] = {}
+
+    def _is_complete_shard(sh_p: Path) -> bool:
+        if ".tmp" in sh_p.name or ".partial" in sh_p.name or not sh_p.is_file():
+            return False
+        exp = verified_size_cache.get(sh_p.name)
+        if exp is None:
+            rc_p = args.dataset_dir / "receipts" / f"{sh_p.stem}.json"
+            if not rc_p.is_file():
+                return False
+            try:
+                rec = json.loads(rc_p.read_text(encoding="utf-8"))
+                exp = int(rec.get("compressed_bytes", -1))
+                if exp > 0:
+                    verified_size_cache[sh_p.name] = exp
+            except Exception:
+                return False
+        try:
+            return exp is not None and exp > 0 and int(sh_p.stat().st_size) == exp
+        except Exception:
+            return False
+
     def _discover_dataset_files() -> tuple[list[Path], list[Path], bool, float]:
         sh_dir = args.dataset_dir / "shards"
-        tr_disk = sorted(p for p in sh_dir.glob("train_block_*.npz") if ".tmp" not in p.name and ".partial" not in p.name)
-        va_disk = sorted(p for p in sh_dir.glob("val_block_*.npz") if ".tmp" not in p.name and ".partial" not in p.name)
+        tr_disk = sorted(p for p in sh_dir.glob("train_block_*.npz") if _is_complete_shard(p))
+        va_disk = sorted(p for p in sh_dir.glob("val_block_*.npz") if _is_complete_shard(p))
         completed = False
         prior = 0.06
         if manifest_path.is_file():

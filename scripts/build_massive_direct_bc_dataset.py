@@ -369,7 +369,12 @@ def _reconstruct_macro_shard_worker(task: dict[str, Any]) -> dict[str, Any]:
     shard_out = out_dir / "shards" / shard_name
     receipt_out = out_dir / "receipts" / (Path(shard_name).stem + ".json")
     if shard_out.is_file() and receipt_out.is_file():
-        return json.loads(receipt_out.read_text(encoding="utf-8"))
+        try:
+            rec_cached = json.loads(receipt_out.read_text(encoding="utf-8"))
+            if rec_cached.get("empty", False) or int(shard_out.stat().st_size) == int(rec_cached.get("compressed_bytes", -1)):
+                return rec_cached
+        except Exception:
+            pass
 
     t0 = time.perf_counter()
     paths = SimulatorPaths.discover()
