@@ -992,8 +992,6 @@ def main() -> int:
             completed_receipts[t["shard_name"]] = rec
             if args.drive_remote and not rec.get("empty", False):
                 if args.skip_reupload_existing:
-                    if reconstructed_rc:
-                        _rclone_upload_verified(rc_p, f"{args.drive_remote.rstrip('/')}/receipts")
                     with upload_lock:
                         uploaded_shards.add(sh_p.name)
                 else:
