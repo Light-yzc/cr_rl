@@ -728,6 +728,38 @@ def main() -> int:
         model.mark_weights_updated()
         print("[PlacementPrior] Initialized card_location_bias from train shards:", json.dumps(prior_info), flush=True)
 
+    bg_uploader = ThreadPoolExecutor(max_workers=2)
+    bg_upload_futs: list[Future[bool]] = []
+
+    def _queue_sync(local_path: Path) -> None:
+        if not args.drive_remote:
+            return
+        bg_upload_futs[:] = [f for f in bg_upload_futs if not f.done()]
+        bg_upload_futs.append(bg_uploader.submit(_rclone_sync_file, local_path, args.drive_remote))
+
+    def _export_grafted_e4_ppo(best_actor_path: Path) -> Path | None:
+        if args.ppo_critic_template is None or not args.ppo_critic_template.is_file() or not best_actor_path.is_file():
+            return None
+        from cr_rl.models.state_policy import state_model_from_checkpoint
+
+        best_ck = load_checkpoint(best_actor_path, map_location="cpu", mmap=True)
+        best_mod = state_model_from_checkpoint(best_ck, "cpu")
+        ppo_tmpl = load_checkpoint(args.ppo_critic_template, map_location="cpu", mmap=True)
+        ppo_grafted = graft_downsized_actor_into_ppo_checkpoint(
+            ppo_tmpl,
+            best_mod,
+            bc_anchor_path=str(best_actor_path),
+            kl_anchor_path=str(best_actor_path),
+        )
+        ppo_p = args.out_dir / "best_44m_bc_with_e4_critic_ppo.safetensors"
+        ppo_tmp = ppo_p.with_suffix(".safetensors.tmp")
+        save_safetensors_checkpoint(ppo_grafted, ppo_tmp, fsync=True)
+        ppo_tmp.replace(ppo_p)
+        del best_ck, best_mod, ppo_tmpl, ppo_grafted
+        gc.collect()
+        _queue_sync(ppo_p)
+        return ppo_p
+
     def _save_checkpoints(tag: str, val_metrics: dict[str, Any] | None = None, is_best: bool = False) -> None:
         actor_payload = export_actor_checkpoint(model, updates=opt_step)
         latest_st_p = args.out_dir / "latest_44m_bc_actor.safetensors"
@@ -762,36 +794,23 @@ def main() -> int:
             "history": history_log,
         })
 
-        if tag.startswith("milestone_"):
-            ms_p = args.out_dir / f"{tag}_44m_bc_actor.safetensors"
-            save_safetensors_checkpoint(actor_payload, ms_p, fsync=True)
-            _rclone_sync_file(ms_p, args.drive_remote)
-
         if is_best:
             best_st_p = args.out_dir / "best_44m_bc_actor.safetensors"
             tmp_b = best_st_p.with_suffix(".safetensors.tmp")
             save_safetensors_checkpoint(actor_payload, tmp_b, fsync=True)
             tmp_b.replace(best_st_p)
-            _rclone_sync_file(best_st_p, args.drive_remote)
+            _queue_sync(best_st_p)
 
-            if args.ppo_critic_template is not None and args.ppo_critic_template.is_file():
-                ppo_tmpl = load_checkpoint(args.ppo_critic_template, map_location="cpu", mmap=True)
-                ppo_grafted = graft_downsized_actor_into_ppo_checkpoint(
-                    ppo_tmpl,
-                    model,
-                    bc_anchor_path=str(best_st_p),
-                    kl_anchor_path=str(best_st_p),
-                )
-                ppo_p = args.out_dir / "best_44m_bc_with_e4_critic_ppo.pt"
-                ppo_tmp = ppo_p.with_suffix(".pt.tmp")
-                torch.save(ppo_grafted, ppo_tmp)
-                ppo_tmp.replace(ppo_p)
-                del ppo_tmpl, ppo_grafted
-                gc.collect()
-                _rclone_sync_file(ppo_p, args.drive_remote)
+        if tag.startswith("milestone_"):
+            ms_p = args.out_dir / f"{tag}_44m_bc_actor.safetensors"
+            save_safetensors_checkpoint(actor_payload, ms_p, fsync=True)
+            _queue_sync(ms_p)
+            best_now = args.out_dir / "best_44m_bc_actor.safetensors"
+            if best_now.is_file():
+                _export_grafted_e4_ppo(best_now)
 
-        _rclone_sync_file(latest_st_p, args.drive_remote)
-        _rclone_sync_file(args.out_dir / "training_metrics_log.json", args.drive_remote)
+        _queue_sync(latest_st_p)
+        _queue_sync(args.out_dir / "training_metrics_log.json")
 
     t_train_start = time.perf_counter()
     if opt_step == 0 and val_paths:
@@ -935,6 +954,16 @@ def main() -> int:
                 unseen_now = [p for p in tr_latest if seen_shards_count.get(p.name, 0) == 0]
                 if unseen_now and seen_shards_count.get(sp.name, 0) >= 1 and len(tr_latest) > len(train_paths) + 3:
                     break
+
+    best_final_p = args.out_dir / "best_44m_bc_actor.safetensors"
+    if best_final_p.is_file() and not (args.out_dir / "best_44m_bc_with_e4_critic_ppo.safetensors").is_file():
+        _export_grafted_e4_ppo(best_final_p)
+    for fut in list(bg_upload_futs):
+        try:
+            fut.result(timeout=600)
+        except Exception:
+            pass
+    bg_uploader.shutdown(wait=True)
 
     total_sec = time.perf_counter() - t_train_start
     print(

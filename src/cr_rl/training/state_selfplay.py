@@ -4152,7 +4152,7 @@ class PersistentStateSelfplay:
     def emit(self, **event) -> None:
         if self.rank != 0:
             return
-        if self.telemetry is not None:
+        if getattr(self, "telemetry", None) is not None:
             self.telemetry.log(event)
         progress_path = getattr(self.args, "progress_jsonl", None) or (self.out / "progress.jsonl")
         progress_path = Path(progress_path)
