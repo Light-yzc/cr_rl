@@ -798,6 +798,11 @@ def run_numerical_parity_and_pipeline_benchmark(args: argparse.Namespace) -> int
     base_u = int(load_checkpoint(base_ppo_p, map_location="cpu", mmap=True).get("updates", 2108))
 
     def _run_bench_arm(arm_name: str, ckpt_p: Path, extra_flags: list[str], extra_env: dict[str, str] | None = None) -> dict[str, Any]:
+        prog_p = work_dir / arm_name / "progress.jsonl"
+        if prog_p.is_file() and len([ln for ln in prog_p.read_text(encoding="utf-8").splitlines() if ln.strip()]) >= int(args.bench_updates):
+            stats = summarize_progress_throughput_and_coverage(prog_p)
+            stats["outer_wall_seconds"] = round(float(stats["mean_sec_per_update"]) * int(args.bench_updates), 2)
+            return stats
         env_d = os.environ.copy()
         env_d.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
         if extra_env:
@@ -823,7 +828,7 @@ def run_numerical_parity_and_pipeline_benchmark(args: argparse.Namespace) -> int
         t_a = time.perf_counter()
         subprocess.run(cmd, cwd=str(crrl_root), env=env_d, check=True)
         wall = round(time.perf_counter() - t_a, 2)
-        stats = summarize_progress_throughput_and_coverage(work_dir / arm_name / "progress.jsonl")
+        stats = summarize_progress_throughput_and_coverage(prog_p)
         stats["outer_wall_seconds"] = wall
         return stats
 
@@ -846,33 +851,35 @@ def run_numerical_parity_and_pipeline_benchmark(args: argparse.Namespace) -> int
     # 4. Build & Distill Intermediate `Mid125-126.60M` Candidate (short 25-round online distillation + 2u optimized PPO benchmark)
     print("[Pillar I] Distilling & Benchmarking Intermediate `Mid125-126.60M` Main Candidate...", flush=True)
     distill_mid125_name = "DISTILL_Mid126M_Candidate"
-    vram_now = detect_gpu_vram_gib()
-    dist_envs = "24" if (0.0 < vram_now < 35.0) else "48"
-    dist_mb = "8" if (0.0 < vram_now < 35.0) else "16"
-    subprocess.run(
-        [
-            sys.executable, "-u", str(crrl_root / "scripts/distill_and_ablate_downsized_actor.py"),
-            "distill",
-            "--work-dir", str(work_dir),
-            "--out-name", distill_mid125_name,
-            "--tier", "mid_125m",
-            "--teacher-ckpt", str(teacher_act_p),
-            "--ppo-critic-template", str(base_ppo_p),
-            "--base-u", str(base_u),
-            "--envs", dist_envs,
-            "--seq-len", "32",
-            "--rounds", str(int(args.mid125_distill_rounds)),
-            "--epochs-per-round", "2",
-            "--minibatch-envs", dist_mb,
-            "--lr", "3e-4",
-            "--remote-root", remote_root,
-            *(["--skip-drive"] if args.skip_drive else []),
-        ],
-        cwd=str(crrl_root),
-        check=True,
-    )
-    mid125_sum = json.loads((work_dir / distill_mid125_name / "distill_summary.json").read_text(encoding="utf-8"))
+    mid125_sum_p = work_dir / distill_mid125_name / "distill_summary.json"
     mid125_ppo_p = work_dir / distill_mid125_name / f"ppo_mid_125m_e4_grafted_u{base_u}.safetensors"
+    if not (mid125_sum_p.is_file() and mid125_ppo_p.is_file()):
+        vram_now = detect_gpu_vram_gib()
+        dist_envs = "24" if (0.0 < vram_now < 35.0) else "48"
+        dist_mb = "8" if (0.0 < vram_now < 35.0) else "16"
+        subprocess.run(
+            [
+                sys.executable, "-u", str(crrl_root / "scripts/distill_and_ablate_downsized_actor.py"),
+                "distill",
+                "--work-dir", str(work_dir),
+                "--out-name", distill_mid125_name,
+                "--tier", "mid_125m",
+                "--teacher-ckpt", str(teacher_act_p),
+                "--ppo-critic-template", str(base_ppo_p),
+                "--base-u", str(base_u),
+                "--envs", dist_envs,
+                "--seq-len", "32",
+                "--rounds", str(int(args.mid125_distill_rounds)),
+                "--epochs-per-round", "2",
+                "--minibatch-envs", dist_mb,
+                "--lr", "3e-4",
+                "--remote-root", remote_root,
+                "--skip-drive",
+            ],
+            cwd=str(crrl_root),
+            check=True,
+        )
+    mid125_sum = json.loads(mid125_sum_p.read_text(encoding="utf-8"))
 
     prof_mid125 = _run_bench_arm(
         "PROF_Mid126M_Optimized",
