@@ -61,6 +61,36 @@ def next_history_snapshot_id(entries, generation):
     return proposed
 
 
+def _cap_max_probability(probabilities: np.ndarray, max_share: float) -> np.ndarray:
+    """Cap each entry's sampling share at `max(max_share, 1/n)` and redistribute excess proportionally."""
+    p = np.asarray(probabilities, dtype=np.float64).copy()
+    n = len(p)
+    if n <= 1 or max_share >= 1.0:
+        return p
+    cap = max(float(max_share), 1.0 / float(n))
+    if cap >= 1.0 - 1e-12 or float(p.max()) <= cap + 1e-12:
+        return p
+    fixed = np.zeros(n, dtype=bool)
+    rem_mass = 1.0
+    for _ in range(n):
+        over = (~fixed) & (p > cap + 1e-12)
+        if not np.any(over):
+            break
+        fixed |= over
+        p[over] = cap
+        rem_mass = max(0.0, 1.0 - float(np.sum(p[fixed])))
+        free = ~fixed
+        if not np.any(free):
+            break
+        free_sum = float(np.sum(p[free]))
+        if free_sum > 1e-12:
+            p[free] = p[free] * (rem_mass / free_sum)
+        else:
+            p[free] = rem_mass / float(np.sum(free))
+    total = float(np.sum(p))
+    return p / total if total > 0 else np.full(n, 1.0 / float(n), dtype=np.float64)
+
+
 @dataclass(frozen=True)
 class RoleMixture:
     current: float = 0.30
@@ -68,6 +98,7 @@ class RoleMixture:
     anchor: float = 0.20
     pfsp_variance_mix: float = 0.0
     exploiter_mix: float = 0.0
+    max_single_exploiter_share: float = 0.50
 
     def __post_init__(self):
         values = (self.current, self.historical, self.anchor)
@@ -77,6 +108,8 @@ class RoleMixture:
             raise ValueError("pfsp_variance_mix must be finite and in [0, 1]")
         if not (np.isfinite(self.exploiter_mix) and 0.0 <= self.exploiter_mix <= 1.0):
             raise ValueError("exploiter_mix must be finite and in [0, 1]")
+        if not (np.isfinite(self.max_single_exploiter_share) and 0.0 < self.max_single_exploiter_share <= 1.0):
+            raise ValueError("max_single_exploiter_share must be finite and in (0, 1]")
 
     def state_dict(self):
         return asdict(self)
@@ -142,4 +175,6 @@ class RoleMixture:
             exponent=2.5 if is_pfsp_bucket else 1.0,
             variance_mix=self.pfsp_variance_mix if is_pfsp_bucket else 0.0,
         )
+        if actual == "exploiter" and len(candidates) >= 2 and self.max_single_exploiter_share < 1.0:
+            probabilities = _cap_max_probability(probabilities, self.max_single_exploiter_share)
         return candidates[int(rng.choice(len(candidates), p=probabilities))], requested, actual

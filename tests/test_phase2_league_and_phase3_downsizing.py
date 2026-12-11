@@ -111,6 +111,35 @@ def test_exploiter_specialist_deck_binding_and_pfsp_share():
             if ent is not None and ent.specialist_decks:
                 assert "__unseen_replay_deck__" in ent.specialist_decks
 
+        # Anti-monopoly check: even if E1 & E3 are solved (ema=0.95) while E2 is unsolved (ema=0.10),
+        # max_single_exploiter_share=0.50 prevents E2 from monopolizing >~55% of exploiter draws!
+        for idx, sc in ((2, 0.95), (3, 0.10), (4, 0.95)):
+            reloaded.entries[idx].games = 100
+            reloaded.entries[idx].score_sum = 100.0 * sc
+            reloaded.entries[idx].ema_score = sc
+            reloaded.entries[idx].last_learner_version = 2085
+        mix_uncapped = RoleMixture(
+            current=0.38, historical=0.57, anchor=0.05, pfsp_variance_mix=0.0, exploiter_mix=0.35,
+            max_single_exploiter_share=1.0,
+        )
+        u_e2, u_tot = 0, 0
+        for _ in range(2000):
+            ent, _, act_role = mix_uncapped.sample(reloaded, rng, "any", "any", 2085)
+            if act_role == "exploiter":
+                u_tot += 1
+                if ent.policy_id == 202:
+                    u_e2 += 1
+        assert (u_e2 / max(1, u_tot)) >= 0.85
+
+        e2_cnt, tot_exp = 0, 0
+        for _ in range(3000):
+            ent, _, act_role = mix.sample(reloaded, rng, "any", "any", 2085)
+            if act_role == "exploiter":
+                tot_exp += 1
+                if ent.policy_id == 202:
+                    e2_cnt += 1
+        assert 0.44 <= (e2_cnt / max(1, tot_exp)) <= 0.56
+
 
 def test_medium_41m_and_small_17m_construction_transplant_and_kl():
     t_ckpt = _make_production_like_teacher_ckpt()
