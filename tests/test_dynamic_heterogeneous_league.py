@@ -169,7 +169,7 @@ def test_sparse_placement_parity_and_critic_gc_flag():
     sampled_act = torch.zeros((B, T), dtype=torch.long)
     sampled_act[:, ::4] = 15
 
-    lp_full, _, _ = mod_a.forward_state(
+    lp_full, _, mem_full = mod_a.forward_state(
         h_in, e_in, em_in, leg_in, state=mod_a.initial_state(B, device="cpu"),
         hand_card_ids=hand_in, time_mask=tm_in, compute_value=False,
     )
@@ -179,7 +179,7 @@ def test_sparse_placement_parity_and_critic_gc_flag():
     play_mask = (sampled_act >= 1) & (sampled_act < 2305) & tm_in
     play_slots = torch.div((sampled_act - 1).clamp_min(0), 576, rounding_mode="floor").clamp(0, 3)
     card_idx = torch.where(sampled_act == 0, torch.zeros_like(sampled_act), play_slots + 1)
-    card_lp, _, play_tile_lp, _, _, _ = mod_b.forward_state_compact(
+    card_lp, _, play_tile_lp, _, _, mem_comp = mod_b.forward_state_compact(
         h_in, e_in, em_in, leg_in, state=mod_b.initial_state(B, device="cpu"),
         hand_card_ids=hand_in, time_mask=tm_in, compute_value=False,
         play_mask=play_mask, play_slots=play_slots,
@@ -194,6 +194,12 @@ def test_sparse_placement_parity_and_critic_gc_flag():
     ga = torch.cat([p.grad.detach().flatten() for p in mod_a.parameters() if p.grad is not None])
     gb = torch.cat([p.grad.detach().flatten() for p in mod_b.parameters() if p.grad is not None])
     assert float(F.cosine_similarity(ga.unsqueeze(0), gb.unsqueeze(0)).item()) > 0.99999
+    valid_len = int(mem_full.temporal.positions.max().item())
+    for la, lb in zip(mem_full.temporal.layers, mem_comp.temporal.layers):
+        if hasattr(la, "matrix"):
+            assert float((la.matrix - lb.matrix).abs().max().item()) < 1e-5
+        elif hasattr(la, "key") and valid_len > 0:
+            assert float((la.key[:, :, :valid_len] - lb.key[:, :, :valid_len]).abs().max().item()) < 1e-5
 
 
 def test_rnd_cross_gen_memory_schedule_and_tactical_coverage():

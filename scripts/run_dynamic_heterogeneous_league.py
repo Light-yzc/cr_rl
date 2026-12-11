@@ -691,15 +691,15 @@ def run_numerical_parity_and_pipeline_benchmark(args: argparse.Namespace) -> int
     ga = torch.cat([p.grad.detach().float().flatten() for p in mod_a.parameters() if p.grad is not None])
     gb = torch.cat([p.grad.detach().float().flatten() for p in mod_b.parameters() if p.grad is not None])
     grad_cos_sim = float(F.cosine_similarity(ga.unsqueeze(0), gb.unsqueeze(0)).item())
-    mem_max_diff = max(
-        float((sa.float() - sb.float()).abs().max().item())
-        for layer_a, layer_b in zip(mem_full.temporal, mem_comp.temporal)
-        for sa, sb in zip(
-            layer_a if isinstance(layer_a, (tuple, list)) else (layer_a,),
-            layer_b if isinstance(layer_b, (tuple, list)) else (layer_b,),
-        )
-        if torch.is_tensor(sa) and torch.is_tensor(sb)
-    )
+    mem_diffs = [float((mem_full.temporal.positions.float() - mem_comp.temporal.positions.float()).abs().max().item())]
+    valid_len = int(mem_full.temporal.positions.max().item())
+    for la, lb in zip(mem_full.temporal.layers, mem_comp.temporal.layers):
+        if hasattr(la, "matrix") and hasattr(lb, "matrix"):
+            mem_diffs.append(float((la.matrix.float() - lb.matrix.float()).abs().max().item()))
+        elif hasattr(la, "key") and hasattr(lb, "key") and valid_len > 0:
+            mem_diffs.append(float((la.key[:, :, :valid_len].float() - lb.key[:, :, :valid_len].float()).abs().max().item()))
+            mem_diffs.append(float((la.value[:, :, :valid_len].float() - lb.value[:, :, :valid_len].float()).abs().max().item()))
+    mem_max_diff = max(mem_diffs, default=0.0)
     correctness_report = {
         "illegal_action_prob_mass": illegal_prob_mass,
         "chosen_action_logprob_max_abs_diff": round(max_lp_diff, 8),
