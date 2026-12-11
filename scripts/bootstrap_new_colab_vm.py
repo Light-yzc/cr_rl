@@ -30,6 +30,9 @@ import tarfile
 import time
 
 
+DEFAULT_SHARED_FALLBACK_FOLDER_ID = "1OxzfumXsWSEYcYyTAISEcAJ3avZCK8o2"
+
+
 def _resolve_fid_prefix(folder_id: str) -> str:
     if not folder_id:
         return ""
@@ -41,7 +44,15 @@ def _resolve_fid_prefix(folder_id: str) -> str:
     return "experiments/" if r.returncode == 0 else ""
 
 
-def _fetch(src_root: str, rel_path: str, dst: Path, *, folder_id: str = "", fid_prefix: str = "") -> bool:
+def _fetch(
+    src_root: str,
+    rel_path: str,
+    dst: Path,
+    *,
+    folder_id: str = "",
+    fid_prefix: str = "",
+    fallback_folder_id: str = DEFAULT_SHARED_FALLBACK_FOLDER_ID,
+) -> bool:
     dst.parent.mkdir(parents=True, exist_ok=True)
     if dst.is_file() and dst.stat().st_size > 0:
         return True
@@ -49,15 +60,27 @@ def _fetch(src_root: str, rel_path: str, dst: Path, *, folder_id: str = "", fid_
         rem_rel = f"{fid_prefix}{rel_path.lstrip('/')}"
         cmd = [
             "rclone", "copyto", f"gdrive:{rem_rel}", str(dst),
-            "--drive-root-folder-id", folder_id, "--drive-chunk-size", "256M", "--retries", "6",
+            "--drive-root-folder-id", folder_id, "--drive-chunk-size", "256M", "--retries", "3",
         ]
         r = subprocess.run(cmd)
-        return r.returncode == 0 and dst.is_file()
+        if r.returncode == 0 and dst.is_file() and dst.stat().st_size > 0:
+            return True
     if ":" in src_root and not Path(src_root).exists():
         rem = f"{src_root.rstrip('/')}/{rel_path.lstrip('/')}"
-        cmd = ["rclone", "copyto", rem, str(dst), "--drive-chunk-size", "256M", "--retries", "6"]
+        cmd = ["rclone", "copyto", rem, str(dst), "--drive-chunk-size", "256M", "--retries", "2"]
         r = subprocess.run(cmd)
-        return r.returncode == 0 and dst.is_file()
+        if r.returncode == 0 and dst.is_file() and dst.stat().st_size > 0:
+            return True
+    if fallback_folder_id and fallback_folder_id != folder_id:
+        for pref in ("experiments/", ""):
+            rem_rel = f"{pref}{rel_path.lstrip('/')}"
+            cmd = [
+                "rclone", "copyto", f"gdrive:{rem_rel}", str(dst),
+                "--drive-root-folder-id", fallback_folder_id, "--drive-chunk-size", "256M", "--retries", "4",
+            ]
+            r = subprocess.run(cmd)
+            if r.returncode == 0 and dst.is_file() and dst.stat().st_size > 0:
+                return True
     local_src = Path(src_root) / rel_path
     if local_src.is_file():
         shutil.copyfile(local_src, dst)
@@ -65,19 +88,38 @@ def _fetch(src_root: str, rel_path: str, dst: Path, *, folder_id: str = "", fid_
     return False
 
 
-def _fetch_dir(src_root: str, rel_dir: str, dst_dir: Path, *, folder_id: str = "", fid_prefix: str = "") -> None:
+def _fetch_dir(
+    src_root: str,
+    rel_dir: str,
+    dst_dir: Path,
+    *,
+    folder_id: str = "",
+    fid_prefix: str = "",
+    fallback_folder_id: str = DEFAULT_SHARED_FALLBACK_FOLDER_ID,
+) -> None:
     dst_dir.mkdir(parents=True, exist_ok=True)
     if folder_id:
         rem_rel = f"{fid_prefix}{rel_dir.lstrip('/')}"
-        subprocess.run([
+        r = subprocess.run([
             "rclone", "copy", f"gdrive:{rem_rel}", str(dst_dir),
-            "--drive-root-folder-id", folder_id, "--drive-chunk-size", "256M", "--transfers", "4", "--retries", "6",
-        ], check=True)
-        return
+            "--drive-root-folder-id", folder_id, "--drive-chunk-size", "256M", "--transfers", "4", "--retries", "3",
+        ])
+        if r.returncode == 0 and any(dst_dir.iterdir()):
+            return
     if ":" in src_root and not Path(src_root).exists():
         rem = f"{src_root.rstrip('/')}/{rel_dir.lstrip('/')}"
-        subprocess.run(["rclone", "copy", rem, str(dst_dir), "--drive-chunk-size", "256M", "--transfers", "4", "--retries", "6"], check=True)
-        return
+        r = subprocess.run(["rclone", "copy", rem, str(dst_dir), "--drive-chunk-size", "256M", "--transfers", "4", "--retries", "2"])
+        if r.returncode == 0 and any(dst_dir.iterdir()):
+            return
+    if fallback_folder_id and fallback_folder_id != folder_id:
+        for pref in ("experiments/", ""):
+            rem_rel = f"{pref}{rel_dir.lstrip('/')}"
+            r = subprocess.run([
+                "rclone", "copy", f"gdrive:{rem_rel}", str(dst_dir),
+                "--drive-root-folder-id", fallback_folder_id, "--drive-chunk-size", "256M", "--transfers", "4", "--retries", "4",
+            ])
+            if r.returncode == 0 and any(dst_dir.iterdir()):
+                return
     local_src = Path(src_root) / rel_dir
     if local_src.is_dir():
         for f in local_src.iterdir():
