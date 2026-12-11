@@ -516,6 +516,8 @@ def evaluate_models_tier2(
                 "all_plan_clusters": combined_clusters,
                 "hf_plan_scores": hf_scores,
                 "hf_plan_clusters": hf_clusters,
+                "unseen_plan_scores": unseen_scores,
+                "unseen_plan_clusters": unseen_clusters,
             }
             print(
                 f"[Tier-2 Holdout Human] {m_name:24s}: HighFid(Primary)={100*(models_out[m_name]['high_fidelity_primary_cluster_ci']['mean'] or 0):.2f}% "
