@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import asdict
 import math
+import os
 import re
 
 import torch
@@ -39,7 +40,7 @@ class OriginalPlacementHead(nn.Module):
                 setattr(self, name, deepcopy(getattr(source, name)))
             self.tile_spatial_gate = nn.Parameter(source.tile_spatial_gate.detach().clone())
 
-    def features(self, context, entities, entity_mask, card_features, slots=None):
+    def features(self, context, entities, entity_mask, card_features, slots=None, *, _precomp_spatial=None):
         with torch.autocast(device_type=context.device.type, enabled=False):
             context, entities, card_features = context.float(), entities.float(), card_features.float()
             n = len(context)
@@ -53,10 +54,15 @@ class OriginalPlacementHead(nn.Module):
                 if self.cfg.spatial_fourier:
                     queries = queries + .02 * self.tile_grid_features[None]
                 if self.cfg.readout_version == 2:
-                    spatial = (self.tile_queries[0] + .02 * self.tile_grid_features[None])[slots]
-                    normalized = self.tile_spatial_norm(
-                        self.tile_queries[0] + self.tile_spatial_projection(self.tile_grid_features)[None]
-                    )[slots]
+                    if _precomp_spatial is not None:
+                        base_sp, base_norm = _precomp_spatial
+                    else:
+                        base_sp = self.tile_queries[0] + .02 * self.tile_grid_features[None]
+                        base_norm = self.tile_spatial_norm(
+                            self.tile_queries[0] + self.tile_spatial_projection(self.tile_grid_features)[None]
+                        )
+                    spatial = base_sp[slots]
+                    normalized = base_norm[slots]
                     gamma, beta = self.tile_film(cf_sel + ctx_proj).chunk(2, -1)
                     modulated = normalized * (1 + gamma[:, None]) + beta[:, None]
                     queries = queries + self.tile_spatial_gate.tanh() * (modulated - spatial)
@@ -83,9 +89,9 @@ class OriginalPlacementHead(nn.Module):
         with torch.autocast(device_type=context.device.type, enabled=False):
             return self.tile_actor(self.features(context, entities, entity_mask, card_features)).squeeze(-1)
 
-    def forward(self, context, entities, entity_mask, card_features, slots):
+    def forward(self, context, entities, entity_mask, card_features, slots, *, _precomp_spatial=None):
         with torch.autocast(device_type=context.device.type, enabled=False):
-            features = self.features(context, entities, entity_mask, card_features, slots=slots)
+            features = self.features(context, entities, entity_mask, card_features, slots=slots, _precomp_spatial=_precomp_spatial)
             return self.tile_actor(features).squeeze(-1)
 
     def legal_forward(self, context, entities, entity_mask, card_features, legal_slots):
@@ -94,7 +100,17 @@ class OriginalPlacementHead(nn.Module):
             slots, rows = legal_slots.transpose(0, 1).nonzero(as_tuple=True)
             logits = context.new_zeros(frames * 4, TILES, dtype=torch.float32)
             if len(rows):
-                chunk_size = min(frames, 256) if torch.is_grad_enabled() else frames
+                grad_chunk = int(os.environ.get("CRRL_PLACEMENT_GRAD_CHUNK", "2048")) if context.is_cuda else 256
+                chunk_size = min(max(len(rows), frames), grad_chunk) if torch.is_grad_enabled() else max(len(rows), frames)
+                chunk_size = max(1, chunk_size)
+                precomp = None
+                if self.cfg.readout_version == 2:
+                    precomp = (
+                        self.tile_queries[0] + .02 * self.tile_grid_features[None],
+                        self.tile_spatial_norm(
+                            self.tile_queries[0] + self.tile_spatial_projection(self.tile_grid_features)[None]
+                        ),
+                    )
                 residuals = []
                 for chunk_rows, chunk_slots in zip(rows.split(chunk_size), slots.split(chunk_size), strict=True):
                     residuals.append(
@@ -104,6 +120,7 @@ class OriginalPlacementHead(nn.Module):
                             entity_mask[chunk_rows],
                             card_features[chunk_rows],
                             chunk_slots,
+                            _precomp_spatial=precomp,
                         )
                     )
                 logits = logits.index_copy(0, rows * 4 + slots, torch.cat(residuals))
@@ -210,12 +227,24 @@ class SpatialResidual(nn.Module):
             slots, rows = legal_slots.transpose(0, 1).nonzero(as_tuple=True)
             logits = context.new_zeros(frames * 4, TILES, dtype=torch.float32)
             if len(rows):
-                spatial = self._project_spatial(entities, entity_mask, entity_xy)
-                residuals = []
-                # Keep each convolution batch at most as large as one dense slot.
-                for chunk_rows, chunk_slots in zip(rows.split(frames), slots.split(frames), strict=True):
-                    residuals.append(self._conditioned_logits(
-                        spatial[chunk_rows], context[chunk_rows], card_features[chunk_rows, chunk_slots]))
+                unique_rows, inv_rows = torch.unique(rows, sorted=True, return_inverse=True)
+                if unique_rows.numel() < frames:
+                    spatial_u = self._project_spatial(
+                        entities[unique_rows], entity_mask[unique_rows], entity_xy[unique_rows]
+                    )
+                    residuals = []
+                    for chunk_rows, chunk_inv, chunk_slots in zip(
+                        rows.split(frames), inv_rows.split(frames), slots.split(frames), strict=True
+                    ):
+                        residuals.append(self._conditioned_logits(
+                            spatial_u[chunk_inv], context[chunk_rows], card_features[chunk_rows, chunk_slots]))
+                else:
+                    spatial = self._project_spatial(entities, entity_mask, entity_xy)
+                    residuals = []
+                    # Keep each convolution batch at most as large as one dense slot.
+                    for chunk_rows, chunk_slots in zip(rows.split(frames), slots.split(frames), strict=True):
+                        residuals.append(self._conditioned_logits(
+                            spatial[chunk_rows], context[chunk_rows], card_features[chunk_rows, chunk_slots]))
                 logits = logits.index_copy(0, rows * 4 + slots, torch.cat(residuals))
             return logits.reshape(frames, 4, TILES)
 
@@ -299,11 +328,12 @@ class PlacementAdapter(nn.Module):
     def _validate(self, context, entities, entity_mask, card_features, entity_xy, card_ids):
         b, d = len(context), self.definition['entity_dim']
         capturing = context.is_cuda and torch.cuda.is_current_stream_capturing()
+        sync_validate = (not context.is_cuda) or (os.environ.get("CRRL_STRICT_PLACEMENT_SYNC_VALIDATE") == "1")
         if context.ndim != 2 or context.shape[1] != self.definition['temporal_dim']:
             raise ValueError('Expected context [B,temporal_dim]')
         if entities.ndim != 3 or entities.shape[0] != b or entities.shape[2] != d or entity_mask.shape != entities.shape[:2]:
             raise ValueError('Encoded entities and entity mask differ')
-        if card_features.shape != (b, 4, d) or (not capturing and not entity_mask.bool().any(-1).all()):
+        if card_features.shape != (b, 4, d) or (not capturing and sync_validate and not entity_mask.bool().any(-1).all()):
             raise ValueError('Four card features and at least one valid entity token are required')
         variant = self.definition['variant']
         if variant in ('spatial_cnn', 'card_prior_cnn_001') and (entity_xy is None or entity_xy.shape != (*entities.shape[:2], 2)):
@@ -311,7 +341,7 @@ class PlacementAdapter(nn.Module):
         if variant.startswith('card_prior'):
             if card_ids is None or card_ids.shape != (b, 4) or card_ids.dtype not in (torch.int32, torch.int64):
                 raise ValueError('Card decoder requires raw current hand card IDs [B,4]')
-            if not capturing and ((card_ids < -1) | (card_ids >= self.vocab_size)).any():
+            if not capturing and sync_validate and ((card_ids < -1) | (card_ids >= self.vocab_size)).any():
                 raise ValueError('Raw hand card ID is outside [-1,vocab_size)')
         values = [context, entities, entity_mask, card_features]
         values += [value for value in (entity_xy, card_ids) if value is not None]

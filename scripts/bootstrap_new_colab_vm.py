@@ -165,6 +165,7 @@ def main() -> int:
     for tar_rel, sub_name in [
         ("sim2real_20261210/human_replays_8tick_v1.tar.gz", "human_replays_8tick_v1"),
         ("phase4_u2080_20261210/human_blind_holdout_v2_8tick.tar.gz", "human_blind_holdout_v2_8tick"),
+        ("phase4_u2080_20261210/human_blind_holdout_v3_8tick.tar.gz", "human_blind_holdout_v3_8tick"),
     ]:
         if not (ds_dir / sub_name / "dataset.manifest.json").is_file():
             tp = tmp / Path(tar_rel).name
@@ -189,6 +190,15 @@ def main() -> int:
         ("phase4_u2080_20261210/R2_u2080_PPO_HumanBC/actor_u002096.safetensors", p4 / "R2_u2080_PPO_HumanBC/actor_export.safetensors"),
         ("phase4_u2080_20261210/R3_u2396_PPO_Distill_u2080/actor_u002408.safetensors", p4 / "R3_u2396_PPO_Distill_u2080/actor_export.safetensors"),
         ("phase4_u2080_20261210/RS_C_Human20_32u/actor_u002428.safetensors", p4 / "RS_C_Human20_32u/actor_export.safetensors"),
+        ("phase4_u2080_20261210/LEAGUE_u2080_Exploiters_RS20_32u/actor_u002116.safetensors", p4 / "CTRL_00pct_32u/actor_u002116.safetensors"),
+        ("phase4_u2080_20261210/LEAGUE_u2080_Exploiters_RS20_32u/ppo_u002116.safetensors", p4 / "CTRL_00pct_32u/ppo_u002116.safetensors"),
+        ("phase4_u2080_20261210/LEAGUE_u2080_Exploiters_RS20_32u/opponent_pool.json", p4 / "CTRL_00pct_32u/opponent_pool.json"),
+        ("phase4_u2080_20261210/LEAGUE_DB_u2080_Exploiters_RS20_32u/actor_u002108.safetensors", p4 / "LEAGUE_DB_24u/actor_u002108.safetensors"),
+        ("phase4_u2080_20261210/LEAGUE_DB_u2080_Exploiters_RS20_32u/opponent_pool.json", p4 / "LEAGUE_DB_24u/opponent_pool.json"),
+        ("phase4_u2080_20261210/DISTILL_Small18M_FastCycle_Exploiter/ppo_small_17m_e4_grafted_u2084.safetensors", p4 / "DISTILL_Small18M_FastCycle_Exploiter/ppo_small_17m_e4_grafted_u2084.safetensors"),
+        ("phase4_u2080_20261210/DISTILL_Small18M_FastCycle_Exploiter/actor_export.safetensors", p4 / "DISTILL_Small18M_FastCycle_Exploiter/actor_export.safetensors"),
+        ("phase4_u2080_20261210/MED42M_u2080_RS20_24u/ppo_u002108.safetensors", p4 / "MED42M_u2080_RS20_24u/ppo_u002108.safetensors"),
+        ("phase4_u2080_20261210/MED42M_u2080_RS20_24u/actor_u002108.safetensors", p4 / "MED42M_u2080_RS20_24u/actor_u002108.safetensors"),
     ]
     with ThreadPoolExecutor(max_workers=4) as ex:
         list(ex.map(lambda jb: _fetch(src, jb[0], jb[1], folder_id=fid, fid_prefix=fpref), fetch_jobs))

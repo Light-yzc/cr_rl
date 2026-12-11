@@ -1,0 +1,405 @@
+from __future__ import annotations
+
+from pathlib import Path
+import tempfile
+
+import numpy as np
+import torch
+
+from cr_rl.checkpoint_io import load_checkpoint, save_safetensors_checkpoint
+from cr_rl.client.schema_v4 import SchemaV4 as S
+from cr_rl.models.actor_downsizing import (
+    MID_125M_TEMPORAL,
+    build_downsized_actor,
+    export_actor_checkpoint,
+    graft_downsized_actor_into_ppo_checkpoint,
+)
+from cr_rl.models.learned_placement import PlacementAdapter, definition_for
+from cr_rl.models.policy import ModelConfig, spatial_features
+from cr_rl.models.state_policy import (
+    StateActorCritic,
+    StateValueNetwork,
+    state_model_from_checkpoint,
+)
+from cr_rl.models.state_temporal import StateTemporalConfig
+from cr_rl.opponents.league import OpponentEntry, OpponentPool
+from cr_rl.opponents.role_sampling import RoleMixture
+from cr_rl.training.tactical_rnd import (
+    TACTICAL_RND_DIM,
+    TacticalRNDModule,
+    compute_scheduled_rnd_ratio,
+    extract_tactical_rnd_features,
+    summarize_tactical_state_coverage,
+)
+
+
+def _make_teacher_ckpt() -> dict:
+    cfg = ModelConfig(
+        entity_layers=4,
+        entity_dim=256,
+        entity_heads=8,
+        temporal_layers=8,
+        temporal_dim=1280,
+        temporal_heads=20,
+        context_len=128,
+        max_entities=64,
+        header_dim=224,
+        entity_feature_dim=34,
+        action_count=2307,
+        vocab_size=1466,
+        tile_query_residual=True,
+        tile_head_fp32=True,
+        spatial_fourier=True,
+        representation_version=2,
+        entity_pooling="dynamic4",
+        entity_fields=(
+            "id", "kind", "side", "row", "x", "y", "hp", "max_hp", "shield", "state", "flags", "level",
+            "dx", "dy", "target", "target_x", "target_y", "deploy_ms", "attack_ms", "load_ms",
+            "speed_percent", "hit_speed_percent", "buff_count", "buff_0", "buff_ms_0", "buff_1",
+            "buff_ms_1", "buff_2", "buff_ms_2", "aim_x", "aim_y", "time_left_ms", "radius", "ability_ticks",
+        ),
+        header_fields=("tick", "result", "elixir") + tuple(f"h_{i}" for i in range(221)),
+    )
+    t_cfg = StateTemporalConfig(
+        width=1280,
+        heads=20,
+        kv_heads=5,
+        head_dim=64,
+        pattern=("kda", "kda", "kda", "gqa") * 2,
+    )
+    teacher = StateActorCritic(cfg, t_cfg, decision_ticks=8)
+    grid = torch.arange(576)
+    xy = torch.stack(((grid % 18 + 0.5) / 18.0, (grid // 18 + 0.5) / 32.0), -1)
+    teacher.tile_grid_features = spatial_features(xy, cfg.entity_dim)
+    pdef = definition_for(teacher, "card_prior_cnn_001", cnn_channels=64, alpha=0.01, temperature=1.0)
+    teacher.add_module("learned_placement", PlacementAdapter(teacher, pdef))
+    teacher.learned_placement_definition = pdef
+    return export_actor_checkpoint(teacher, updates=2084)
+
+
+def test_mid_125m_architecture_transplant_and_ppo_grafting():
+    t_ckpt = _make_teacher_ckpt()
+    t_mod = state_model_from_checkpoint(t_ckpt, device="cpu").eval()
+
+    mid_mod, mid_stats = build_downsized_actor(t_ckpt, tier="mid_125m", device="cpu")
+    assert 120_000_000 <= mid_stats["total_params"] <= 132_000_000
+    assert mid_mod.temporal_cfg == MID_125M_TEMPORAL
+    assert mid_mod.cfg.temporal_layers == 8
+    assert mid_mod.cfg.temporal_dim == 1024
+
+    for k, v in mid_mod.state_dict().items():
+        if k.startswith("frame."):
+            assert torch.equal(v, t_mod.state_dict()[k]), f"Entity tensor not transplanted: {k}"
+
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "mid125.safetensors"
+        save_safetensors_checkpoint(export_actor_checkpoint(mid_mod, updates=2084), p)
+        reloaded = state_model_from_checkpoint(load_checkpoint(p, map_location="cpu"), device="cpu").eval()
+        assert sum(x.numel() for x in reloaded.parameters()) == mid_stats["total_params"]
+
+        fake_ppo = dict(t_ckpt, critic={"dummy": torch.ones(4)}, optimizer={"stale": 1})
+        grafted = graft_downsized_actor_into_ppo_checkpoint(fake_ppo, reloaded)
+        assert grafted["temporal_config"]["width"] == 1024
+        assert grafted["optimizer"] is None
+        assert torch.equal(grafted["critic"]["dummy"], torch.ones(4))
+
+
+def test_sparse_placement_parity_and_critic_gc_flag():
+    t_ckpt = _make_teacher_ckpt()
+    mod = state_model_from_checkpoint(t_ckpt, device="cpu").eval()
+    lp: PlacementAdapter = mod.learned_placement  # type: ignore[assignment]
+
+    bsz = 16
+    g = torch.randn(bsz, mod.cfg.temporal_dim)
+    ent = torch.randn(bsz, 64, mod.cfg.entity_dim)
+    emask = torch.ones(bsz, 64, dtype=torch.bool)
+    emask[:, 12:] = False
+    xy = torch.rand(bsz, 64, 2)
+    h = torch.zeros(bsz, 224, dtype=torch.long)
+    h[:, 116:120] = torch.tensor([10, 25, 42, 77])
+
+    # Only 2 out of 16 frames are PLAY frames (87.5% WAIT sparsity, matching production ~84% WAIT)
+    mask = torch.zeros(bsz, 2307, dtype=torch.bool)
+    mask[:, 0] = True
+    mask[3, 3 + 0 * 576 : 3 + 0 * 576 + 40] = True
+    mask[11, 3 + 2 * 576 : 3 + 2 * 576 + 60] = True
+    mask[11, 3 + 3 * 576 : 3 + 3 * 576 + 20] = True
+
+    # Compare sparse unique-row SpatialResidual against dense all-row projection (with non-zero output conv)
+    sr = lp.decoder.spatial
+    with torch.no_grad():
+        sr.output.weight.normal_(0.0, 0.25)
+        sr.output.bias.fill_(0.1)
+    card_feat = torch.randn(bsz, 4, mod.cfg.entity_dim)
+    legal_slots = mask[:, 3:].reshape(bsz, 4, 576).any(dim=-1)
+    sparse_out = sr.legal_residual_logits(g, ent, emask, card_feat, xy, legal_slots)
+    dense_out = torch.stack(
+        [sr.residual_logits(g, ent, emask, card_feat, torch.full((bsz,), s, dtype=torch.long), xy) for s in range(4)],
+        dim=1,
+    ) * legal_slots.unsqueeze(-1).float()
+    assert torch.allclose(sparse_out, dense_out, atol=5e-5, rtol=1e-4)
+
+    # Verify StateValueNetwork.set_unfreeze_top_backbone_for_multi_head honors gradient_checkpointing=False
+    critic = StateValueNetwork(
+        mod.cfg,
+        mod.temporal_cfg,
+        decision_ticks=8,
+    )
+    critic.gradient_checkpointing = False
+    critic.set_unfreeze_top_backbone_for_multi_head(top_temporal_layers=4, gradient_checkpointing=False)
+    assert critic.gradient_checkpointing is False
+    critic.set_unfreeze_top_backbone_for_multi_head(top_temporal_layers=4, gradient_checkpointing=True)
+    assert critic.gradient_checkpointing is True
+
+
+def test_rnd_cross_gen_memory_schedule_and_tactical_coverage():
+    # 1. Schedule modes
+    # 12u total, 2u warmup, 5u active -> u_off in {0,1} warmup (0.08), {2,3,4,5,6} active (0.08), {7..11} off (0.0)
+    sched = [
+        compute_scheduled_rnd_ratio(
+            0.08, update_offset=u, total_updates=12, warmup_updates=2,
+            active_actor_updates=5, decay_mode="step_off", end_ratio=0.0,
+        )
+        for u in range(12)
+    ]
+    assert sched[:7] == [0.08] * 7
+    assert sched[7:] == [0.0] * 5
+
+    cos_0 = compute_scheduled_rnd_ratio(
+        0.08, update_offset=2, total_updates=12, warmup_updates=2,
+        active_actor_updates=6, decay_mode="cosine", end_ratio=0.0,
+    )
+    cos_mid = compute_scheduled_rnd_ratio(
+        0.08, update_offset=5, total_updates=12, warmup_updates=2,
+        active_actor_updates=6, decay_mode="cosine", end_ratio=0.0,
+    )
+    cos_end = compute_scheduled_rnd_ratio(
+        0.08, update_offset=8, total_updates=12, warmup_updates=2,
+        active_actor_updates=6, decay_mode="cosine", end_ratio=0.0,
+    )
+    assert abs(cos_0 - 0.08) < 1e-6
+    assert abs(cos_mid - 0.04) < 1e-6
+    assert cos_end == 0.0
+
+    # 2. Cross-generation persistent RND predictor suppresses Gen-1 visited features while keeping Gen-2 unseen high
+    gen1 = TacticalRNDModule(seed=20261211, predictor_lr=1e-3, opt_epochs=8, minibatch_size=128)
+    rng = torch.Generator().manual_seed(99)
+    z_visited = torch.randn(256, TACTICAL_RND_DIM, generator=rng) * 0.6 + 1.2
+    z_novel = torch.randn(256, TACTICAL_RND_DIM, generator=rng) * 0.6 - 2.4
+
+    gen1.obs_rms.update(z_visited)
+    norm_vis_init = gen1.obs_rms.normalize(z_visited)
+    err_before = float(gen1.intrinsic_error(norm_vis_init).mean().item())
+    for _ in range(30):
+        pred = gen1.predictor_net(norm_vis_init)
+        tgt = gen1.target_net(norm_vis_init).detach()
+        loss = (pred - tgt).square().mean()
+        gen1.predictor_opt.zero_grad()
+        loss.backward()
+        gen1.predictor_opt.step()
+    # Mutate value_net so we can verify reset_intrinsic_value=True resets it
+    with torch.no_grad():
+        for p in gen1.value_net.parameters():
+            p.fill_(3.14)
+
+    with tempfile.TemporaryDirectory() as td:
+        rnd_p = Path(td) / "gen1_rnd.pt"
+        gen1.save(rnd_p)
+        gen2 = TacticalRNDModule(seed=12345)  # Even with different init seed, target_net & predictor_net sync from Gen-1!
+        info = gen2.load_cross_generation_memory(rnd_p, reset_intrinsic_value=True)
+        assert info["reset_intrinsic_value"] is True
+
+        err_vis_gen2 = float(gen2.intrinsic_error(gen2.obs_rms.normalize(z_visited)).mean().item())
+        err_nov_gen2 = float(gen2.intrinsic_error(gen2.obs_rms.normalize(z_novel)).mean().item())
+        assert err_vis_gen2 < 0.25 * err_before
+        assert err_nov_gen2 > 3.0 * err_vis_gen2
+        # Verify value_net was freshly reset (not filled with 3.14)
+        v_params = torch.cat([p.detach().flatten() for p in gen2.value_net.parameters()])
+        assert not torch.allclose(v_params, torch.full_like(v_params, 3.14))
+
+    # 3. Tactical state coverage telemetry
+    raw = torch.zeros((8, S.HEADER_INTS + S.MAX_ENTITIES * S.ENTITY_INTS), dtype=torch.int32)
+    raw[:, S.H_ELIXIR] = 75000
+    raw[:, S.H_ENTITY_COUNT] = 2
+    e0 = S.HEADER_INTS
+    e1 = S.HEADER_INTS + S.ENTITY_INTS
+    # Entity 0: Own building (e.g. Collector)
+    raw[:, e0 + S.E_KIND] = S.KIND_CHARACTER
+    raw[:, e0 + S.E_SIDE] = 0
+    raw[:, e0 + S.E_FLAGS] = S.F_BUILDING
+    raw[:, e0 + S.E_HP] = 1000
+    raw[:, e0 + S.E_MAX_HP] = 1000
+    raw[:, e0 + S.E_X] = 3000
+    raw[:, e0 + S.E_Y] = 4000
+    # Entity 1: Own buffed heavy troop (e.g. Raged Giant)
+    raw[:, e1 + S.E_KIND] = S.KIND_CHARACTER
+    raw[:, e1 + S.E_SIDE] = 0
+    raw[:, e1 + S.E_HP] = 3500
+    raw[:, e1 + S.E_MAX_HP] = 4000
+    raw[:, e1 + S.E_BUFF_COUNT] = 1
+    raw[:, e1 + S.E_SPEED_PERCENT] = 135
+    raw[:, e1 + S.E_X] = 14000
+    raw[:, e1 + S.E_Y] = 14000
+    ep = torch.full((8, 4), 40000, dtype=torch.int32)
+    z = extract_tactical_rnd_features(raw, ep)
+    cov = summarize_tactical_state_coverage(z)
+    assert cov["n_frames"] == 8
+    assert cov["unique_zone_formations"] >= 1
+    assert cov["building_present_rate"] == 1.0
+    assert cov["building_econ_synergy_rate"] == 1.0
+    assert cov["buffed_push_synergy_rate"] == 1.0
+
+
+def test_atomic_pool_external_sync_archetype_cap_and_anti_forgetting():
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        for nm in ("anc.pt", "h1.pt", "h2.pt", "h3.pt", "e_fc1.pt", "e_fc2.pt", "e_air1.pt", "e_ext.pt"):
+            (td_p / nm).write_bytes(b"ok")
+
+        pool_p = td_p / "opponent_pool.json"
+        main_pool = OpponentPool(max_entries=5, ema_decay=0.95, uniform_mix=0.05)
+        main_pool.add(OpponentEntry(0, str(td_p / "anc.pt"), 0, role="anchor", ema_score=0.7))
+        main_pool.add(OpponentEntry(101, str(td_p / "h1.pt"), 101, role="historical", ema_score=0.8))
+        main_pool.add(OpponentEntry(102, str(td_p / "h2.pt"), 102, role="historical", ema_score=0.75))
+        main_pool.add(OpponentEntry(103, str(td_p / "h3.pt"), 103, role="historical", ema_score=0.55))
+        main_pool.save(pool_p)
+
+        # Simulate external Exploiter process admitting `policy_id=9001` into `opponent_pool.json` while Main is running
+        ext_pool = OpponentPool.load(pool_p)
+        ext_pool.add(OpponentEntry(
+            9001, str(td_p / "e_ext.pt"), 2100, role="historical", ema_score=0.38,
+            origin="seed", is_exploiter=True, league_role="main_exploiter", archetype="fast_cycle",
+            specialist_decks=["hog_26"],
+        ))
+        ext_pool.save(pool_p)
+
+        # Simulate Main pruning locally and then saving BEFORE calling explicit sync:
+        # `main_pool.save` must NOT overwrite external 9001 AND must NOT resurrect locally evicted entries!
+        main_pool.max_entries = 3
+        evicted = main_pool.prune(learner_version=2101)
+        assert len(evicted) == 1
+        evicted_pid = evicted[0].policy_id
+        main_pool.save(pool_p)
+
+        reloaded = OpponentPool.load(pool_p)
+        pids = {e.policy_id for e in reloaded.entries}
+        assert 9001 in pids, "External Exploiter 9001 must be preserved by atomic Main save!"
+        assert evicted_pid not in pids, f"Locally pruned {evicted_pid} must NOT be resurrected!"
+        exp_ent = next(e for e in reloaded.entries if e.policy_id == 9001)
+        assert exp_ent.league_role == "main_exploiter"
+        assert exp_ent.archetype == "fast_cycle"
+
+        # Test Archetype-level Exploiter cap: two unsolved `fast_cycle` exploiters (ema=0.10) vs one `air_assault` (ema=0.55)
+        cap_pool = OpponentPool(max_entries=10, ema_decay=0.95, uniform_mix=0.02)
+        cap_pool.add(OpponentEntry(0, str(td_p / "anc.pt"), 0, role="anchor", ema_score=0.7))
+        cap_pool.add(OpponentEntry(
+            301, str(td_p / "e_fc1.pt"), 2100, role="historical", ema_score=0.10, games=50,
+            last_learner_version=2100, is_exploiter=True, archetype="fast_cycle",
+        ))
+        cap_pool.add(OpponentEntry(
+            302, str(td_p / "e_fc2.pt"), 2116, role="historical", ema_score=0.10, games=50,
+            last_learner_version=2116, is_exploiter=True, archetype="fast_cycle",
+        ))
+        cap_pool.add(OpponentEntry(
+            303, str(td_p / "e_air1.pt"), 2116, role="historical", ema_score=0.55, games=50,
+            last_learner_version=2116, is_exploiter=True, archetype="air_assault",
+        ))
+        # Without archetype cap, 301 + 302 combined take >80% of exploiter draws even with single cap 0.50!
+        mix_no_arch_cap = RoleMixture(
+            current=0.0, historical=1.0, anchor=0.0, exploiter_mix=1.0,
+            max_single_exploiter_share=0.50, max_archetype_exploiter_share=1.0,
+            pfsp_exponent=2.5,
+        )
+        rng = np.random.default_rng(2026)
+        fc_no_cap = sum(
+            1 for _ in range(2000)
+            if mix_no_arch_cap.sample(cap_pool, rng, "d1", "d2", 2116)[0].archetype == "fast_cycle"
+        ) / 2000.0
+        assert fc_no_cap >= 0.78
+
+        # With `max_archetype_exploiter_share=0.50`, combined `fast_cycle` share is capped near 50%!
+        mix_arch_cap = RoleMixture(
+            current=0.0, historical=1.0, anchor=0.0, exploiter_mix=1.0,
+            max_single_exploiter_share=0.50, max_archetype_exploiter_share=0.50,
+            pfsp_exponent=1.5, anti_forgetting_mix=0.15,
+        )
+        fc_capped = sum(
+            1 for _ in range(3000)
+            if mix_arch_cap.sample(cap_pool, rng, "d1", "d2", 2116)[0].archetype == "fast_cycle"
+        ) / 3000.0
+        assert 0.44 <= fc_capped <= 0.56
+
+        # Test `anti_forgetting_mix`: solved historical opponent (ema=0.95) still gets >= ~12% draws when anti_forgetting_mix=0.20
+        af_pool = OpponentPool(max_entries=10, ema_decay=0.95, uniform_mix=0.0)
+        af_pool.add(OpponentEntry(0, str(td_p / "anc.pt"), 0, role="anchor", ema_score=0.7))
+        af_pool.add(OpponentEntry(401, str(td_p / "h1.pt"), 2080, role="historical", ema_score=0.95, games=50, last_learner_version=2100))
+        af_pool.add(OpponentEntry(402, str(td_p / "h2.pt"), 2100, role="historical", ema_score=0.20, games=50, last_learner_version=2100))
+        mix_af = RoleMixture(current=0.0, historical=1.0, anchor=0.0, pfsp_exponent=2.0, anti_forgetting_mix=0.20)
+        solved_share = sum(
+            1 for _ in range(2000)
+            if mix_af.sample(af_pool, rng, "d1", "d2", 2100)[0].policy_id == 401
+        ) / 2000.0
+        assert 0.16 <= solved_share <= 0.25
+
+
+def test_orchestrator_archetypes_jsd_and_monopoly_audit():
+    import json
+    import sys
+    import yaml
+
+    scripts_dir = Path(__file__).resolve().parents[1] / "scripts"
+    if str(scripts_dir) not in sys.path:
+        sys.path.insert(0, str(scripts_dir))
+    import run_dynamic_heterogeneous_league as dhl
+
+    meta_yaml = yaml.safe_load((Path(__file__).resolve().parents[1] / "configs/decks_expansion_full_meta.yaml").read_text())
+    focal_yaml = yaml.safe_load((Path(__file__).resolve().parents[1] / "configs/decks_eval_focal.yaml").read_text())
+    merged_decks = dict(meta_yaml["decks"])
+    merged_decks.update(focal_yaml["decks"])
+    league_cfg = {"decks": merged_decks}
+
+    for arch in dhl.SPECIALIST_ARCHETYPE_ORDER:
+        dks = dhl.resolve_archetype_decks(league_cfg, arch)
+        assert dks is not None and len(dks) >= 4
+        assert all(k in merged_decks for k in dks)
+    assert dhl.resolve_archetype_decks(league_cfg, "all_meta") is None
+
+    # JSD properties: identical == 0, disjoint == 1
+    p_a = {
+        "probs_card5": torch.tensor([[1.0, 0.0, 0.0, 0.0, 0.0]]),
+        "probs_joint": torch.cat([torch.ones(1, 1), torch.zeros(1, 2306)], dim=-1),
+        "top1_actions": torch.tensor([0]),
+    }
+    p_b = {
+        "probs_card5": torch.tensor([[0.0, 1.0, 0.0, 0.0, 0.0]]),
+        "probs_joint": torch.cat([torch.zeros(1, 3), torch.ones(1, 1), torch.zeros(1, 2303)], dim=-1),
+        "top1_actions": torch.tensor([3]),
+    }
+    same_jsd = dhl.compute_js_divergence(p_a, p_a)
+    diff_jsd = dhl.compute_js_divergence(p_a, p_b)
+    assert same_jsd["card5_jsd_norm"] == 0.0
+    assert same_jsd["joint_top1_disagree_rate"] == 0.0
+    assert abs(diff_jsd["card5_jsd_norm"] - 1.0) < 1e-4
+    assert diff_jsd["joint_top1_disagree_rate"] == 1.0
+
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        (td_p / "opponent_pool.json").write_text(json.dumps({
+            "entries": [
+                {"policy_id": 10, "checkpoint": "opponents/e1.safetensors", "is_exploiter": True, "league_role": "main_exploiter", "archetype": "fast_cycle", "specialist_decks": ["d_fc"]},
+                {"policy_id": 11, "checkpoint": "opponents/e2.safetensors", "is_exploiter": True, "league_role": "main_exploiter", "archetype": "air_assault", "specialist_decks": ["d_air"]},
+                {"policy_id": 12, "checkpoint": "opponents/le1.safetensors", "is_exploiter": True, "league_role": "league_exploiter", "archetype": "all_meta", "specialist_decks": None},
+            ]
+        }))
+        rows = (
+            [{"phase": "episode", "opponent_policy_id": 10, "opponent_deck": "d_fc"}] * 40
+            + [{"phase": "episode", "opponent_policy_id": 11, "opponent_deck": "d_air"}] * 35
+            + [{"phase": "episode", "opponent_policy_id": 12, "opponent_deck": "d_any"}] * 25
+            + [{"phase": "episode", "opponent_policy_id": 999, "opponent_deck": "d_hist"}] * 400
+        )
+        (td_p / "progress.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+        aud = dhl.audit_league_diversity_and_monopoly(td_p)
+        assert aud["overall_exploiter_share"] == 0.20
+        assert aud["overall_specialist_compliance_rate"] == 1.0
+        assert aud["monopoly_free"] is True
+

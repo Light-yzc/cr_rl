@@ -565,6 +565,24 @@ def run_arm(args: argparse.Namespace) -> dict[str, Any]:
         saved["frame_microbatch"] = int(args.frame_microbatch)
     if getattr(args, "gradient_checkpointing", None) is not None:
         saved["gradient_checkpointing"] = bool(int(args.gradient_checkpointing))
+    if getattr(args, "critic_gradient_checkpointing", None) is not None:
+        saved["critic_gradient_checkpointing"] = bool(int(args.critic_gradient_checkpointing))
+    if getattr(args, "play_only_placement", None) is not None:
+        saved["play_only_placement"] = bool(int(args.play_only_placement))
+    if getattr(args, "cache_reference", None) is not None:
+        saved["cache_reference"] = bool(int(args.cache_reference))
+    if getattr(args, "cache_state_frames", None) is not None:
+        saved["cache_state_frames"] = bool(int(args.cache_state_frames))
+    if getattr(args, "async_checkpoint", None) is not None:
+        saved["async_checkpoint"] = bool(int(args.async_checkpoint))
+    if getattr(args, "precision", None) is not None:
+        saved["precision"] = str(args.precision)
+    if getattr(args, "opponent_cache_size", None) is not None:
+        saved["opponent_cache_size"] = int(args.opponent_cache_size)
+        saved["rollout_opponent_cache_size"] = int(args.opponent_cache_size)
+    if getattr(args, "keep_checkpoints", None) is not None:
+        saved["keep_checkpoints"] = int(args.keep_checkpoints)
+        saved["keep_periodic_checkpoints"] = int(args.keep_checkpoints)
     if getattr(args, "pure_win_loss", False):
         saved["tower_shaping"] = False
         saved["allow_reward_migration"] = True
@@ -579,8 +597,36 @@ def run_arm(args: argparse.Namespace) -> dict[str, Any]:
         saved["rnd_gamma"] = float(args.rnd_gamma)
     if getattr(args, "rnd_gae_lambda", None) is not None:
         saved["rnd_gae_lambda"] = float(args.rnd_gae_lambda)
+    if getattr(args, "rnd_decay_mode", None) is not None:
+        saved["rnd_decay_mode"] = str(args.rnd_decay_mode)
+    if getattr(args, "rnd_active_actor_updates", None) is not None:
+        saved["rnd_active_actor_updates"] = int(args.rnd_active_actor_updates)
+    if getattr(args, "rnd_end_ratio", None) is not None:
+        saved["rnd_end_ratio"] = float(args.rnd_end_ratio)
+    if getattr(args, "rnd_cross_gen_init", None) is not None:
+        saved["rnd_cross_gen_init"] = str(args.rnd_cross_gen_init)
+    saved["rnd_schedule_origin_u"] = int(base_u)
+    saved["rnd_schedule_total_u"] = max(1, int(target_u - base_u))
+    if getattr(args, "track_tactical_coverage", False):
+        saved["track_tactical_coverage"] = True
     if getattr(args, "exploiter_pfsp_mix", None) is not None:
         saved["exploiter_pfsp_mix"] = float(args.exploiter_pfsp_mix)
+    if getattr(args, "pfsp_exponent", None) is not None:
+        saved["pfsp_exponent"] = float(args.pfsp_exponent)
+    if getattr(args, "pfsp_variance_mix", None) is not None:
+        saved["pfsp_variance_mix"] = float(args.pfsp_variance_mix)
+    if getattr(args, "max_single_exploiter_share", None) is not None:
+        saved["max_single_exploiter_share"] = float(args.max_single_exploiter_share)
+    if getattr(args, "max_archetype_exploiter_share", None) is not None:
+        saved["max_archetype_exploiter_share"] = float(args.max_archetype_exploiter_share)
+    if getattr(args, "anti_forgetting_mix", None) is not None:
+        saved["anti_forgetting_mix"] = float(args.anti_forgetting_mix)
+    if getattr(args, "current_opponent_fraction", None) is not None:
+        saved["current_opponent_fraction"] = float(args.current_opponent_fraction)
+    if getattr(args, "historical_opponent_fraction", None) is not None:
+        saved["historical_opponent_fraction"] = float(args.historical_opponent_fraction)
+    if getattr(args, "anchor_opponent_fraction", None) is not None:
+        saved["anchor_opponent_fraction"] = float(args.anchor_opponent_fraction)
     if getattr(args, "exploiter_vs_anchor_only", False):
         saved["current_opponent_fraction"] = 0.0
         saved["historical_opponent_fraction"] = 0.0
@@ -698,7 +744,7 @@ def run_arm(args: argparse.Namespace) -> dict[str, Any]:
             rclone_upload_verified(arm_dir / "opponent_pool.json", f"{remote_arm}/opponent_pool.json", manifest_path=manifest_p, timeout=240)
         if (arm_dir / "tactical_rnd_state.pt").is_file():
             rclone_upload_verified(arm_dir / "tactical_rnd_state.pt", f"{remote_arm}/tactical_rnd_state.pt", manifest_path=manifest_p, timeout=600)
-        if args.skip_eval:
+        if args.skip_eval and not getattr(args, "bg_final_ppo_upload", False):
             # Synchronous upload for smoke-test so manifest is immediately complete
             rclone_upload_verified(final_ppo, f"{remote_arm}/ppo_u{target_u:06d}.safetensors", manifest_path=manifest_p, timeout=2400)
         else:
@@ -902,9 +948,20 @@ def main() -> None:
     p_arm.add_argument("--critic-batch-size", type=int, default=None)
     p_arm.add_argument("--frame-microbatch", type=int, default=None)
     p_arm.add_argument("--gradient-checkpointing", type=int, default=None)
+    p_arm.add_argument("--critic-gradient-checkpointing", type=int, default=None)
+    p_arm.add_argument("--play-only-placement", type=int, default=None)
+    p_arm.add_argument("--cache-reference", type=int, default=None)
+    p_arm.add_argument("--cache-state-frames", type=int, default=None)
+    p_arm.add_argument("--async-checkpoint", type=int, default=None)
+    p_arm.add_argument("--precision", type=str, default=None)
+    p_arm.add_argument("--opponent-cache-size", type=int, default=None)
+    p_arm.add_argument("--keep-checkpoints", type=int, default=None)
     p_arm.add_argument("--bc-anchor-override", type=str, default=None)
     p_arm.add_argument("--pure-win-loss", action="store_true")
     p_arm.add_argument("--exploiter-vs-anchor-only", action="store_true")
+    p_arm.add_argument("--current-opponent-fraction", type=float, default=None)
+    p_arm.add_argument("--historical-opponent-fraction", type=float, default=None)
+    p_arm.add_argument("--anchor-opponent-fraction", type=float, default=None)
     p_arm.add_argument("--focal-decks", type=str, default=None)
     p_arm.add_argument("--focal-deck-prob", type=float, default=1.0)
     p_arm.add_argument("--focal-learner-only", action="store_true")
@@ -912,11 +969,22 @@ def main() -> None:
     p_arm.add_argument("--rnd-adv-ratio", type=float, default=None)
     p_arm.add_argument("--rnd-gamma", type=float, default=None)
     p_arm.add_argument("--rnd-gae-lambda", type=float, default=None)
+    p_arm.add_argument("--rnd-decay-mode", type=str, default=None)
+    p_arm.add_argument("--rnd-active-actor-updates", type=int, default=None)
+    p_arm.add_argument("--rnd-end-ratio", type=float, default=None)
+    p_arm.add_argument("--rnd-cross-gen-init", type=str, default=None)
+    p_arm.add_argument("--track-tactical-coverage", action="store_true")
     p_arm.add_argument("--exploiter-pfsp-mix", type=float, default=None)
+    p_arm.add_argument("--pfsp-exponent", type=float, default=None)
+    p_arm.add_argument("--pfsp-variance-mix", type=float, default=None)
+    p_arm.add_argument("--max-single-exploiter-share", type=float, default=None)
+    p_arm.add_argument("--max-archetype-exploiter-share", type=float, default=None)
+    p_arm.add_argument("--anti-forgetting-mix", type=float, default=None)
     p_arm.add_argument("--tpl-dir", type=str, default=str(DEFAULT_TPL))
     p_arm.add_argument("--work-root", type=str, default=str(DEFAULT_WORK_ROOT))
     p_arm.add_argument("--remote-root", type=str, default=DEFAULT_REMOTE_ROOT)
     p_arm.add_argument("--skip-eval", action="store_true")
+    p_arm.add_argument("--bg-final-ppo-upload", action="store_true")
     p_arm.add_argument("--skip-drive", action="store_true")
     p_arm.add_argument("--eval-holdout", action="store_true")
 

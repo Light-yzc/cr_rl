@@ -321,6 +321,7 @@ def benchmark_actor_tiers(args: argparse.Namespace) -> int:
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     teacher_ck = load_checkpoint(Path(args.teacher_ckpt), map_location="cpu", mmap=True)
     large_m = state_model_from_checkpoint(teacher_ck, device=device).eval()
+    mid125_m, mid125_stats = build_downsized_actor(teacher_ck, tier="mid_125m", device=device)
     med_m, med_stats = build_downsized_actor(teacher_ck, tier="medium_41m", device=device)
     sml_m, sml_stats = build_downsized_actor(teacher_ck, tier="small_17m", device=device)
     del teacher_ck
@@ -344,7 +345,12 @@ def benchmark_actor_tiers(args: argparse.Namespace) -> int:
     hand_seq = torch.ones((B_bptt, T_bptt, 4), dtype=torch.long, device=device)
 
     results: dict[str, Any] = {}
-    for name, mod in [("Large_184.40M", large_m), ("Medium_41.81M", med_m), ("Small_17.55M", sml_m)]:
+    for name, mod in [
+        ("Large_187.22M", large_m),
+        ("Mid125_126.60M", mid125_m),
+        ("Medium_44.30M", med_m),
+        ("Small_18.29M", sml_m),
+    ]:
         mod.eval()
         mem = mod.initial_state(B_roll, device=device)
         # Warmup
@@ -391,11 +397,12 @@ def benchmark_actor_tiers(args: argparse.Namespace) -> int:
             "bptt_train_frames_per_sec": round(bptt_fps, 1),
         }
 
-    base_r = results["Large_184.40M"]["rollout_step_frames_per_sec"]
-    base_b = results["Large_184.40M"]["bptt_train_frames_per_sec"]
+    base_r = results["Large_187.22M"]["rollout_step_frames_per_sec"]
+    base_b = results["Large_187.22M"]["bptt_train_frames_per_sec"]
     for v in results.values():
         v["rollout_speedup_vs_large"] = round(v["rollout_step_frames_per_sec"] / max(1e-6, base_r), 2)
         v["bptt_speedup_vs_large"] = round(v["bptt_train_frames_per_sec"] / max(1e-6, base_b), 2)
+    results["mid_125m_stats"] = mid125_stats
     results["medium_stats"] = med_stats
     results["small_stats"] = sml_stats
 
@@ -413,7 +420,7 @@ def main() -> int:
     p_d = sub.add_parser("distill")
     p_d.add_argument("--work-dir", type=str, default="/content/crrl_training/runs/phase4_u2080_20261210")
     p_d.add_argument("--out-name", type=str, default="DISTILL_Medium41M_from_Teacher")
-    p_d.add_argument("--tier", type=str, choices=["medium_41m", "small_17m"], default="medium_41m")
+    p_d.add_argument("--tier", type=str, choices=["mid_125m", "medium_41m", "small_17m"], default="medium_41m")
     p_d.add_argument("--teacher-ckpt", type=str, required=True)
     p_d.add_argument("--ppo-critic-template", type=str, required=True)
     p_d.add_argument("--base-u", type=int, default=2084)

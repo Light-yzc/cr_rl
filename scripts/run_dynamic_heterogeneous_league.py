@@ -1,0 +1,1888 @@
+#!/usr/bin/env python3
+"""AlphaStar-Style Dynamic Heterogeneous RL League Orchestrator & Benchmark Suite.
+
+Implements all closed-loop experimental, profiling, validation, and staged production long-run workflows:
+  1. `profile-and-benchmark`:
+     - Numerical parity verification (`zero_sync_placement`, `sparse_unique_row_spatial`, `critic_gc=0`,
+       `play_only_placement=1` / `forward_state_compact`, `async_checkpoint=1`).
+     - Real end-to-end G4 PPO throughput & VRAM breakdown (`Baseline 187.2M` vs `Optimized 187.2M` vs
+       `Optimized Mid125-126.6M` + `Medium-44.3M` + `Small-18.3M`), producing data-driven Main architecture choice.
+  2. `ablate-exploiter-rnd`:
+     - Controlled 12u (`2u` Critic warmup + `10u` Actor) `18.29M` Specialist Exploiter RND ablation against frozen Main
+       (`A: 0%`, `B: 5% constant`, `C: 8% early -> 0% late step_off`) + Gen-2 Cross-Generation Persistent RND Predictor
+       vs Fresh Predictor + downstream 16u Main validation.
+  3. `ablate-rotation-and-pfsp`:
+     - Compares Rotation Mechanisms (`1: Reset`, `2: Inherit`, `3: AlphaStar Hybrid` with `18.29M` specialist
+       `Main Exploiter` + `44.30M` inheriting `League Exploiter`) and PFSP anti-degeneration parameters
+       (`pfsp_exponent`, `max_archetype_exploiter_share`, `anti_forgetting_mix`, 3-criteria Pure-External Admission Gate).
+  4. `run-dynamic-league` & `train-single-exploiter`:
+     - Production 3-Role Dynamic Heterogeneous League (`Main` + `18.29M Main Exploiter` across 5 specialist archetypes +
+       `44.30M League Exploiter` across historical PFSP), supporting both single-VM interleaved and dual-VM cross-Drive
+       asynchronous execution without overwriting newly admitted Exploiters, plus 6-Gate validation at 64-96u and
+       staged 128-256u production long-run milestone guardrails.
+  5. `eval-final-blind-v4`:
+     - Strictly one-shot final evaluation on locked 128-game native 8-tick `Blind Holdout v4`.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter, defaultdict
+import copy
+import gc
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+from typing import Any
+
+os.environ.setdefault("CRRL_VARLEN_ENTITY", "1")
+os.environ.setdefault("CRRL_KDA_FUSED_PROJECTIONS", "1")
+os.environ.setdefault("CRRL_KDA_FUSED_STEP", "1")
+os.environ.setdefault("CRRL_GQA_FUSED_APPEND", "1")
+os.environ.setdefault("CRRL_SPARSE_PLACEMENT", "1")
+
+ROOT = Path("/content/crrl_training")
+if not ROOT.exists():
+    ROOT = Path(__file__).resolve().parents[1]
+for p in (ROOT / "src", ROOT / "scripts", ROOT / ".cache/vendor/crforge/python"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+from cr_rl.checkpoint_io import load_checkpoint, save_safetensors_checkpoint
+from cr_rl.data.observations import CrForgeObservationAdapter
+from cr_rl.envs.crforge import CrForgeVector
+from cr_rl.models.actor_downsizing import (
+    build_downsized_actor,
+    export_actor_checkpoint,
+    graft_downsized_actor_into_ppo_checkpoint,
+)
+from cr_rl.models.rollout_turbo import FastInPlaceRolloutRunner, GPUObservationAdapter
+from cr_rl.models.state_policy import state_model_from_checkpoint
+from cr_rl.opponents.league import OpponentEntry, OpponentPool
+from cr_rl.opponents.role_sampling import RoleMixture
+import run_controlled_lambda_ppo_ablation as abl
+from run_phase4_u2080_and_extensions import (
+    E1_FAST_CYCLE_DECKS,
+    E2_HEAVY_AIR_DECKS,
+)
+import run_v20_block_eval as v20e
+
+DEFAULT_PHASE4_REMOTE = "gdrive:cr_rl_ppo/experiments/phase4_u2080_20261210"
+DEFAULT_PHASE6_REMOTE = "gdrive:cr_rl_ppo/experiments/phase6_dynamic_league_20261211"
+DECISION_TICKS = 8
+
+SPECIALIST_ARCHETYPE_ORDER: tuple[str, ...] = (
+    "fast_cycle",
+    "heavy_beatdown",
+    "air_assault",
+    "control_siege",
+    "macro_collector",
+)
+
+
+def resolve_archetype_decks(league_cfg: dict[str, Any], archetype: str) -> list[str] | None:
+    """Deterministically resolve 8-14 authentic specialist decks from `league_cfg['decks']` for 5 archetypes."""
+    if archetype in ("all_meta", "league_pfsp", "general"):
+        return None
+    decks_map: dict[str, list[str]] = league_cfg["decks"]
+    all_keys = list(decks_map.keys())
+
+    def _has_any(cards: list[str], targets: set[str]) -> bool:
+        cset = set(cards)
+        return any(t in cset for t in targets)
+
+    selected: list[str] = []
+    if archetype == "fast_cycle":
+        seeds = list(E1_FAST_CYCLE_DECKS) + ["hog_cycle_v1", "human_popular_02", "meta_logbait_void_princess_icespirit_ev1", "meta_mirror_bait_rocket_cycle"]
+        selected = [k for k in seeds if k in decks_map]
+        if len(selected) < 10:
+            for k in all_keys:
+                if k not in selected and _has_any(decks_map[k], {"HogRider", "Wallbreakers", "GoblinBarrel", "Miner"}) and not _has_any(decks_map[k], {"Golem", "LavaHound", "Giant", "GoblinGiant"}):
+                    selected.append(k)
+                    if len(selected) >= 10:
+                        break
+    elif archetype == "heavy_beatdown":
+        seeds = [
+            "meta_goblin_giant_machine_witch",
+            "meta_egolem_healer_edrag",
+            "meta_rg_hunter_fisherman",
+            "meta_runegiant_machine_hunter",
+            "meta_darkwitch_ronin_firecracker_valk",
+            "meta_spirit_empress_giant_beatdown",
+            "user_giant_sparky_pump_horde_evo_hero_giant",
+            "bc_0008_f177_princess_9e993a50",
+            "bc_0030_f118_chef_1d524003",
+        ]
+        selected = [k for k in seeds if k in decks_map]
+        for k in all_keys:
+            if len(selected) >= 10:
+                break
+            if k not in selected and _has_any(decks_map[k], {"Golem", "Giant", "GoblinGiant", "ElixirGolem", "RoyalGiant", "ElectroGiant", "GiantBuffer"}):
+                selected.append(k)
+    elif archetype == "air_assault":
+        seeds = [
+            "meta_lavaloon_idrag_barbs",
+            "meta_lumberloon_freeze_ronin",
+            "bc_0035_f113_princess_24d1f33c",
+        ]
+        selected = [k for k in seeds if k in decks_map]
+        for k in all_keys:
+            if len(selected) >= 10:
+                break
+            if k not in selected and _has_any(decks_map[k], {"LavaHound", "Balloon", "InfernoDragon", "ElectroDragon", "SkeletonDragons", "SkeletonBalloon"}):
+                selected.append(k)
+    elif archetype == "control_siege":
+        seeds = [
+            "meta_mortar_spawner_knight_hero",
+            "meta_pekka_marcher_bridgespam",
+            "meta_recruits_cage_flyingmachine",
+            "meta_megaknight_ramrider_ronin",
+            "meta_goblin_demolisher_curse_bush",
+            "royale_20261103_06",
+        ]
+        selected = [k for k in seeds if k in decks_map]
+        for k in all_keys:
+            if len(selected) >= 10:
+                break
+            if k not in selected and _has_any(decks_map[k], {"Mortar", "XBow", "InfernoTower", "Tesla", "Pekka", "GoblinCage", "BombTower"}):
+                selected.append(k)
+    elif archetype == "macro_collector":
+        seeds = [
+            "user_giant_sparky_pump_horde_evo_hero_giant",
+            "user_giant_sparky_pump_horde_plain",
+            "user_giant_sparky_pump_plain",
+            "human_popular_09",
+            "meta_gs_clone_witch_barbhut",
+            "meta_mortar_spawner_knight_hero",
+        ]
+        selected = [k for k in seeds if k in decks_map]
+        for k in all_keys:
+            if len(selected) >= 10:
+                break
+            if k not in selected and _has_any(decks_map[k], {"Elixir Collector", "BarbarianHut", "GoblinHut", "FirespiritHut", "ZapMachine", "ThreeMusketeers"}):
+                selected.append(k)
+    elif archetype == "heavy_air":
+        selected = [k for k in E2_HEAVY_AIR_DECKS if k in decks_map]
+    else:
+        raise ValueError(f"Unsupported specialist archetype: {archetype!r}")
+
+    if not selected:
+        raise RuntimeError(f"No decks resolved in league_cfg for archetype={archetype}")
+    return selected
+
+
+def ensure_locked_reference_boards(
+    work_dir: Path,
+    league_cfg: dict[str, Any],
+    ref_actor_ckpt: Path,
+    *,
+    n_boards: int = 256,
+    seed: int = 20261211,
+) -> Path:
+    """Build or reuse a locked 256-board mid-game tactical reference batch for policy JSD & behavior signatures."""
+    ref_p = work_dir / f"locked_tactical_ref_boards_{n_boards}.pt"
+    if ref_p.is_file():
+        return ref_p
+
+    device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+    deck_names = list(league_cfg["decks"].keys())
+    all_decks = [list(league_cfg["decks"][k]) for k in deck_names]
+    all_forms = [list(league_cfg.get("slots", {}).get(k, [0] * 8)) for k in deck_names]
+
+    n_lanes = 64
+    env = CrForgeVector(count=n_lanes, threads=16, independent=True, decision_ticks=DECISION_TICKS)
+    env.set_autoreset(True)
+    mod = state_model_from_checkpoint(load_checkpoint(ref_actor_ckpt, map_location="cpu", mmap=True), device=device).eval()
+    adp = CrForgeObservationAdapter(env.vector.schema, vocabulary_size=int(mod.cfg.vocab_size), entity_bucket=0)
+    gpu_adp = GPUObservationAdapter(adp, device)
+    r0 = FastInPlaceRolloutRunner(mod, max_batch=n_lanes, entity_limit=64, max_cap=1024)
+    r1 = FastInPlaceRolloutRunner(mod, max_batch=n_lanes, entity_limit=64, max_cap=1024)
+
+    rng = np.random.default_rng(seed)
+    for i in range(n_lanes):
+        d0, d1 = int(rng.integers(0, len(all_decks))), int(rng.integers(0, len(all_decks)))
+        env.vector.reset_env(i, int(rng.integers(1, 2**31 - 1)), all_decks[d0], all_decks[d1], all_forms[d0], all_forms[d1])
+    r0.reset_all()
+    r1.reset_all()
+    t_gen = torch.Generator(device=device).manual_seed(seed + 77)
+
+    collected_raw: list[np.ndarray] = []
+    collected_masks: list[np.ndarray] = []
+    val_t = torch.ones(n_lanes, dtype=torch.bool, device=device)
+    try:
+        with torch.no_grad():
+            for step_i in range(1, 185):
+                raw_2d = env.observations.copy()
+                masks_2d = env.masks.copy()
+                # Sample boards across early-mid, mid-combat, and double-elixir where >=2 cards are playable!
+                if step_i in (35, 65, 95, 125, 155, 180):
+                    for lane in range(n_lanes):
+                        m = masks_2d[lane, 0]
+                        playable_slots = int(m[3:].reshape(4, 576).any(axis=-1).sum())
+                        if playable_slots >= 2:
+                            collected_raw.append(raw_2d[lane, 0].copy())
+                            collected_masks.append(m.copy())
+                            if len(collected_raw) >= n_boards:
+                                break
+                    if len(collected_raw) >= n_boards:
+                        break
+                ht0, et0, emt0, hdt0 = gpu_adp(torch.as_tensor(raw_2d[:, 0], dtype=torch.int32, device=device), 64)
+                ht1, et1, emt1, hdt1 = gpu_adp(torch.as_tensor(raw_2d[:, 1], dtype=torch.int32, device=device), 64)
+                a0, _ = r0.step_gpu(
+                    ht0, et0, emt0, torch.as_tensor(masks_2d[:, 0], dtype=torch.bool, device=device), hdt0, val_t,
+                    torch.rand((n_lanes,), generator=t_gen, device=device),
+                    torch.rand((n_lanes,), generator=t_gen, device=device),
+                )
+                a1, _ = r1.step_gpu(
+                    ht1, et1, emt1, torch.as_tensor(masks_2d[:, 1], dtype=torch.bool, device=device), hdt1, val_t,
+                    torch.rand((n_lanes,), generator=t_gen, device=device),
+                    torch.rand((n_lanes,), generator=t_gen, device=device),
+                )
+                acts = np.stack([a0.cpu().numpy(), a1.cpu().numpy()], axis=1).astype(np.int32)
+                env.actions[:] = acts
+                env.step()
+                dones = env.dones.astype(bool)
+                if dones.any():
+                    d_idx = torch.as_tensor(np.flatnonzero(dones), dtype=torch.long, device=device)
+                    r0.reset_rows(d_idx)
+                    r1.reset_rows(d_idx)
+    finally:
+        env.close()
+        del mod, r0, r1
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    raw_arr = np.stack(collected_raw[:n_boards], axis=0)
+    mask_arr = np.stack(collected_masks[:n_boards], axis=0)
+    ref_p.parent.mkdir(parents=True, exist_ok=True)
+    torch.save({"raw_obs": torch.from_numpy(raw_arr), "legal_masks": torch.from_numpy(mask_arr)}, ref_p)
+    return ref_p
+
+
+@torch.no_grad()
+def compute_policy_board_distributions(
+    actor_ckpt: Path,
+    ref_boards_p: Path,
+    *,
+    device: torch.device | None = None,
+) -> dict[str, Any]:
+    """Evaluate exact 5-way card/WAIT probs `[B, 5]`, full 2307 action probs `[B, 2307]`, and compact signature."""
+    dev = device or torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+    payload = torch.load(ref_boards_p, map_location="cpu", weights_only=False)
+    raw_t = payload["raw_obs"].to(device=dev, dtype=torch.int32)
+    mask_t = payload["legal_masks"].to(device=dev, dtype=torch.bool)
+    bsz = int(raw_t.shape[0])
+
+    tmp_env = CrForgeVector(count=1, threads=1, independent=True, decision_ticks=DECISION_TICKS)
+    mod = state_model_from_checkpoint(load_checkpoint(actor_ckpt, map_location="cpu", mmap=True), device=dev).eval()
+    adp = CrForgeObservationAdapter(tmp_env.vector.schema, vocabulary_size=int(mod.cfg.vocab_size), entity_bucket=0)
+    tmp_env.close()
+    gpu_adp = GPUObservationAdapter(adp, dev)
+
+    ht, et, emt, hdt = gpu_adp(raw_t, 64)
+    mem = mod.initial_state(bsz, device=dev)
+    lp_seq, _, _ = mod.forward_state(
+        ht.unsqueeze(1), et.unsqueeze(1), emt.unsqueeze(1), mask_t.unsqueeze(1),
+        state=mem, hand_card_ids=hdt.unsqueeze(1), compute_value=False,
+    )
+    lp = lp_seq.squeeze(1).float()  # [B, 2307]
+    probs = torch.where(mask_t, lp.exp(), torch.zeros_like(lp))
+    probs = probs / probs.sum(dim=-1, keepdim=True).clamp_min(1e-12)
+
+    p_wait = probs[:, 0:1] + probs[:, 1:3].sum(dim=-1, keepdim=True)
+    p_cards = probs[:, 3:].reshape(bsz, 4, 576).sum(dim=-1)  # [B, 4]
+    card5 = torch.cat([p_wait, p_cards], dim=-1)
+    card5 = card5 / card5.sum(dim=-1, keepdim=True).clamp_min(1e-12)
+
+    ent_joint = float(-(probs * (probs + 1e-12).log()).sum(dim=-1).mean().item())
+    ent_card = float(-(card5 * (card5 + 1e-12).log()).sum(dim=-1).mean().item())
+    # Compact 128-float signature (first 32 boards x 4 card-play probs) for JSON persistence in OpponentEntry!
+    sig_boards = min(32, bsz)
+    compact_sig = [round(float(x), 5) for x in card5[:sig_boards, 1:5].reshape(-1).cpu().tolist()]
+
+    del mod
+    return {
+        "probs_joint": probs.cpu(),
+        "probs_card5": card5.cpu(),
+        "top1_actions": probs.argmax(dim=-1).cpu(),
+        "mean_wait_prob": round(float(p_wait.mean().item()), 5),
+        "mean_card_entropy": round(ent_card, 5),
+        "mean_joint_entropy": round(ent_joint, 5),
+        "compact_signature": compact_sig,
+    }
+
+
+def compute_js_divergence(dist_a: dict[str, Any], dist_b: dict[str, Any]) -> dict[str, float]:
+    """Compute normalized [0, 1] Jensen-Shannon Divergence on both 5-way Card/WAIT and 2307-way Joint Action."""
+    ln2 = math.log(2.0)
+
+    def _jsd(pa: torch.Tensor, pb: torch.Tensor) -> float:
+        m = 0.5 * (pa + pb)
+        kl_a = (pa * ((pa + 1e-12) / (m + 1e-12)).log()).sum(dim=-1)
+        kl_b = (pb * ((pb + 1e-12) / (m + 1e-12)).log()).sum(dim=-1)
+        return float((0.5 * (kl_a + kl_b) / ln2).clamp(0.0, 1.0).mean().item())
+
+    jsd_card = _jsd(dist_a["probs_card5"], dist_b["probs_card5"])
+    jsd_joint = _jsd(dist_a["probs_joint"], dist_b["probs_joint"])
+    top1_disagree = float((dist_a["top1_actions"] != dist_b["top1_actions"]).float().mean().item())
+    card_top1_disagree = float(
+        (dist_a["probs_card5"].argmax(dim=-1) != dist_b["probs_card5"].argmax(dim=-1)).float().mean().item()
+    )
+    return {
+        "card5_jsd_norm": round(jsd_card, 5),
+        "joint2307_jsd_norm": round(jsd_joint, 5),
+        "joint_top1_disagree_rate": round(top1_disagree, 4),
+        "card5_top1_disagree_rate": round(card_top1_disagree, 4),
+    }
+
+
+def compute_signature_l1_distance(sig_a: list[float] | None, sig_b: list[float] | None) -> float | None:
+    if not sig_a or not sig_b or len(sig_a) != len(sig_b):
+        return None
+    a = np.asarray(sig_a, dtype=np.float64)
+    b = np.asarray(sig_b, dtype=np.float64)
+    return round(float(np.mean(np.abs(a - b))), 5)
+
+
+@torch.no_grad()
+def eval_specialist_vs_meta_paired(
+    actor_mod,
+    opp_mod,
+    adapter: CrForgeObservationAdapter,
+    s_decks: list[list[str]],
+    s_forms: list[list[int]],
+    m_decks: list[list[str]],
+    m_forms: list[list[int]],
+    *,
+    n_pairs: int,
+    seed: int,
+    device: torch.device,
+) -> dict[str, Any]:
+    """CRN-paired symmetric cross-play: Specialist (`s_decks`) vs Full-Meta Main (`m_decks`)."""
+    n_games = 2 * n_pairs
+    env = CrForgeVector(count=n_games, threads=16, independent=True, decision_ticks=DECISION_TICKS)
+    env.set_autoreset(False)
+    gpu_adp = GPUObservationAdapter(adapter, device)
+    r_act = FastInPlaceRolloutRunner(actor_mod, max_batch=n_games, entity_limit=64, max_cap=1024)
+    r_opp = FastInPlaceRolloutRunner(opp_mod, max_batch=n_games, entity_limit=64, max_cap=1024)
+    rng = np.random.default_rng(seed)
+    actor_seats = np.zeros(n_games, dtype=np.int64)
+    for i in range(n_pairs):
+        sd = int(rng.integers(1, 2**31 - 1))
+        ds = int(rng.integers(0, len(s_decks)))
+        dm = int(rng.integers(0, len(m_decks)))
+        env.vector.reset_env(2 * i, sd, s_decks[ds], m_decks[dm], s_forms[ds], m_forms[dm])
+        env.vector.reset_env(2 * i + 1, sd, m_decks[dm], s_decks[ds], m_forms[dm], s_forms[ds])
+        actor_seats[2 * i] = 0
+        actor_seats[2 * i + 1] = 1
+    r_act.reset_all()
+    r_opp.reset_all()
+    t_gen = torch.Generator(device=device).manual_seed(seed + 101)
+    live = np.ones(n_games, dtype=bool)
+    scores = np.full(n_games, 0.5, dtype=np.float64)
+    rows_idx = np.arange(n_games)
+    try:
+        for _ in range(600):
+            if not live.any():
+                break
+            raw_2d = env.observations.copy()
+            masks_2d = env.masks.copy()
+            if not live.all():
+                masks_2d[~live, :, 1:] = False
+                masks_2d[~live, :, 0] = True
+            val_t = torch.as_tensor(live, dtype=torch.bool, device=device)
+            ht_a, et_a, emt_a, hdt_a = gpu_adp(torch.as_tensor(raw_2d[rows_idx, actor_seats], dtype=torch.int32, device=device), 64)
+            ht_o, et_o, emt_o, hdt_o = gpu_adp(torch.as_tensor(raw_2d[rows_idx, 1 - actor_seats], dtype=torch.int32, device=device), 64)
+            a_act, _ = r_act.step_gpu(
+                ht_a, et_a, emt_a, torch.as_tensor(masks_2d[rows_idx, actor_seats], dtype=torch.bool, device=device), hdt_a, val_t,
+                torch.rand((n_games,), generator=t_gen, device=device),
+                torch.rand((n_games,), generator=t_gen, device=device),
+            )
+            a_opp, _ = r_opp.step_gpu(
+                ht_o, et_o, emt_o, torch.as_tensor(masks_2d[rows_idx, 1 - actor_seats], dtype=torch.bool, device=device), hdt_o, val_t,
+                torch.rand((n_games,), generator=t_gen, device=device),
+                torch.rand((n_games,), generator=t_gen, device=device),
+            )
+            acts = np.zeros((n_games, 2), dtype=np.int32)
+            acts[rows_idx, actor_seats] = a_act.cpu().numpy()
+            acts[rows_idx, 1 - actor_seats] = a_opp.cpu().numpy()
+            acts[~live, :] = 0
+            env.actions[:] = acts
+            env.vector.step_lanes(np.flatnonzero(live))
+            done_now = env.dones.astype(bool) & live
+            if done_now.any():
+                rew = env.rewards[done_now]
+                seats_d = actor_seats[done_now]
+                r_actor = rew[np.arange(len(seats_d)), seats_d]
+                scores[done_now] = np.where(r_actor > 0.25, 1.0, np.where(r_actor < -0.25, 0.0, 0.5))
+                live &= ~done_now
+    finally:
+        env.close()
+    pair_scores = [float(0.5 * (scores[2 * i] + scores[2 * i + 1])) for i in range(n_pairs)]
+    return {"score_rate": float(np.mean(pair_scores)), "pair_scores": pair_scores, "games": int(n_games)}
+
+
+def summarize_progress_throughput_and_coverage(prog_path: Path) -> dict[str, Any]:
+    """Extract end-to-end phase timers, samples/sec, peak VRAM, GPU-time per 1M samples, and tactical coverage."""
+    rows = abl.parse_progress_rows(prog_path)
+    upd_rows = [r for r in rows if r.get("phase") in ("update", "critic_warmup")]
+    if not upd_rows:
+        return {"updates": 0}
+
+    def _mean(keys: tuple[str, ...]) -> float | None:
+        vals = [float(r[k]) for r in upd_rows for k in keys if r.get(k) is not None]
+        return round(float(np.mean(vals)), 4) if vals else None
+
+    tot_sec = sum(float(r.get("sec") or r.get("seconds") or 0.0) for r in upd_rows)
+    tot_samples = sum(int(r.get("actor_samples") or r.get("critic_samples") or 0) for r in upd_rows)
+    n_u = len(upd_rows)
+    mean_sec_u = tot_sec / max(1, n_u)
+    eff_sps = tot_samples / max(1e-6, tot_sec)
+    gpu_min_per_1m = (1_000_000.0 / max(1e-6, eff_sps)) / 60.0
+    vram_peaks = [
+        float(r[k]) / (1024.0**3) if float(r[k]) > 1000.0 else float(r[k])
+        for r in upd_rows
+        for k in ("peak_vram_gib", "cuda_max_memory_allocated_bytes", "max_memory_bytes", "peak_memory_gib")
+        if r.get(k) is not None
+    ]
+    cov_keys = (
+        "unique_zone_formations", "zone_formation_entropy", "active_own_zones_mean",
+        "building_present_rate", "building_econ_synergy_rate", "buffed_push_synergy_rate",
+        "center_pull_kite_rate", "split_lane_pressure_rate", "rnd_pred_mse", "rnd_adv_ratio_achieved",
+    )
+    cov_summary = {}
+    for ck in cov_keys:
+        vals = [float(r[ck]) for r in upd_rows if r.get(ck) is not None]
+        if vals:
+            cov_summary[ck] = round(float(np.mean(vals)), 5)
+            cov_summary[f"{ck}_last"] = round(float(vals[-1]), 5)
+
+    return {
+        "updates": n_u,
+        "total_wall_seconds": round(tot_sec, 2),
+        "total_effective_samples": int(tot_samples),
+        "mean_sec_per_update": round(mean_sec_u, 2),
+        "effective_samples_per_sec": round(eff_sps, 2),
+        "gpu_minutes_per_1m_samples": round(gpu_min_per_1m, 2),
+        "gpu_hours_per_1m_samples": round(gpu_min_per_1m / 60.0, 4),
+        "peak_vram_gib": round(max(vram_peaks), 2) if vram_peaks else None,
+        "phase_breakdown_sec": {
+            "rollout_sec": _mean(("rollout_sec", "rollout_seconds", "collect_seconds")),
+            "critic_eval_sec": _mean(("critic_eval_sec", "critic_eval_seconds", "value_eval_seconds")),
+            "actor_update_sec": _mean(("actor_sec", "actor_update_seconds", "ppo_actor_seconds")),
+            "critic_update_sec": _mean(("critic_sec", "critic_update_seconds", "ppo_critic_seconds")),
+            "rnd_sec": _mean(("rnd_sec", "rnd_seconds")),
+            "checkpoint_sec": _mean(("ckpt_sec", "checkpoint_seconds")),
+        },
+        "critic_health": {
+            "mean_ev_mc": _mean(("critic_ev_mc", "ev_mc")),
+            "mean_slope": _mean(("critic_cal_slope", "cal_slope", "critic_slope")),
+            "last_card_entropy": upd_rows[-1].get("card_ent") or upd_rows[-1].get("card_entropy"),
+            "last_play_frac": upd_rows[-1].get("play_frac"),
+        },
+        "tactical_coverage": cov_summary,
+    }
+
+
+def audit_league_diversity_and_monopoly(arm_dir: Path) -> dict[str, Any]:
+    """Comprehensive audit of opponent/exploiter sampling shares, archetype shares, and compliance."""
+    pool_p = arm_dir / "opponent_pool.json"
+    prog_p = arm_dir / "progress.jsonl"
+    pool = json.loads(pool_p.read_text(encoding="utf-8")) if pool_p.is_file() else {"entries": []}
+    id_to_entry = {str(e["policy_id"]): e for e in pool.get("entries", [])}
+
+    opp_counts: Counter[str] = Counter()
+    arch_counts: Counter[str] = Counter()
+    role_counts: Counter[str] = Counter()
+    opp_decks: dict[str, Counter[str]] = defaultdict(Counter)
+    compliant_games = 0
+    exploiter_games = 0
+    total_episodes = 0
+
+    if prog_p.is_file():
+        for ln in prog_p.read_text(encoding="utf-8", errors="replace").splitlines():
+            if '"phase": "episode"' not in ln:
+                continue
+            obj = json.loads(ln)
+            if obj.get("phase") != "episode":
+                continue
+            total_episodes += 1
+            oid = str(obj.get("opponent_policy_id"))
+            odk = str(obj.get("opponent_deck"))
+            opp_counts[oid] += 1
+            opp_decks[oid][odk] += 1
+            ent = id_to_entry.get(oid)
+            if ent and (ent.get("is_exploiter") or ent.get("league_role") in ("main_exploiter", "league_exploiter")):
+                exploiter_games += 1
+                arch = str(ent.get("archetype") or ("all_meta" if not ent.get("specialist_decks") else "custom_spec"))
+                lrole = str(ent.get("league_role") or "main_exploiter")
+                arch_counts[arch] += 1
+                role_counts[lrole] += 1
+                spec = ent.get("specialist_decks")
+                if not spec or odk in set(spec):
+                    compliant_games += 1
+
+    per_exp = {}
+    max_single_exp_share = 0.0
+    for oid, ent in id_to_entry.items():
+        if ent.get("is_exploiter") or ent.get("league_role") in ("main_exploiter", "league_exploiter"):
+            cnt = opp_counts[oid]
+            sh_within_exp = cnt / max(1, exploiter_games)
+            max_single_exp_share = max(max_single_exp_share, sh_within_exp)
+            spec = ent.get("specialist_decks")
+            in_spec = sum(v for dk, v in opp_decks[oid].items() if not spec or dk in set(spec))
+            per_exp[Path(ent["checkpoint"]).name] = {
+                "policy_id": int(ent["policy_id"]),
+                "league_role": ent.get("league_role", "main_exploiter"),
+                "archetype": ent.get("archetype"),
+                "admitted_update": ent.get("admitted_update"),
+                "ema_score_learner_persp": ent.get("ema_score"),
+                "episodes_sampled": int(cnt),
+                "share_of_all_episodes": round(cnt / max(1, total_episodes), 4),
+                "share_of_exploiter_subpool": round(sh_within_exp, 4),
+                "specialist_compliance_rate": round(in_spec / max(1, cnt), 6) if cnt > 0 else None,
+            }
+
+    arch_shares = {k: round(v / max(1, exploiter_games), 4) for k, v in arch_counts.most_common()}
+    max_arch_share = max(arch_shares.values(), default=0.0)
+    return {
+        "total_episodes": total_episodes,
+        "total_exploiter_episodes": exploiter_games,
+        "overall_exploiter_share": round(exploiter_games / max(1, total_episodes), 4),
+        "exploiter_role_shares": {k: round(v / max(1, exploiter_games), 4) for k, v in role_counts.items()},
+        "archetype_subpool_shares": arch_shares,
+        "max_single_exploiter_subpool_share": round(max_single_exp_share, 4),
+        "max_archetype_subpool_share": round(max_arch_share, 4),
+        "overall_specialist_compliance_rate": round(compliant_games / max(1, exploiter_games), 6) if exploiter_games > 0 else None,
+        "monopoly_free": bool(max_single_exp_share <= 0.56 and (len(arch_shares) <= 1 or max_arch_share <= 0.58)),
+        "per_exploiter": per_exp,
+    }
+
+
+def run_numerical_parity_and_pipeline_benchmark(args: argparse.Namespace) -> int:
+    """Pillar V & Pillar I: Numerical correctness verification + Before/After G4 PPO profiling + Mid-126.6M vs 187.2M."""
+    t0 = time.perf_counter()
+    crrl_root = Path("/content/crrl_training") if Path("/content/crrl_training").is_dir() else ROOT
+    work_dir = Path(args.work_dir)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    remote_root = str(args.remote_root).rstrip("/")
+    manifest_p = work_dir / "drive_manifest.json"
+    device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+
+    base_ppo_p = Path(args.base_ppo_ckpt)
+    teacher_act_p = Path(args.teacher_actor_ckpt)
+    human_rs_ds = crrl_root / "datasets/human_replays_8tick_v1"
+
+    # 1. Exact Numerical Correctness Verification (`forward_state` vs `forward_state_compact` + sparse PlacementAdapter)
+    print("[Pillar V] Running GPU Numerical Correctness Verification (Legality, Log-Probs, Gradients, Recurrent Memory)...", flush=True)
+    t_ck = load_checkpoint(teacher_act_p, map_location="cpu", mmap=True)
+    mod_a = state_model_from_checkpoint(t_ck, device=device).train()
+    mod_b = copy.deepcopy(mod_a).train()
+
+    B, T = 4, 24
+    g_rng = torch.Generator(device=device).manual_seed(20261211)
+    h_in = torch.zeros((B, T, mod_a.cfg.header_dim), dtype=torch.float32, device=device)
+    e_in = torch.randn((B, T, 24, mod_a.cfg.entity_feature_dim), generator=g_rng, device=device) * 0.2
+    em_in = torch.ones((B, T, 24), dtype=torch.bool, device=device)
+    em_in[:, :, 14:] = False
+    leg_in = torch.zeros((B, T, mod_a.cfg.action_count), dtype=torch.bool, device=device)
+    leg_in[:, :, 0] = True
+    # ~16.7% PLAY frames matching real matches
+    leg_in[:, ::6, 3 : 3 + 120] = True
+    leg_in[:, 3::12, 3 + 576 : 3 + 576 + 80] = True
+    hand_in = torch.tensor([12, 27, 45, 88], dtype=torch.long, device=device).view(1, 1, 4).expand(B, T, 4).contiguous()
+    tm_in = torch.ones((B, T), dtype=torch.bool, device=device)
+
+    # Sample valid actions under mod_a
+    with torch.no_grad():
+        lp_ref, _, mem_ref = mod_a.forward_state(
+            h_in, e_in, em_in, leg_in, state=mod_a.initial_state(B, device=device),
+            hand_card_ids=hand_in, time_mask=tm_in, compute_value=False,
+        )
+        probs_ref = torch.where(leg_in, lp_ref.float().exp(), torch.zeros_like(lp_ref.float()))
+        illegal_prob_mass = float(probs_ref[~leg_in].abs().max().item())
+        sampled_act = torch.multinomial(probs_ref.view(B * T, -1), 1, generator=g_rng).view(B, T)
+
+    # Forward + Backward comparison: standard `forward_state` vs `forward_state_compact` (`play_only_placement=1`)
+    mod_a.zero_grad(set_to_none=True)
+    with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
+        lp_full, _, mem_full = mod_a.forward_state(
+            h_in, e_in, em_in, leg_in, state=mod_a.initial_state(B, device=device),
+            hand_card_ids=hand_in, time_mask=tm_in, compute_value=False,
+        )
+        chosen_lp_full = lp_full.gather(-1, sampled_act.unsqueeze(-1)).squeeze(-1)
+        loss_full = -(chosen_lp_full.float().mean())
+    loss_full.backward()
+
+    mod_b.zero_grad(set_to_none=True)
+    with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
+        comp_out, mem_comp = mod_b.forward_state_compact(
+            h_in, e_in, em_in, leg_in, sampled_act,
+            state=mod_b.initial_state(B, device=device),
+            hand_card_ids=hand_in, time_mask=tm_in, compute_value=False,
+        )
+        chosen_lp_comp = comp_out["action_log_prob"]
+        loss_comp = -(chosen_lp_comp.float().mean())
+    loss_comp.backward()
+
+    max_lp_diff = float((chosen_lp_full.float() - chosen_lp_comp.float()).abs().max().item())
+    ga = torch.cat([p.grad.detach().float().flatten() for p in mod_a.parameters() if p.grad is not None])
+    gb = torch.cat([p.grad.detach().float().flatten() for p in mod_b.parameters() if p.grad is not None])
+    grad_cos_sim = float(F.cosine_similarity(ga.unsqueeze(0), gb.unsqueeze(0)).item())
+    mem_max_diff = max(
+        float((sa.float() - sb.float()).abs().max().item())
+        for layer_a, layer_b in zip(mem_full.temporal, mem_comp.temporal)
+        for sa, sb in zip(
+            layer_a if isinstance(layer_a, (tuple, list)) else (layer_a,),
+            layer_b if isinstance(layer_b, (tuple, list)) else (layer_b,),
+        )
+        if torch.is_tensor(sa) and torch.is_tensor(sb)
+    )
+    correctness_report = {
+        "illegal_action_prob_mass": illegal_prob_mass,
+        "chosen_action_logprob_max_abs_diff": round(max_lp_diff, 8),
+        "actor_bptt_grad_cosine_similarity": round(grad_cos_sim, 8),
+        "recurrent_memory_max_abs_diff": round(mem_max_diff, 8),
+        "passed": bool(illegal_prob_mass == 0.0 and max_lp_diff < 5e-4 and grad_cos_sim > 0.9999),
+    }
+    print(f"[Pillar V] Correctness Audit: {json.dumps(correctness_report)}", flush=True)
+    if not correctness_report["passed"]:
+        raise RuntimeError(f"Numerical parity check failed: {correctness_report}")
+    del mod_a, mod_b, ga, gb
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+    # 2. Micro-benchmark all 4 Actor Tiers (187.2M, 126.6M, 44.3M, 18.3M)
+    tier_json_p = work_dir / "four_tier_microbenchmark_g4.json"
+    subprocess.run(
+        [
+            sys.executable, "-u", str(crrl_root / "scripts/distill_and_ablate_downsized_actor.py"),
+            "benchmark-throughput",
+            "--teacher-ckpt", str(teacher_act_p),
+            "--out-json", str(tier_json_p),
+        ],
+        cwd=str(crrl_root),
+        check=True,
+    )
+    tier_micro = json.loads(tier_json_p.read_text(encoding="utf-8"))
+
+    # 3. End-to-End 2-Update Real PPO Profiling: Baseline_187M vs Optimized_187M vs Optimized_Mid126M
+    base_u = int(load_checkpoint(base_ppo_p, map_location="cpu", mmap=True).get("updates", 2108))
+
+    def _run_bench_arm(arm_name: str, ckpt_p: Path, extra_flags: list[str], extra_env: dict[str, str] | None = None) -> dict[str, Any]:
+        env_d = os.environ.copy()
+        if extra_env:
+            env_d.update(extra_env)
+        cmd = [
+            sys.executable, "-u", str(crrl_root / "scripts/run_controlled_lambda_ppo_ablation.py"),
+            "run-arm",
+            "--work-root", str(work_dir),
+            "--remote-root", remote_root,
+            "--arm-name", arm_name,
+            "--base-ckpt", str(ckpt_p),
+            "--base-u", str(base_u),
+            "--target-delta", str(int(args.bench_updates)),
+            "--checkpoint-interval", str(int(args.bench_updates)),
+            "--gae-lambda", "0.995",
+            "--critic-warmup-updates", "0",
+            "--replay-start-prob", "0.20",
+            "--replay-start-dataset", str(human_rs_ds),
+            "--replay-start-counter-prob", "0.60",
+            "--skip-eval",
+            "--skip-drive",
+        ] + extra_flags
+        t_a = time.perf_counter()
+        subprocess.run(cmd, cwd=str(crrl_root), env=env_d, check=True)
+        wall = round(time.perf_counter() - t_a, 2)
+        stats = summarize_progress_throughput_and_coverage(work_dir / arm_name / "progress.jsonl")
+        stats["outer_wall_seconds"] = wall
+        return stats
+
+    print("[Pillar V] Profiling End-to-End PPO BEFORE optimizations (`PROF_187M_Baseline`)...", flush=True)
+    prof_before = _run_bench_arm(
+        "PROF_187M_Baseline",
+        base_ppo_p,
+        [
+            "--critic-gradient-checkpointing", "1",
+            "--play-only-placement", "0",
+            "--async-checkpoint", "0",
+        ],
+        extra_env={"CRRL_STRICT_PLACEMENT_SYNC_VALIDATE": "1"},
+    )
+
+    print("[Pillar V] Profiling End-to-End PPO AFTER optimizations (`PROF_187M_Optimized`)...", flush=True)
+    prof_after_187m = _run_bench_arm(
+        "PROF_187M_Optimized",
+        base_ppo_p,
+        [
+            "--critic-gradient-checkpointing", "0",
+            "--play-only-placement", "1",
+            "--cache-state-frames", "1",
+            "--async-checkpoint", "1",
+        ],
+        extra_env={"CRRL_STRICT_PLACEMENT_SYNC_VALIDATE": "0"},
+    )
+
+    # 4. Build & Distill Intermediate `Mid125-126.60M` Candidate (short 25-round online distillation + 2u optimized PPO benchmark)
+    print("[Pillar I] Distilling & Benchmarking Intermediate `Mid125-126.60M` Main Candidate...", flush=True)
+    distill_mid125_name = "DISTILL_Mid126M_Candidate"
+    subprocess.run(
+        [
+            sys.executable, "-u", str(crrl_root / "scripts/distill_and_ablate_downsized_actor.py"),
+            "distill",
+            "--work-dir", str(work_dir),
+            "--out-name", distill_mid125_name,
+            "--tier", "mid_125m",
+            "--teacher-ckpt", str(teacher_act_p),
+            "--ppo-critic-template", str(base_ppo_p),
+            "--base-u", str(base_u),
+            "--envs", "48",
+            "--seq-len", "32",
+            "--rounds", str(int(args.mid125_distill_rounds)),
+            "--epochs-per-round", "2",
+            "--minibatch-envs", "16",
+            "--lr", "3e-4",
+            "--remote-root", remote_root,
+            *(["--skip-drive"] if args.skip_drive else []),
+        ],
+        cwd=str(crrl_root),
+        check=True,
+    )
+    mid125_sum = json.loads((work_dir / distill_mid125_name / "distill_summary.json").read_text(encoding="utf-8"))
+    mid125_ppo_p = work_dir / distill_mid125_name / f"ppo_mid_125m_e4_grafted_u{base_u}.safetensors"
+
+    prof_mid125 = _run_bench_arm(
+        "PROF_Mid126M_Optimized",
+        mid125_ppo_p,
+        [
+            "--critic-gradient-checkpointing", "0",
+            "--play-only-placement", "1",
+            "--cache-state-frames", "1",
+            "--async-checkpoint", "1",
+        ],
+        extra_env={"CRRL_STRICT_PLACEMENT_SYNC_VALIDATE": "0"},
+    )
+
+    # Decision rule per Pillar I:
+    # "仅当中间架构具有明确的性能/吞吐优势时才迁移，否则直接使用现有187M强模型，避免浪费算力重新蒸馏。"
+    speedup_opt_187 = prof_before["mean_sec_per_update"] / max(1e-6, prof_after_187m["mean_sec_per_update"])
+    speedup_mid125_vs_opt187 = prof_after_187m["mean_sec_per_update"] / max(1e-6, prof_mid125["mean_sec_per_update"])
+    # Require >= 22% additional end-to-end speedup AND near-zero distillation loss to justify full re-distillation + opponent pool migration
+    migrate_to_mid125 = bool(speedup_mid125_vs_opt187 >= 1.22 and (mid125_sum.get("final_joint_kl") or 1.0) <= 0.015)
+
+    # Full Heterogeneous League Cost Model (per 16u Main cycle: 16u Main + 12u 18.3M Main Exploiter + 0.5 * 12u 44.3M League Exploiter + Gate)
+    est_exp18m_sec_u = round(66.46 / max(1.0, speedup_opt_187 * 0.92), 2)
+    est_exp44m_sec_u = round(124.55 / max(1.0, speedup_opt_187 * 0.95), 2)
+    main_16u_sec = 16.0 * prof_after_187m["mean_sec_per_update"]
+    exploiter_overhead_sec = 12.0 * est_exp18m_sec_u + 6.0 * est_exp44m_sec_u + 95.0  # incl. CRN gate eval
+    league_overhead_ratio = round(exploiter_overhead_sec / max(1.0, main_16u_sec), 4)
+
+    report = {
+        "gpu_name": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
+        "numerical_correctness": correctness_report,
+        "four_tier_microbenchmark": tier_micro,
+        "end_to_end_ppo_profiling": {
+            "baseline_187m_before_opt": prof_before,
+            "optimized_187m_after_opt": prof_after_187m,
+            "optimized_mid126m_candidate": prof_mid125,
+            "pipeline_opt_speedup_on_187m": round(speedup_opt_187, 4),
+            "pipeline_opt_samples_per_sec_gain_pct": round(
+                100.0 * (prof_after_187m["effective_samples_per_sec"] - prof_before["effective_samples_per_sec"])
+                / max(1e-6, prof_before["effective_samples_per_sec"]),
+                2,
+            ),
+            "mid126m_speedup_over_optimized_187m": round(speedup_mid125_vs_opt187, 4),
+        },
+        "mid126m_distillation_audit": {
+            "total_params": mid125_sum["architecture_stats"]["total_params"],
+            "valid_frames_distilled": mid125_sum["valid_frames_distilled"],
+            "distill_wall_seconds": mid125_sum["wall_seconds"],
+            "final_joint_kl": mid125_sum["final_joint_kl"],
+            "final_top1_action_agree": mid125_sum["final_top1_action_agree"],
+            "probe": mid125_sum["probe"],
+        },
+        "architecture_decision": {
+            "selected_main_architecture": "Mid125_126.60M" if migrate_to_mid125 else "Large_187.22M",
+            "selected_main_exploiter_architecture": "Small_18.29M",
+            "selected_league_exploiter_architecture": "Medium_44.30M",
+            "migrate_main_to_mid126m": migrate_to_mid125,
+            "rationale": (
+                f"Pipeline optimizations accelerated 187.22M end-to-end PPO by {speedup_opt_187:.3f}x "
+                f"({prof_before['mean_sec_per_update']:.1f}s -> {prof_after_187m['mean_sec_per_update']:.1f}s/u, "
+                f"{prof_after_187m['effective_samples_per_sec']:.1f} samples/s). "
+                f"Mid125-126.60M achieved {speedup_mid125_vs_opt187:.3f}x vs optimized 187.22M "
+                f"({prof_mid125['mean_sec_per_update']:.1f}s/u) with distillation Joint-KL={mid125_sum['final_joint_kl']}; "
+                + (
+                    "migrating Main to Mid125-126.60M."
+                    if migrate_to_mid125
+                    else "keeping validated 187.22M Main directly per Pillar I threshold to avoid distillation initial capability gap while delegating high-frequency exploration to 18.29M Main Exploiter & 44.30M League Exploiter."
+                )
+            ),
+        },
+        "full_heterogeneous_league_cost_model": {
+            "main_16u_gpu_seconds": round(main_16u_sec, 1),
+            "exploiter_and_gate_per_16u_cycle_gpu_seconds": round(exploiter_overhead_sec, 1),
+            "exploiter_compute_overhead_fraction_of_main": league_overhead_ratio,
+            "total_cycle_gpu_minutes": round((main_16u_sec + exploiter_overhead_sec) / 60.0, 2),
+        },
+        "total_benchmark_wall_seconds": round(time.perf_counter() - t0, 2),
+    }
+    out_p = work_dir / "pipeline_profiling_and_arch_benchmark.json"
+    out_p.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    if not args.skip_drive:
+        abl.rclone_upload_verified(out_p, f"{remote_root}/{out_p.name}", manifest_path=manifest_p)
+    print(f"[Pillar I & V] Saved benchmark report -> {out_p}", flush=True)
+    return 0
+
+
+def train_and_evaluate_exploiter_candidate(
+    *,
+    crrl_root: Path,
+    work_dir: Path,
+    remote_root: str,
+    exploiter_name: str,
+    exploiter_init_ppo: Path,
+    target_main_actor: Path,
+    target_main_u: int,
+    league_role: str,
+    archetype: str,
+    league_cfg: dict[str, Any],
+    ref_boards_p: Path,
+    main_pool_path: Path | None = None,
+    historical_curriculum_actor: Path | None = None,
+    exploiter_updates: int = 12,
+    warmup_delta: int = 2,
+    rnd_adv_ratio: float = 0.0,
+    rnd_decay_mode: str = "constant",
+    rnd_active_actor_updates: int = 5,
+    rnd_end_ratio: float = 0.0,
+    rnd_cross_gen_init: Path | None = None,
+    gate_pairs: int = 64,
+    min_abs_score: float = 0.40,
+    min_paired_gain: float = 0.04,
+    min_complementarity_jsd: float = 0.012,
+    admit_to_pool: bool = False,
+    remote_admissions_dir: str | None = None,
+    skip_drive: bool = False,
+) -> dict[str, Any]:
+    """Train a `Main Exploiter` (18.29M specialist) or `League Exploiter` (44.30M PFSP generalist) and run Pure-External 3-Criteria Gate."""
+    from eval_fixed_opponent_pool import eval_vs_opponent
+
+    t0 = time.perf_counter()
+    device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+    spec_decks = resolve_archetype_decks(league_cfg, archetype)
+    deck_names = list(league_cfg["decks"].keys())
+    all_decks = [list(league_cfg["decks"][k]) for k in deck_names]
+    all_forms = [list(league_cfg.get("slots", {}).get(k, [0] * 8)) for k in deck_names]
+    if spec_decks:
+        idx_list = [deck_names.index(k) for k in spec_decks if k in deck_names]
+        eval_decks = [all_decks[i] for i in idx_list]
+        eval_forms = [all_forms[i] for i in idx_list]
+    else:
+        eval_decks, eval_forms = all_decks, all_forms
+
+    init_ck = load_checkpoint(exploiter_init_ppo, map_location="cpu", mmap=True)
+    base_exp_u = int(init_ck.get("updates", 2084))
+    del init_ck
+    init_actor_p = work_dir / f"_init_actor_{exploiter_name}.safetensors"
+    if not init_actor_p.is_file():
+        abl.export_actor_only(exploiter_init_ppo, init_actor_p)
+
+    # Pre-check initial attack strength vs Latest Main (`32` fast CRN pairs = 64 games) for Difficulty Curriculum trigger!
+    tmp_env = CrForgeVector(count=1, threads=1, independent=True, decision_ticks=DECISION_TICKS)
+    m_mod = state_model_from_checkpoint(load_checkpoint(target_main_actor, map_location="cpu", mmap=True), device=device).eval()
+    i_mod = state_model_from_checkpoint(load_checkpoint(init_actor_p, map_location="cpu", mmap=True), device=device).eval()
+    adapter = CrForgeObservationAdapter(tmp_env.vector.schema, vocabulary_size=int(m_mod.cfg.vocab_size), entity_bucket=0)
+    tmp_env.close()
+
+    r_init_league = eval_specialist_vs_meta_paired(
+        i_mod, m_mod, adapter, eval_decks, eval_forms, all_decks, all_forms,
+        n_pairs=gate_pairs, seed=20269101, device=device,
+    )
+    r_init_mirror = eval_vs_opponent(
+        i_mod, m_mod, adapter, eval_decks, eval_forms,
+        n_pairs=gate_pairs, seed=20269202, device=device, threads=16,
+    )
+    del m_mod, i_mod
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+    init_score_vs_main = float(r_init_league["score_rate"])
+    use_difficulty_curriculum = bool(
+        league_role == "main_exploiter"
+        and init_score_vs_main < 0.20
+        and historical_curriculum_actor is not None
+        and historical_curriculum_actor.is_file()
+    )
+
+    exp_arm_dir = work_dir / exploiter_name
+    exp_arm_dir.mkdir(parents=True, exist_ok=True)
+    exp_base_grafted = work_dir / f"_base_{exploiter_name}_vs_u{target_main_u:06d}.safetensors"
+    if not exp_base_grafted.is_file():
+        ck_mut = dict(load_checkpoint(exploiter_init_ppo, map_location="cpu", mmap=False))
+        ck_mut["bc_anchor"] = str(target_main_actor)
+        ta_mut = dict(ck_mut.get("training_args") or {})
+        ta_mut["replay_start_prob"] = 0.0
+        ta_mut["replay_start_dataset"] = None
+        ck_mut["training_args"] = ta_mut
+        save_safetensors_checkpoint(ck_mut, exp_base_grafted)
+        del ck_mut
+        gc.collect()
+
+    # Configure opponent pool for `league_exploiter` (attacks entire historical PFSP league!) or Difficulty Curriculum
+    role_flags: list[str] = []
+    if league_role == "league_exploiter" and main_pool_path is not None and main_pool_path.is_file():
+        # Copy Main's full historical league + add Latest Main into historical PFSP so League Exploiter attacks the whole league!
+        le_pool = OpponentPool.load(main_pool_path)
+        opps_dir = exp_arm_dir / "opponents"
+        opps_dir.mkdir(parents=True, exist_ok=True)
+        latest_main_copy = opps_dir / f"main_target_u{target_main_u:06d}.safetensors"
+        shutil.copyfile(target_main_actor, latest_main_copy)
+        next_pid = max((int(e.policy_id) for e in le_pool.entries), default=1900000000) + 1
+        le_pool.add(OpponentEntry(
+            policy_id=next_pid,
+            checkpoint=str(latest_main_copy),
+            generation=int(target_main_u),
+            role="historical",
+            ema_score=0.35,
+            last_learner_version=base_exp_u,
+            origin="seed",
+            admitted_update=base_exp_u,
+            league_role="main_snapshot",
+        ))
+        le_pool.save(exp_arm_dir / "opponent_pool.json")
+        role_flags = [
+            "--current-opponent-fraction", "0.0",
+            "--historical-opponent-fraction", "0.85",
+            "--anchor-opponent-fraction", "0.15",
+            "--exploiter-pfsp-mix", "0.35",
+            "--pfsp-exponent", "1.5",
+            "--pfsp-variance-mix", "0.35",
+            "--anti-forgetting-mix", "0.15",
+        ]
+    elif use_difficulty_curriculum and historical_curriculum_actor is not None:
+        cur_pool = OpponentPool(max_entries=8, ema_decay=0.95, uniform_mix=0.05)
+        cur_pool.add(OpponentEntry(0, str(target_main_actor), 0, role="anchor", ema_score=0.5))
+        cur_pool.add(OpponentEntry(1073743904, str(historical_curriculum_actor), 2080, role="historical", ema_score=0.45, origin="seed"))
+        cur_pool.save(exp_arm_dir / "opponent_pool.json")
+        role_flags = [
+            "--current-opponent-fraction", "0.0",
+            "--historical-opponent-fraction", "0.45",
+            "--anchor-opponent-fraction", "0.55",
+        ]
+    else:
+        role_flags = ["--exploiter-vs-anchor-only"]
+
+    warmup_abs_u = base_exp_u + max(0, int(warmup_delta))
+    cmd = [
+        sys.executable, "-u", str(crrl_root / "scripts/run_controlled_lambda_ppo_ablation.py"),
+        "run-arm",
+        "--work-root", str(work_dir),
+        "--remote-root", remote_root,
+        "--arm-name", exploiter_name,
+        "--base-ckpt", str(exp_base_grafted),
+        "--base-u", str(base_exp_u),
+        "--target-delta", str(int(exploiter_updates)),
+        "--checkpoint-interval", "4",
+        "--gae-lambda", "0.995",
+        "--critic-warmup-updates", str(warmup_abs_u),
+        "--actor-lr", "1.0e-6",
+        "--pure-win-loss",
+        "--bc-anchor-override", str(target_main_actor),
+        "--kl-anchor-override", str(init_actor_p),
+        "--anchor-kl-coef", "0.005",
+        "--anchor-kl-deadzone", "0.0",
+        "--replay-start-prob", "0.0",
+        "--rnd-adv-ratio", str(float(rnd_adv_ratio)),
+        "--rnd-decay-mode", str(rnd_decay_mode),
+        "--rnd-active-actor-updates", str(int(rnd_active_actor_updates)),
+        "--rnd-end-ratio", str(float(rnd_end_ratio)),
+        "--track-tactical-coverage",
+        "--critic-gradient-checkpointing", "0",
+        "--play-only-placement", "1",
+        "--cache-state-frames", "1",
+        "--async-checkpoint", "1",
+        "--skip-eval",
+        "--bg-final-ppo-upload",
+    ] + role_flags
+    if rnd_cross_gen_init is not None and rnd_cross_gen_init.is_file():
+        cmd.extend(["--rnd-cross-gen-init", str(rnd_cross_gen_init)])
+    if spec_decks:
+        cmd.extend(["--focal-decks", ",".join(spec_decks), "--focal-deck-prob", "1.0", "--focal-learner-only"])
+    if skip_drive:
+        cmd.append("--skip-drive")
+
+    subprocess.run(cmd, cwd=str(crrl_root), check=True)
+    if exp_base_grafted.is_file():
+        exp_base_grafted.unlink()
+
+    exp_actor_p = exp_arm_dir / "actor_export.safetensors"
+    if not exp_actor_p.is_file():
+        abl.export_actor_only(exp_arm_dir / "ppo_latest.safetensors", exp_actor_p)
+
+    # Pure-External Post-Training CRN-Paired Evaluation vs Latest Main (zero RND reward contamination!)
+    m_mod = state_model_from_checkpoint(load_checkpoint(target_main_actor, map_location="cpu", mmap=True), device=device).eval()
+    e_mod = state_model_from_checkpoint(load_checkpoint(exp_actor_p, map_location="cpu", mmap=True), device=device).eval()
+    exp_param_count = int(sum(p.numel() for p in e_mod.parameters()))
+    main_param_count = int(sum(p.numel() for p in m_mod.parameters()))
+
+    r_exp_league = eval_specialist_vs_meta_paired(
+        e_mod, m_mod, adapter, eval_decks, eval_forms, all_decks, all_forms,
+        n_pairs=gate_pairs, seed=20269101, device=device,
+    )
+    r_exp_mirror = eval_vs_opponent(
+        e_mod, m_mod, adapter, eval_decks, eval_forms,
+        n_pairs=gate_pairs, seed=20269202, device=device, threads=16,
+    )
+    del m_mod, e_mod
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+    gain_league = v20e._paired_bootstrap_delta(r_exp_league["pair_scores"], r_init_league["pair_scores"], seed=20269555)
+    gain_mirror = v20e._paired_bootstrap_delta(r_exp_mirror["pair_scores"], r_init_mirror["pair_scores"], seed=20269556)
+
+    # Policy Distribution & Behavioral Complementarity Analysis on Locked 256 Reference Boards
+    dist_exp = compute_policy_board_distributions(exp_actor_p, ref_boards_p, device=device)
+    dist_init = compute_policy_board_distributions(init_actor_p, ref_boards_p, device=device)
+    dist_main = compute_policy_board_distributions(target_main_actor, ref_boards_p, device=device)
+    div_vs_init = compute_js_divergence(dist_exp, dist_init)
+    div_vs_main = compute_js_divergence(dist_exp, dist_main)
+
+    min_archive_jsd = 1.0
+    min_archive_sig_l1 = 1.0
+    best_prev_same_arch_score = 0.0
+    compared_archives: list[dict[str, Any]] = []
+    if main_pool_path is not None and main_pool_path.is_file():
+        cur_pool = OpponentPool.load(main_pool_path)
+        for ent in cur_pool.entries:
+            if not ent.is_exploiter:
+                continue
+            ent_ckpt = Path(ent.checkpoint)
+            if not ent_ckpt.is_absolute():
+                ent_ckpt = (main_pool_path.parent / ent_ckpt).resolve()
+            same_arch = (ent.archetype == archetype) or (ent.specialist_decks == spec_decks)
+            if same_arch:
+                best_prev_same_arch_score = max(best_prev_same_arch_score, 1.0 - float(ent.score))
+            sig_l1 = compute_signature_l1_distance(dist_exp["compact_signature"], ent.behavior_signature)
+            jsd_c = None
+            if ent_ckpt.is_file() and (same_arch or len(compared_archives) < 6):
+                d_arch = compute_policy_board_distributions(ent_ckpt, ref_boards_p, device=device)
+                jsd_info = compute_js_divergence(dist_exp, d_arch)
+                jsd_c = jsd_info["card5_jsd_norm"]
+                if same_arch:
+                    min_archive_jsd = min(min_archive_jsd, float(jsd_c))
+            if sig_l1 is not None and same_arch:
+                min_archive_sig_l1 = min(min_archive_sig_l1, float(sig_l1))
+            compared_archives.append({
+                "policy_id": int(ent.policy_id),
+                "archetype": ent.archetype,
+                "same_archetype": bool(same_arch),
+                "card5_jsd_norm": jsd_c,
+                "signature_l1": sig_l1,
+            })
+
+    exp_score_league = float(r_exp_league["score_rate"])
+    exp_score_mirror = float(r_exp_mirror["score_rate"])
+
+    # 3-Criteria Pure-External Admission Gate:
+    # 1) Absolute strength floor (prevents weak policies from entering merely due to large relative gain)
+    crit_abs = (exp_score_league >= float(min_abs_score)) or (exp_score_mirror >= max(0.48, float(min_abs_score) + 0.06))
+    # 2) Relative exploitation gain vs Init (or outright strong victory >= 52% vs Main)
+    crit_gain = (
+        (float(gain_league["delta"]) >= float(min_paired_gain))
+        or (float(gain_mirror["delta"]) >= float(min_paired_gain))
+        or (exp_score_league >= 0.52)
+    )
+    # 3) Complementarity vs archived same-archetype Exploiters (either distinct behavior JSD or meaningfully stronger)
+    crit_comp = (
+        (min_archive_jsd >= float(min_complementarity_jsd))
+        or (exp_score_league >= best_prev_same_arch_score + 0.03)
+    )
+    admitted = bool(crit_abs and crit_gain and crit_comp)
+
+    tp_cov = summarize_progress_throughput_and_coverage(exp_arm_dir / "progress.jsonl")
+    probe = abl.raa.run_actor_tactical_probe(exp_actor_p)
+
+    gate_report: dict[str, Any] = {
+        "exploiter_name": exploiter_name,
+        "league_role": league_role,
+        "archetype": archetype,
+        "specialist_decks": spec_decks,
+        "exploiter_param_count": exp_param_count,
+        "target_main_u": int(target_main_u),
+        "target_main_param_count": main_param_count,
+        "used_difficulty_curriculum": use_difficulty_curriculum,
+        "rnd_config": {
+            "rnd_adv_ratio": float(rnd_adv_ratio),
+            "rnd_decay_mode": rnd_decay_mode,
+            "rnd_active_actor_updates": int(rnd_active_actor_updates),
+            "rnd_end_ratio": float(rnd_end_ratio),
+            "rnd_cross_gen_init": str(rnd_cross_gen_init) if rnd_cross_gen_init else None,
+        },
+        "pure_external_attack_metrics": {
+            "specialist_vs_151meta": {
+                "init_score_vs_main": round(init_score_vs_main, 4),
+                "exploiter_score_vs_main": round(exp_score_league, 4),
+                "paired_gain": gain_league,
+            },
+            "focal_mirror": {
+                "init_score_vs_main": round(float(r_init_mirror["score_rate"]), 4),
+                "exploiter_score_vs_main": round(exp_score_mirror, 4),
+                "paired_gain": gain_mirror,
+            },
+        },
+        "policy_divergence_and_complementarity": {
+            "vs_init": div_vs_init,
+            "vs_target_main": div_vs_main,
+            "min_same_archetype_archive_card5_jsd": None if min_archive_jsd == 1.0 else round(min_archive_jsd, 5),
+            "min_same_archetype_signature_l1": None if min_archive_sig_l1 == 1.0 else round(min_archive_sig_l1, 5),
+            "mean_wait_prob_on_ref256": dist_exp["mean_wait_prob"],
+            "mean_card_entropy_on_ref256": dist_exp["mean_card_entropy"],
+            "archive_comparisons": compared_archives,
+        },
+        "three_criteria_gate": {
+            "criterion_1_absolute_strength": crit_abs,
+            "criterion_2_relative_gain": crit_gain,
+            "criterion_3_archive_complementarity": crit_comp,
+            "admitted": admitted,
+        },
+        "probe": probe,
+        "throughput_and_tactical_coverage": tp_cov,
+        "total_cycle_wall_seconds": round(time.perf_counter() - t0, 2),
+    }
+
+    if admitted and admit_to_pool and main_pool_path is not None:
+        main_dir = main_pool_path.parent
+        (main_dir / "opponents").mkdir(parents=True, exist_ok=True)
+        dst_fn = f"opponent_{league_role}_{exploiter_name}_u{target_main_u:06d}.safetensors"
+        dst_ckpt_p = main_dir / "opponents" / dst_fn
+        shutil.copyfile(exp_actor_p, dst_ckpt_p)
+
+        pool_obj = OpponentPool.load(main_pool_path) if main_pool_path.is_file() else OpponentPool(max_entries=24, ema_decay=0.95)
+        next_pid = max((int(e.policy_id) for e in pool_obj.entries), default=2000000000) + 1
+        learner_ema = round(max(0.05, min(0.95, 1.0 - exp_score_league)), 4)
+        new_entry = OpponentEntry(
+            policy_id=int(next_pid),
+            checkpoint=str(dst_ckpt_p),
+            generation=int(target_main_u),
+            games=0,
+            score_sum=0.0,
+            deck_id="default",
+            role="historical",
+            ema_score=learner_ema,
+            last_learner_version=int(target_main_u),
+            origin="seed",
+            admitted_update=int(target_main_u),
+            specialist_decks=spec_decks,
+            is_exploiter=True,
+            league_role=league_role,
+            archetype=archetype,
+            behavior_signature=dist_exp["compact_signature"],
+        )
+        pool_obj.add(new_entry)
+        if pool_obj.max_entries is not None:
+            pool_obj.max_entries = max(int(pool_obj.max_entries), len(pool_obj.entries) + 4)
+        pool_obj.save(main_pool_path)
+        gate_report["admitted_policy_id"] = int(next_pid)
+        gate_report["admitted_checkpoint_name"] = dst_fn
+
+        if not skip_drive:
+            manifest_p = work_dir / "drive_manifest.json"
+            main_arm_name = main_dir.name
+            abl.rclone_upload_verified(dst_ckpt_p, f"{remote_root}/{main_arm_name}/opponents/{dst_fn}", manifest_path=manifest_p)
+            abl.rclone_upload_verified(main_pool_path, f"{remote_root}/{main_arm_name}/opponent_pool.json", manifest_path=manifest_p)
+            if remote_admissions_dir:
+                adm_meta = work_dir / f"_admission_{next_pid}.json"
+                adm_payload = copy.deepcopy(new_entry.__dict__)
+                adm_payload["checkpoint"] = f"opponents/{dst_fn}"
+                adm_meta.write_text(json.dumps(adm_payload, indent=2) + "\n", encoding="utf-8")
+                abl.rclone_upload_verified(dst_ckpt_p, f"{remote_admissions_dir}/{dst_fn}", manifest_path=manifest_p)
+                abl.rclone_upload_verified(adm_meta, f"{remote_admissions_dir}/entry_{next_pid}.json", manifest_path=manifest_p)
+
+    rep_p = work_dir / f"exploiter_gate_{exploiter_name}.json"
+    rep_p.write_text(json.dumps(gate_report, indent=2) + "\n", encoding="utf-8")
+    if not skip_drive:
+        abl.rclone_upload_verified(rep_p, f"{remote_root}/{rep_p.name}", manifest_path=work_dir / "drive_manifest.json")
+    return gate_report
+
+
+def sync_remote_admissions_into_main_pool(main_dir: Path, remote_admissions_dir: str, *, skip_drive: bool = False) -> list[int]:
+    """Pull any cross-VM Exploiter admissions published to `remote_admissions_dir` into `main_dir/opponent_pool.json`."""
+    if skip_drive or not remote_admissions_dir:
+        return []
+    ls = subprocess.run(
+        ["rclone", "lsf", f"{remote_admissions_dir.rstrip('/')}/", "--files-only", "--retries", "3"],
+        capture_output=True,
+        text=True,
+    )
+    if ls.returncode != 0:
+        return []
+    files = [f.strip() for f in ls.stdout.splitlines() if f.strip()]
+    entry_jsons = sorted(f for f in files if f.startswith("entry_") and f.endswith(".json"))
+    if not entry_jsons:
+        return []
+
+    pool_p = main_dir / "opponent_pool.json"
+    if not pool_p.is_file():
+        return []
+    pool = OpponentPool.load(pool_p)
+    known_ids = {int(e.policy_id) for e in pool.entries}
+    added_ids: list[int] = []
+    inbox_dir = main_dir / "_remote_admissions_inbox"
+    inbox_dir.mkdir(parents=True, exist_ok=True)
+    (main_dir / "opponents").mkdir(parents=True, exist_ok=True)
+
+    for ej in entry_jsons:
+        pid_str = ej.replace("entry_", "").replace(".json", "")
+        if pid_str.isdigit() and int(pid_str) in known_ids:
+            continue
+        loc_j = inbox_dir / ej
+        if not loc_j.is_file():
+            subprocess.run(["rclone", "copyto", f"{remote_admissions_dir.rstrip('/')}/{ej}", str(loc_j), "--retries", "3"], check=False)
+        if not loc_j.is_file():
+            continue
+        row = json.loads(loc_j.read_text(encoding="utf-8"))
+        pid = int(row["policy_id"])
+        if pid in known_ids:
+            continue
+        ckpt_fn = Path(row["checkpoint"]).name
+        dst_ckpt = main_dir / "opponents" / ckpt_fn
+        if not dst_ckpt.is_file():
+            subprocess.run(
+                ["rclone", "copyto", f"{remote_admissions_dir.rstrip('/')}/{ckpt_fn}", str(dst_ckpt), "--retries", "4"],
+                check=False,
+            )
+        if not dst_ckpt.is_file():
+            continue
+        row["checkpoint"] = str(dst_ckpt)
+        pool.add(OpponentEntry(**row))
+        known_ids.add(pid)
+        added_ids.append(pid)
+
+    if added_ids:
+        if pool.max_entries is not None:
+            pool.max_entries = max(int(pool.max_entries), len(pool.entries) + 4)
+        pool.save(pool_p)
+    return added_ids
+
+
+def run_exploiter_rnd_ablation(args: argparse.Namespace) -> int:
+    """Pillar II: Controlled 12u (`2u` Critic warmup + `10u` Actor) Exploiter RND A/B/C + Cross-Gen Predictor Ablation."""
+    crrl_root = Path("/content/crrl_training") if Path("/content/crrl_training").is_dir() else ROOT
+    tpl_dir = crrl_root / "runs/seed_u2396_readonly"
+    work_dir = Path(args.work_dir)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    remote_root = str(args.remote_root).rstrip("/")
+
+    tpl_ck = load_checkpoint(tpl_dir / "ppo_u2396.safetensors", map_location="cpu", mmap=True)
+    league_cfg = tpl_ck["league_config"]
+    del tpl_ck
+
+    target_main_actor = Path(args.target_main_actor)
+    target_main_u = int(load_checkpoint(target_main_actor, map_location="cpu", mmap=True).get("updates", 2116))
+    exp_init_ppo = Path(args.exploiter_init_ppo)
+    ref_boards_p = ensure_locked_reference_boards(work_dir, league_cfg, target_main_actor)
+    hist_u2080 = tpl_dir / "opponents/opponent_u2080.safetensors"
+
+    archetype = str(args.archetype)
+    arms_spec = [
+        ("EXP_RND_A_00pct", 0.00, "constant", 5, None),
+        ("EXP_RND_B_05pct_Const", 0.05, "constant", 5, None),
+        ("EXP_RND_C_08pct_StepOff", 0.08, "step_off", 5, None),
+    ]
+    only_set = {s.strip() for s in str(args.only_arms).split(",") if s.strip()}
+
+    results: dict[str, Any] = {}
+    for arm_nm, rho, d_mode, act_u, cg_p in arms_spec:
+        if only_set and arm_nm not in only_set:
+            continue
+        print(f"[Pillar II] Running Exploiter RND Arm {arm_nm} (rho={rho}, mode={d_mode}, archetype={archetype})...", flush=True)
+        results[arm_nm] = train_and_evaluate_exploiter_candidate(
+            crrl_root=crrl_root,
+            work_dir=work_dir,
+            remote_root=remote_root,
+            exploiter_name=arm_nm,
+            exploiter_init_ppo=exp_init_ppo,
+            target_main_actor=target_main_actor,
+            target_main_u=target_main_u,
+            league_role="main_exploiter",
+            archetype=archetype,
+            league_cfg=league_cfg,
+            ref_boards_p=ref_boards_p,
+            historical_curriculum_actor=hist_u2080,
+            exploiter_updates=int(args.exploiter_updates),
+            warmup_delta=2,
+            rnd_adv_ratio=rho,
+            rnd_decay_mode=d_mode,
+            rnd_active_actor_updates=act_u,
+            rnd_end_ratio=0.0,
+            rnd_cross_gen_init=cg_p,
+            gate_pairs=int(args.gate_pairs),
+            admit_to_pool=False,
+            skip_drive=bool(args.skip_drive),
+        )
+
+    # Gen-2 Cross-Generation Persistent RND Predictor vs Fresh RND Predictor (same reset base, inheriting Gen-1 predictor memory!)
+    gen1_rnd_pt = work_dir / "EXP_RND_C_08pct_StepOff/tactical_rnd_state.pt"
+    if not gen1_rnd_pt.is_file():
+        gen1_rnd_pt = work_dir / "EXP_RND_B_05pct_Const/tactical_rnd_state.pt"
+    if gen1_rnd_pt.is_file() and (not only_set or "EXP_Gen2_CrossGenPersist" in only_set or "EXP_Gen2_FreshRND" in only_set):
+        gen2_arch = str(args.gen2_archetype)
+        for g2_nm, cg_path in [
+            ("EXP_Gen2_FreshRND", None),
+            ("EXP_Gen2_CrossGenPersist", gen1_rnd_pt),
+        ]:
+            if only_set and g2_nm not in only_set:
+                continue
+            print(f"[Pillar II] Running Gen-2 Cross-Generation RND Test {g2_nm} (archetype={gen2_arch}, cross_gen={cg_path})...", flush=True)
+            results[g2_nm] = train_and_evaluate_exploiter_candidate(
+                crrl_root=crrl_root,
+                work_dir=work_dir,
+                remote_root=remote_root,
+                exploiter_name=g2_nm,
+                exploiter_init_ppo=exp_init_ppo,
+                target_main_actor=target_main_actor,
+                target_main_u=target_main_u,
+                league_role="main_exploiter",
+                archetype=gen2_arch,
+                league_cfg=league_cfg,
+                ref_boards_p=ref_boards_p,
+                historical_curriculum_actor=hist_u2080,
+                exploiter_updates=int(args.exploiter_updates),
+                warmup_delta=2,
+                rnd_adv_ratio=0.08,
+                rnd_decay_mode="step_off",
+                rnd_active_actor_updates=5,
+                rnd_end_ratio=0.0,
+                rnd_cross_gen_init=cg_path,
+                gate_pairs=int(args.gate_pairs),
+                admit_to_pool=False,
+                skip_drive=bool(args.skip_drive),
+            )
+        # Measure policy divergence between Gen-1 and Gen-2 Fresh vs Gen-2 CrossGenPersist
+        gen1_act = work_dir / "EXP_RND_C_08pct_StepOff/actor_export.safetensors"
+        if gen1_act.is_file():
+            d_g1 = compute_policy_board_distributions(gen1_act, ref_boards_p)
+            for g2_nm in ("EXP_Gen2_FreshRND", "EXP_Gen2_CrossGenPersist"):
+                g2_act = work_dir / g2_nm / "actor_export.safetensors"
+                if g2_act.is_file() and g2_nm in results:
+                    d_g2 = compute_policy_board_distributions(g2_act, ref_boards_p)
+                    results[g2_nm]["divergence_vs_gen1_exploiter"] = compute_js_divergence(d_g2, d_g1)
+
+    out_p = work_dir / "exploiter_rnd_ablation_results.json"
+    out_p.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+    if not args.skip_drive:
+        abl.rclone_upload_verified(out_p, f"{remote_root}/{out_p.name}", manifest_path=work_dir / "drive_manifest.json")
+    print(f"[Pillar II] Saved Exploiter RND ablation -> {out_p}", flush=True)
+    return 0
+
+
+def evaluate_dev_generalization_suite(
+    crrl_root: Path,
+    work_dir: Path,
+    candidates: list[tuple[str, Path]],
+    *,
+    out_json_name: str,
+    include_blind_v3_ref: bool = True,
+    remote_root: str = "",
+    skip_drive: bool = False,
+) -> dict[str, Any]:
+    """Evaluate candidates on 58g Val, 59g Heldout v1, 64g Blind v2, historical ref 128g Blind v3, FixedPool-4, and Probes.
+
+    STRICT RULE: NEVER touches `human_blind_holdout_v4_8tick`!
+    """
+    from eval_tier2_human_takeover_and_unseen_decks import evaluate_models_on_split
+
+    tpl_dir = crrl_root / "runs/seed_u2396_readonly"
+    splits = [
+        ("val_58g", crrl_root / "datasets/human_replays_8tick_v1", "val"),
+        ("heldout_v1_59g", crrl_root / "datasets/human_replays_8tick_v1", "test"),
+        ("blind_v2_dev_64g", crrl_root / "datasets/human_blind_holdout_v2_8tick", "test"),
+    ]
+    v3_dir = crrl_root / "datasets/human_blind_holdout_v3_8tick"
+    if include_blind_v3_ref and v3_dir.is_dir():
+        splits.append(("blind_v3_hist_ref_128g", v3_dir, "test"))
+
+    valid_cands = [(nm, p) for nm, p in candidates if p.is_file()]
+    models_arg = [(nm, str(p)) for nm, p in valid_cands]
+
+    suite_out: dict[str, Any] = {"models": [nm for nm, _ in valid_cands], "splits": {}, "fixed_pool_512g": {}, "probes": {}}
+    for sp_label, ds_dir, sp_name in splits:
+        if not ds_dir.is_dir():
+            continue
+        print(f"[Dev Eval] Evaluating {len(models_arg)} models on {sp_label} ({ds_dir.name}/{sp_name})...", flush=True)
+        suite_out["splits"][sp_label] = evaluate_models_on_split(
+            models=models_arg,
+            dataset_dir=ds_dir,
+            split_name=sp_name,
+            tpl_dir=tpl_dir,
+            seed=20261211,
+        )
+
+    for nm, p in valid_cands:
+        suite_out["probes"][nm] = abl.raa.run_actor_tactical_probe(p)
+        fp_res = abl.eval_actor_vs_fixed_pool(p, run_dir=tpl_dir, n_pairs_per_opp=64, seed=abl.SEL_SEED)
+        suite_out["fixed_pool_512g"][nm] = {k: v for k, v in fp_res.items() if k != "all_pair_scores"}
+        suite_out["fixed_pool_512g"][nm]["all_pair_scores"] = fp_res["all_pair_scores"]
+
+    out_p = work_dir / out_json_name
+    out_p.write_text(json.dumps(suite_out, indent=2) + "\n", encoding="utf-8")
+    if remote_root and not skip_drive:
+        abl.rclone_upload_verified(out_p, f"{remote_root.rstrip('/')}/{out_json_name}", manifest_path=work_dir / "drive_manifest.json")
+    return suite_out
+
+
+def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
+    """Pillar III, IV, VI: Run Multi-Generation 3-Role Dynamic Heterogeneous League (`Main` + `18.3M Main Exploiter` + `44.3M League Exploiter`).
+
+    Supports seamless checkpoint resume across cycles (`start_cycle .. num_cycles`), cross-VM remote admissions inbox,
+    periodic milestone dev evaluations, and automatic 6-Gate / rollback health verification!
+    """
+    crrl_root = Path("/content/crrl_training") if Path("/content/crrl_training").is_dir() else ROOT
+    tpl_dir = crrl_root / "runs/seed_u2396_readonly"
+    work_dir = Path(args.work_dir)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    remote_root = str(args.remote_root).rstrip("/")
+    human_rs_ds = crrl_root / "datasets/human_replays_8tick_v1"
+    manifest_p = work_dir / "drive_manifest.json"
+
+    tpl_ck = load_checkpoint(tpl_dir / "ppo_u2396.safetensors", map_location="cpu", mmap=True)
+    league_cfg = tpl_ck["league_config"]
+    del tpl_ck
+    hist_u2080 = tpl_dir / "opponents/opponent_u2080.safetensors"
+
+    main_arm = str(args.main_arm)
+    main_dir = work_dir / main_arm
+    main_dir.mkdir(parents=True, exist_ok=True)
+    base_ppo_p = Path(args.base_main_ppo)
+    base_u = int(load_checkpoint(base_ppo_p, map_location="cpu", mmap=True).get("updates", 2108))
+
+    # Initialize Main arm checkpoint & opponent pool on cycle 0 if not yet present
+    main_ppo = main_dir / "ppo_latest.safetensors"
+    main_pool_p = main_dir / "opponent_pool.json"
+    if not main_ppo.is_file():
+        shutil.copyfile(base_ppo_p, main_ppo)
+    if not main_pool_p.is_file():
+        src_pool = base_ppo_p.parent / "opponent_pool.json"
+        if src_pool.is_file():
+            shutil.copyfile(src_pool, main_pool_p)
+            src_opps = base_ppo_p.parent / "opponents"
+            if src_opps.is_dir():
+                (main_dir / "opponents").mkdir(parents=True, exist_ok=True)
+                for f in src_opps.glob("*.safetensors"):
+                    dst_f = main_dir / "opponents" / f.name
+                    if not dst_f.is_file():
+                        shutil.copyfile(f, dst_f)
+        else:
+            shutil.copyfile(tpl_dir / "opponent_pool_clean.json", main_pool_p)
+
+    init_main_actor = work_dir / f"_origin_{main_arm}_u{base_u:06d}.safetensors"
+    if not init_main_actor.is_file():
+        abl.export_actor_only(base_ppo_p, init_main_actor)
+    ref_boards_p = ensure_locked_reference_boards(work_dir, league_cfg, init_main_actor)
+
+    rotation_mode = str(args.rotation_mode)  # "hybrid_alphastar", "reset_all", "inherit_all", "plain_ppo_control"
+    cycle_u = int(args.main_cycle_updates)
+    total_u_budget = int(args.total_main_updates)
+    num_cycles = max(1, total_u_budget // cycle_u)
+
+    small_base_ppo = Path(args.main_exploiter_base_ppo)
+    league_exp_base_ppo = Path(args.league_exploiter_base_ppo)
+    prev_main_exp_ppo: Path | None = None
+    prev_league_exp_ppo: Path | None = None
+    last_rnd_state_pt: Path | None = None
+
+    remote_adm_dir = f"{remote_root}/{main_arm}_admissions_inbox"
+    history_json_p = work_dir / f"{main_arm}_league_evolution.json"
+    evo_log: dict[str, Any] = (
+        json.loads(history_json_p.read_text(encoding="utf-8"))
+        if history_json_p.is_file()
+        else {"main_arm": main_arm, "rotation_mode": rotation_mode, "base_u": base_u, "cycles": []}
+    )
+    completed_cycle_idxs = {int(c["cycle_idx"]) for c in evo_log.get("cycles", [])}
+
+    for cyc in range(num_cycles):
+        target_delta_from_origin = (cyc + 1) * cycle_u
+        expected_target_u = base_u + target_delta_from_origin
+        cur_u = int(load_checkpoint(main_ppo, map_location="cpu", mmap=True).get("updates", base_u))
+
+        # Pull any cross-VM Exploiter admissions before launching Main block
+        ext_pids = sync_remote_admissions_into_main_pool(main_dir, remote_adm_dir, skip_drive=bool(args.skip_drive))
+        if ext_pids:
+            print(f"[{main_arm} Cycle {cyc+1}/{num_cycles}] Imported cross-VM admitted Exploiters: {ext_pids}", flush=True)
+
+        # 1. Advance Main Agent by `cycle_u` updates (`rnd_adv_ratio = 0.0` strictly!)
+        if cur_u < expected_target_u:
+            print(f"[{main_arm} Cycle {cyc+1}/{num_cycles}] Advancing Main u={cur_u} -> u={expected_target_u}...", flush=True)
+            cmd_m = [
+                sys.executable, "-u", str(crrl_root / "scripts/run_controlled_lambda_ppo_ablation.py"),
+                "run-arm",
+                "--work-root", str(work_dir),
+                "--remote-root", remote_root,
+                "--arm-name", main_arm,
+                "--base-ckpt", str(base_ppo_p),
+                "--base-u", str(base_u),
+                "--target-delta", str(target_delta_from_origin),
+                "--checkpoint-interval", "4",
+                "--gae-lambda", "0.995",
+                "--critic-warmup-updates", "0",
+                "--replay-start-prob", "0.20",
+                "--replay-start-dataset", str(human_rs_ds),
+                "--replay-start-counter-prob", "0.60",
+                "--rnd-adv-ratio", "0.0",
+                "--exploiter-pfsp-mix", "0.0" if rotation_mode == "plain_ppo_control" else str(float(args.exploiter_pfsp_mix)),
+                "--pfsp-exponent", str(float(args.pfsp_exponent)),
+                "--pfsp-variance-mix", str(float(args.pfsp_variance_mix)),
+                "--max-single-exploiter-share", str(float(args.max_single_exploiter_share)),
+                "--max-archetype-exploiter-share", str(float(args.max_archetype_exploiter_share)),
+                "--anti-forgetting-mix", str(float(args.anti_forgetting_mix)),
+                "--critic-gradient-checkpointing", "0",
+                "--play-only-placement", "1",
+                "--cache-state-frames", "1",
+                "--async-checkpoint", "1",
+                "--skip-eval",
+                "--bg-final-ppo-upload",
+            ]
+            if args.skip_drive:
+                cmd_m.append("--skip-drive")
+            subprocess.run(cmd_m, cwd=str(crrl_root), check=True)
+
+        # Snapshot frozen Main actor `actor_u{expected_target_u:06d}.safetensors`
+        snap_actor_p = main_dir / f"actor_u{expected_target_u:06d}.safetensors"
+        if not snap_actor_p.is_file():
+            abl.export_actor_only(main_ppo, snap_actor_p)
+        # Preserve periodic full PPO backup for rollback safety
+        backup_ppo_p = main_dir / f"milestone_ppo_u{expected_target_u:06d}.safetensors"
+        if not backup_ppo_p.is_file() and ((cyc + 1) % 2 == 0 or cyc == num_cycles - 1):
+            shutil.copyfile(main_ppo, backup_ppo_p)
+
+        if cyc in completed_cycle_idxs:
+            continue
+
+        cycle_record: dict[str, Any] = {
+            "cycle_idx": cyc,
+            "main_u": expected_target_u,
+            "main_throughput_and_health": summarize_progress_throughput_and_coverage(main_dir / "progress.jsonl"),
+            "sampling_audit": audit_league_diversity_and_monopoly(main_dir),
+            "exploiters_trained": [],
+        }
+
+        # 2. Train & Gate Exploiter(s) unless running `plain_ppo_control` or `--external-exploiters-only`
+        if rotation_mode != "plain_ppo_control" and not bool(args.external_exploiters_only):
+            arch = SPECIALIST_ARCHETYPE_ORDER[cyc % len(SPECIALIST_ARCHETYPE_ORDER)]
+            if rotation_mode == "inherit_all" and prev_main_exp_ppo is not None and prev_main_exp_ppo.is_file():
+                m_exp_init = prev_main_exp_ppo
+            else:
+                # Both `reset_all` and `hybrid_alphastar` reset `Main Exploiter` from specialist/distilled 18.3M base!
+                m_exp_init = small_base_ppo
+
+            m_exp_name = f"{main_arm}_MainExp_c{cyc+1:02d}_{arch}"
+            print(f"[{main_arm} Cycle {cyc+1}] Training 18.29M Main Exploiter `{m_exp_name}` ({arch})...", flush=True)
+            cg_init = last_rnd_state_pt if (bool(args.persist_rnd_across_gens) and last_rnd_state_pt and last_rnd_state_pt.is_file()) else None
+            m_gate = train_and_evaluate_exploiter_candidate(
+                crrl_root=crrl_root,
+                work_dir=work_dir,
+                remote_root=remote_root,
+                exploiter_name=m_exp_name,
+                exploiter_init_ppo=m_exp_init,
+                target_main_actor=snap_actor_p,
+                target_main_u=expected_target_u,
+                league_role="main_exploiter",
+                archetype=arch,
+                league_cfg=league_cfg,
+                ref_boards_p=ref_boards_p,
+                main_pool_path=main_pool_p,
+                historical_curriculum_actor=hist_u2080,
+                exploiter_updates=int(args.exploiter_updates),
+                warmup_delta=2,
+                rnd_adv_ratio=float(args.exploiter_rnd_ratio),
+                rnd_decay_mode=str(args.exploiter_rnd_decay_mode),
+                rnd_active_actor_updates=int(args.exploiter_rnd_active_updates),
+                rnd_end_ratio=0.0,
+                rnd_cross_gen_init=cg_init,
+                gate_pairs=int(args.gate_pairs),
+                min_abs_score=float(args.gate_min_abs_score),
+                min_paired_gain=float(args.gate_min_gain),
+                min_complementarity_jsd=float(args.gate_min_jsd),
+                admit_to_pool=True,
+                remote_admissions_dir=remote_adm_dir,
+                skip_drive=bool(args.skip_drive),
+            )
+            cycle_record["exploiters_trained"].append(m_gate)
+            prev_main_exp_ppo = work_dir / m_exp_name / "ppo_latest.safetensors"
+            cand_rnd_pt = work_dir / m_exp_name / "tactical_rnd_state.pt"
+            if cand_rnd_pt.is_file():
+                last_rnd_state_pt = cand_rnd_pt
+
+            # Train `44.30M` `League Exploiter` on scheduled cycles (every `league_exploiter_period` cycles)
+            le_period = max(1, int(args.league_exploiter_period))
+            if (cyc + 1) % le_period == 0:
+                # AlphaStar Hybrid: League Exploiter inherits previous weights 75%+ of the time (periodic reset every 4 LE cycles)
+                le_cycle_num = (cyc + 1) // le_period
+                should_reset_le = (
+                    rotation_mode == "reset_all"
+                    or prev_league_exp_ppo is None
+                    or not prev_league_exp_ppo.is_file()
+                    or (rotation_mode == "hybrid_alphastar" and le_cycle_num % 4 == 0)
+                )
+                le_init = league_exp_base_ppo if should_reset_le else prev_league_exp_ppo
+                assert le_init is not None
+                le_name = f"{main_arm}_LeagueExp_c{cyc+1:02d}_{'reset' if should_reset_le else 'inherit'}"
+                print(f"[{main_arm} Cycle {cyc+1}] Training 44.30M League Exploiter `{le_name}`...", flush=True)
+                le_gate = train_and_evaluate_exploiter_candidate(
+                    crrl_root=crrl_root,
+                    work_dir=work_dir,
+                    remote_root=remote_root,
+                    exploiter_name=le_name,
+                    exploiter_init_ppo=le_init,
+                    target_main_actor=snap_actor_p,
+                    target_main_u=expected_target_u,
+                    league_role="league_exploiter",
+                    archetype="all_meta",
+                    league_cfg=league_cfg,
+                    ref_boards_p=ref_boards_p,
+                    main_pool_path=main_pool_p,
+                    historical_curriculum_actor=hist_u2080,
+                    exploiter_updates=int(args.exploiter_updates),
+                    warmup_delta=2 if should_reset_le else 1,
+                    rnd_adv_ratio=float(args.exploiter_rnd_ratio) * 0.5,
+                    rnd_decay_mode=str(args.exploiter_rnd_decay_mode),
+                    rnd_active_actor_updates=int(args.exploiter_rnd_active_updates),
+                    rnd_end_ratio=0.0,
+                    gate_pairs=int(args.gate_pairs),
+                    min_abs_score=float(args.gate_min_abs_score),
+                    min_paired_gain=float(args.gate_min_gain) * 0.75,
+                    min_complementarity_jsd=float(args.gate_min_jsd),
+                    admit_to_pool=True,
+                    remote_admissions_dir=remote_adm_dir,
+                    skip_drive=bool(args.skip_drive),
+                )
+                cycle_record["exploiters_trained"].append(le_gate)
+                prev_league_exp_ppo = work_dir / le_name / "ppo_latest.safetensors"
+
+        # 3. Milestone Dev Generalization Evaluation every `eval_every_cycles` cycles (or final cycle)
+        if ((cyc + 1) % max(1, int(args.eval_every_cycles)) == 0) or (cyc == num_cycles - 1):
+            dev_eval = evaluate_dev_generalization_suite(
+                crrl_root,
+                work_dir,
+                [
+                    (f"{main_arm}_origin_u{base_u}", init_main_actor),
+                    (f"{main_arm}_u{expected_target_u}", snap_actor_p),
+                ],
+                out_json_name=f"{main_arm}_dev_eval_u{expected_target_u:06d}.json",
+                include_blind_v3_ref=True,
+                remote_root=remote_root,
+                skip_drive=bool(args.skip_drive),
+            )
+            cycle_record["dev_eval_summary"] = {
+                sp: dev_eval["splits"][sp]["models"].get(f"{main_arm}_u{expected_target_u}", {})
+                for sp in dev_eval["splits"]
+            }
+            cycle_record["probe"] = dev_eval["probes"].get(f"{main_arm}_u{expected_target_u}")
+            cycle_record["fixed_pool_512g_score"] = (
+                dev_eval["fixed_pool_512g"].get(f"{main_arm}_u{expected_target_u}", {}).get("overall_score")
+            )
+
+        evo_log["cycles"].append(cycle_record)
+        history_json_p.write_text(json.dumps(evo_log, indent=2) + "\n", encoding="utf-8")
+        if not args.skip_drive:
+            abl.rclone_upload_verified(history_json_p, f"{remote_root}/{history_json_p.name}", manifest_path=manifest_p)
+
+    print(f"[{main_arm}] Completed {num_cycles} cycles (u={base_u} -> u={base_u + num_cycles * cycle_u})!", flush=True)
+    return 0
+
+
+def run_final_blind_holdout_v4_eval(args: argparse.Namespace) -> int:
+    """Strictly ONE-SHOT final locked evaluation on 128-game zero-repair native 8-tick `Blind Holdout v4`."""
+    from eval_tier2_human_takeover_and_unseen_decks import evaluate_models_on_split
+
+    crrl_root = Path("/content/crrl_training") if Path("/content/crrl_training").is_dir() else ROOT
+    tpl_dir = crrl_root / "runs/seed_u2396_readonly"
+    work_dir = Path(args.work_dir)
+    v4_dir = Path(args.v4_dataset_dir)
+    if not v4_dir.is_dir():
+        raise FileNotFoundError(f"Blind Holdout v4 directory missing: {v4_dir}")
+
+    spec_list = json.loads(Path(args.candidates_json).read_text(encoding="utf-8"))
+    models: list[tuple[str, str]] = []
+    for item in spec_list:
+        p = Path(item["path"])
+        if not p.is_file():
+            raise FileNotFoundError(f"Candidate checkpoint missing for Blind Holdout v4: {item['name']} -> {p}")
+        models.append((str(item["name"]), str(p)))
+
+    print(f"[FINAL LOCKED BLIND HOLDOUT V4] Evaluating {len(models)} locked models on {v4_dir} (128 games / 256 seats)...", flush=True)
+    res = evaluate_models_on_split(
+        models=models,
+        dataset_dir=v4_dir,
+        split_name="test",
+        tpl_dir=tpl_dir,
+        seed=20261211,
+    )
+    out_p = Path(args.out_json)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    out_p.write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
+    if not args.skip_drive and args.remote_root:
+        abl.rclone_upload_verified(
+            out_p,
+            f"{str(args.remote_root).rstrip('/')}/{out_p.name}",
+            manifest_path=work_dir / "drive_manifest.json",
+        )
+    print(f"[FINAL LOCKED BLIND HOLDOUT V4] Saved -> {out_p}", flush=True)
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_prof = sub.add_parser("profile-and-benchmark")
+    p_prof.add_argument("--work-dir", type=str, default="/content/crrl_training/runs/phase6_dynamic_league_20261211")
+    p_prof.add_argument("--base-ppo-ckpt", type=str, required=True)
+    p_prof.add_argument("--teacher-actor-ckpt", type=str, required=True)
+    p_prof.add_argument("--bench-updates", type=int, default=2)
+    p_prof.add_argument("--mid125-distill-rounds", type=int, default=25)
+    p_prof.add_argument("--remote-root", type=str, default=DEFAULT_PHASE6_REMOTE)
+    p_prof.add_argument("--skip-drive", action="store_true")
+
+    p_rnd = sub.add_parser("ablate-exploiter-rnd")
+    p_rnd.add_argument("--work-dir", type=str, default="/content/crrl_training/runs/phase6_dynamic_league_20261211")
+    p_rnd.add_argument("--exploiter-init-ppo", type=str, required=True)
+    p_rnd.add_argument("--target-main-actor", type=str, required=True)
+    p_rnd.add_argument("--archetype", type=str, default="fast_cycle")
+    p_rnd.add_argument("--gen2-archetype", type=str, default="fast_cycle")
+    p_rnd.add_argument("--exploiter-updates", type=int, default=12)
+    p_rnd.add_argument("--gate-pairs", type=int, default=64)
+    p_rnd.add_argument("--only-arms", type=str, default="")
+    p_rnd.add_argument("--remote-root", type=str, default=DEFAULT_PHASE6_REMOTE)
+    p_rnd.add_argument("--skip-drive", action="store_true")
+
+    p_single = sub.add_parser("train-single-exploiter")
+    p_single.add_argument("--work-dir", type=str, default="/content/crrl_training/runs/phase6_dynamic_league_20261211")
+    p_single.add_argument("--exploiter-name", type=str, required=True)
+    p_single.add_argument("--exploiter-init-ppo", type=str, required=True)
+    p_single.add_argument("--target-main-actor", type=str, required=True)
+    p_single.add_argument("--main-pool-path", type=str, default="")
+    p_single.add_argument("--league-role", type=str, choices=["main_exploiter", "league_exploiter"], default="main_exploiter")
+    p_single.add_argument("--archetype", type=str, default="fast_cycle")
+    p_single.add_argument("--exploiter-updates", type=int, default=12)
+    p_single.add_argument("--warmup-delta", type=int, default=2)
+    p_single.add_argument("--rnd-adv-ratio", type=float, default=0.08)
+    p_single.add_argument("--rnd-decay-mode", type=str, default="step_off")
+    p_single.add_argument("--rnd-active-updates", type=int, default=5)
+    p_single.add_argument("--rnd-cross-gen-init", type=str, default="")
+    p_single.add_argument("--gate-pairs", type=int, default=64)
+    p_single.add_argument("--gate-min-abs-score", type=float, default=0.40)
+    p_single.add_argument("--gate-min-gain", type=float, default=0.04)
+    p_single.add_argument("--gate-min-jsd", type=float, default=0.012)
+    p_single.add_argument("--admit-to-pool", action="store_true")
+    p_single.add_argument("--remote-admissions-dir", type=str, default="")
+    p_single.add_argument("--remote-root", type=str, default=DEFAULT_PHASE6_REMOTE)
+    p_single.add_argument("--skip-drive", action="store_true")
+
+    p_dyn = sub.add_parser("run-dynamic-league")
+    p_dyn.add_argument("--work-dir", type=str, default="/content/crrl_training/runs/phase6_dynamic_league_20261211")
+    p_dyn.add_argument("--main-arm", type=str, required=True)
+    p_dyn.add_argument("--base-main-ppo", type=str, required=True)
+    p_dyn.add_argument("--main-exploiter-base-ppo", type=str, required=True)
+    p_dyn.add_argument("--league-exploiter-base-ppo", type=str, required=True)
+    p_dyn.add_argument(
+        "--rotation-mode",
+        type=str,
+        choices=["hybrid_alphastar", "reset_all", "inherit_all", "plain_ppo_control"],
+        default="hybrid_alphastar",
+    )
+    p_dyn.add_argument("--main-cycle-updates", type=int, default=16)
+    p_dyn.add_argument("--total-main-updates", type=int, default=64)
+    p_dyn.add_argument("--exploiter-updates", type=int, default=12)
+    p_dyn.add_argument("--league-exploiter-period", type=int, default=2)
+    p_dyn.add_argument("--exploiter-rnd-ratio", type=float, default=0.08)
+    p_dyn.add_argument("--exploiter-rnd-decay-mode", type=str, default="step_off")
+    p_dyn.add_argument("--exploiter-rnd-active-updates", type=int, default=5)
+    p_dyn.add_argument("--persist-rnd-across-gens", action="store_true")
+    p_dyn.add_argument("--exploiter-pfsp-mix", type=float, default=0.35)
+    p_dyn.add_argument("--pfsp-exponent", type=float, default=1.5)
+    p_dyn.add_argument("--pfsp-variance-mix", type=float, default=0.35)
+    p_dyn.add_argument("--max-single-exploiter-share", type=float, default=0.45)
+    p_dyn.add_argument("--max-archetype-exploiter-share", type=float, default=0.45)
+    p_dyn.add_argument("--anti-forgetting-mix", type=float, default=0.15)
+    p_dyn.add_argument("--gate-pairs", type=int, default=64)
+    p_dyn.add_argument("--gate-min-abs-score", type=float, default=0.40)
+    p_dyn.add_argument("--gate-min-gain", type=float, default=0.04)
+    p_dyn.add_argument("--gate-min-jsd", type=float, default=0.012)
+    p_dyn.add_argument("--eval-every-cycles", type=int, default=2)
+    p_dyn.add_argument("--external-exploiters-only", action="store_true")
+    p_dyn.add_argument("--remote-root", type=str, default=DEFAULT_PHASE6_REMOTE)
+    p_dyn.add_argument("--skip-drive", action="store_true")
+
+    p_v4 = sub.add_parser("eval-final-blind-v4")
+    p_v4.add_argument("--work-dir", type=str, default="/content/crrl_training/runs/phase6_dynamic_league_20261211")
+    p_v4.add_argument("--v4-dataset-dir", type=str, default="/content/crrl_training/datasets/human_blind_holdout_v4_8tick")
+    p_v4.add_argument("--candidates-json", type=str, required=True)
+    p_v4.add_argument("--out-json", type=str, required=True)
+    p_v4.add_argument("--remote-root", type=str, default=DEFAULT_PHASE6_REMOTE)
+    p_v4.add_argument("--skip-drive", action="store_true")
+
+    args = ap.parse_args()
+    if args.cmd == "profile-and-benchmark":
+        return run_numerical_parity_and_pipeline_benchmark(args)
+    if args.cmd == "ablate-exploiter-rnd":
+        return run_exploiter_rnd_ablation(args)
+    if args.cmd == "train-single-exploiter":
+        crrl_root = Path("/content/crrl_training") if Path("/content/crrl_training").is_dir() else ROOT
+        tpl_dir = crrl_root / "runs/seed_u2396_readonly"
+        work_dir = Path(args.work_dir)
+        work_dir.mkdir(parents=True, exist_ok=True)
+        tpl_ck = load_checkpoint(tpl_dir / "ppo_u2396.safetensors", map_location="cpu", mmap=True)
+        league_cfg = tpl_ck["league_config"]
+        del tpl_ck
+        t_act = Path(args.target_main_actor)
+        t_u = int(load_checkpoint(t_act, map_location="cpu", mmap=True).get("updates", 2116))
+        ref_p = ensure_locked_reference_boards(work_dir, league_cfg, t_act)
+        train_and_evaluate_exploiter_candidate(
+            crrl_root=crrl_root,
+            work_dir=work_dir,
+            remote_root=str(args.remote_root).rstrip("/"),
+            exploiter_name=str(args.exploiter_name),
+            exploiter_init_ppo=Path(args.exploiter_init_ppo),
+            target_main_actor=t_act,
+            target_main_u=t_u,
+            league_role=str(args.league_role),
+            archetype=str(args.archetype),
+            league_cfg=league_cfg,
+            ref_boards_p=ref_p,
+            main_pool_path=Path(args.main_pool_path) if args.main_pool_path else None,
+            historical_curriculum_actor=tpl_dir / "opponents/opponent_u2080.safetensors",
+            exploiter_updates=int(args.exploiter_updates),
+            warmup_delta=int(args.warmup_delta),
+            rnd_adv_ratio=float(args.rnd_adv_ratio),
+            rnd_decay_mode=str(args.rnd_decay_mode),
+            rnd_active_actor_updates=int(args.rnd_active_updates),
+            rnd_cross_gen_init=Path(args.rnd_cross_gen_init) if args.rnd_cross_gen_init else None,
+            gate_pairs=int(args.gate_pairs),
+            min_abs_score=float(args.gate_min_abs_score),
+            min_paired_gain=float(args.gate_min_gain),
+            min_complementarity_jsd=float(args.gate_min_jsd),
+            admit_to_pool=bool(args.admit_to_pool),
+            remote_admissions_dir=str(args.remote_admissions_dir) if args.remote_admissions_dir else None,
+            skip_drive=bool(args.skip_drive),
+        )
+        return 0
+    if args.cmd == "run-dynamic-league":
+        return run_dynamic_heterogeneous_league(args)
+    if args.cmd == "eval-final-blind-v4":
+        return run_final_blind_holdout_v4_eval(args)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

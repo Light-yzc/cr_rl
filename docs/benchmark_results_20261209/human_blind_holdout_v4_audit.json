@@ -1,0 +1,41 @@
+{
+  "snapshot_id": "human_blind_holdout_v4_native8tick_128g",
+  "source_parquet": "artifacts/replay_repair_sources_20261109/part-000050.parquet",
+  "source_file_sha256": "7ade353c3d31e0afc2104a57a2895a741ae51815976fd035a9bde38263b1c6a6",
+  "row_range_scanned": [
+    1615,
+    3050
+  ],
+  "overlap_with_292_human_replays_v1": 0,
+  "overlap_with_extra_excluded_holdout": 0,
+  "extra_excluded_count": 192,
+  "accepted_zero_repair_native8tick_games": 128,
+  "total_player_seats": 256,
+  "unseen_deck_seats_vs_151_ppo_decks": 162,
+  "unseen_deck_seat_fraction": 0.6328,
+  "total_8tick_rows": 117570,
+  "repair_hand": false,
+  "repair_tile": false,
+  "omitted_commands": 0,
+  "verified_prefix_playback_plays": 2330,
+  "verified_prefix_playback_legal": 2330,
+  "verified_prefix_playback_legality_rate": 1.0,
+  "rejection_counts": {
+    "all_source_events_executed": 855,
+    "execution_count_mismatch": 849,
+    "incomplete_source_coverage": 855,
+    "ledger:rejected": 849,
+    "native_run_failed": 51,
+    "omitted_or_unknown_commands": 754,
+    "source_event_stream_completed": 855,
+    "unconfirmed_execution": 346,
+    "flagged_or_illegal_rows": 346,
+    "pending_commands_settled": 303,
+    "not_ranked_or_gc": 195,
+    "too_short_for_midgame_takeover": 141,
+    "opening_cycle_unresolved": 221,
+    "too_few_events": 36
+  },
+  "tar_gz_bytes": 32138349,
+  "wall_seconds": 91.36
+}

@@ -1,12 +1,27 @@
 from __future__ import annotations
 
-import json
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields
+import fcntl
+import json
+import os
 from pathlib import Path
 
 from cr_rl.opponents.diversity import DiversityRetention
 
 import numpy as np
+
+
+@contextmanager
+def _pool_file_lock(pool_path: Path):
+    lock_p = pool_path.parent / f".{pool_path.name}.lock"
+    lock_p.parent.mkdir(parents=True, exist_ok=True)
+    with lock_p.open("a+", encoding="utf-8") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
 
 
 @dataclass
@@ -25,6 +40,9 @@ class OpponentEntry:
     admitted_update: int | None = None
     specialist_decks: list[str] | None = None
     is_exploiter: bool = False
+    league_role: str = "historical"
+    archetype: str | None = None
+    behavior_signature: list[float] | None = None
 
     @property
     def order_key(self) -> tuple[int, int]:
@@ -62,6 +80,7 @@ class OpponentPool:
             raise ValueError("version_decay must be in (0, 1]")
         self.max_entries, self.ema_decay, self.version_decay = max_entries, ema_decay, version_decay
         self.diversity_retention = diversity_retention
+        self._known_policy_ids: set[int] = {int(e.policy_id) for e in self.entries}
 
     def configure_diverse_retention(self, manifest, *, learner_version, verify_files=True):
         """Enable bounded expert retention only after validating independent results."""
@@ -88,6 +107,7 @@ class OpponentPool:
         if any(item.policy_id == entry.policy_id for item in self.entries):
             raise ValueError(f"duplicate policy_id {entry.policy_id}")
         self.entries.append(entry)
+        self._known_policy_ids.add(int(entry.policy_id))
 
     def record(
         self, policy_id: int, score: float, own_deck=None, enemy_deck=None, learner_version=0
@@ -267,18 +287,56 @@ class OpponentPool:
             return historical[int(rng.choice(len(historical), p=weights))]
         return historical[int(rng.integers(0, len(historical)))]
 
+    def _import_unseen_disk_entries_unlocked(self, target: Path) -> list[OpponentEntry]:
+        """Import newly added external entries from `target` without resurrecting locally pruned IDs."""
+        if not target.is_file():
+            return []
+        try:
+            raw = json.loads(target.read_text(encoding="utf-8"))
+        except Exception:
+            return []
+        valid_keys = {f.name for f in fields(OpponentEntry)}
+        cur_ids = {int(e.policy_id) for e in self.entries}
+        added: list[OpponentEntry] = []
+        for row in raw.get("entries", []):
+            pid = int(row.get("policy_id", -1))
+            if pid in cur_ids or pid in self._known_policy_ids:
+                continue
+            ckpt_p = Path(row["checkpoint"])
+            if not ckpt_p.is_absolute():
+                ckpt_p = (target.resolve().parent / ckpt_p).resolve()
+            row_clean = {k: v for k, v in row.items() if k in valid_keys}
+            row_clean["checkpoint"] = str(ckpt_p)
+            ent = OpponentEntry(**row_clean)
+            self.entries.append(ent)
+            self._known_policy_ids.add(pid)
+            cur_ids.add(pid)
+            added.append(ent)
+        if added and self.max_entries is not None:
+            self.max_entries = max(int(self.max_entries), len(self.entries) + 2)
+        return added
+
+    def sync_external_entries(self, path: str | Path) -> list[OpponentEntry]:
+        """Atomically pull any newly admitted external Exploiter/League entries from `path`."""
+        target = Path(path)
+        if not target.is_file():
+            return []
+        with _pool_file_lock(target):
+            return self._import_unseen_disk_entries_unlocked(target)
+
     def save(self, path: str | Path) -> Path:
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        entries = []
-        for entry in self.entries:
-            row = asdict(entry)
-            checkpoint = Path(entry.checkpoint).resolve()
-            if checkpoint.is_relative_to(target.parent.resolve()):
-                row["checkpoint"] = checkpoint.relative_to(target.parent.resolve()).as_posix()
-            entries.append(row)
-        target.write_text(
-            json.dumps(
+        with _pool_file_lock(target):
+            self._import_unseen_disk_entries_unlocked(target)
+            entries = []
+            for entry in self.entries:
+                row = asdict(entry)
+                checkpoint = Path(entry.checkpoint).resolve()
+                if checkpoint.is_relative_to(target.parent.resolve()):
+                    row["checkpoint"] = checkpoint.relative_to(target.parent.resolve()).as_posix()
+                entries.append(row)
+            payload_txt = json.dumps(
                 {
                     "uniform_mix": self.uniform_mix,
                     "entries": entries,
@@ -289,9 +347,10 @@ class OpponentPool:
                        if self.diversity_retention is not None else {}),
                 },
                 indent=2,
-            ),
-            encoding="utf-8",
-        )
+            ) + "\n"
+            tmp_p = target.parent / f".{target.name}.{os.getpid()}.tmp"
+            tmp_p.write_text(payload_txt, encoding="utf-8")
+            os.replace(tmp_p, target)
         return target
 
     @classmethod

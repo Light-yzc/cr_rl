@@ -78,7 +78,7 @@ def main() -> int:
     ap.add_argument("--max-source-rows", type=int, default=552)
     ap.add_argument("--target-games", type=int, default=96)
     ap.add_argument("--partition", type=str, default="blind_holdout_v2")
-    ap.add_argument("--extra-exclude-split", type=Path, default=None)
+    ap.add_argument("--extra-exclude-split", type=Path, action="append", default=None)
     args = ap.parse_args()
 
     t0 = time.perf_counter()
@@ -89,8 +89,9 @@ def main() -> int:
     skip300_csigs = {str(r["canonical_game_signature"]) for r in skip300_meta["replays"]}
     assert len(skip300_csigs) == 292
     extra_csigs: set[str] = set()
-    if args.extra_exclude_split is not None and args.extra_exclude_split.is_file():
-        extra_csigs = set(json.loads(args.extra_exclude_split.read_text(encoding="utf-8")).get("assignments", {}).keys())
+    for esp in (args.extra_exclude_split or []):
+        if esp is not None and esp.is_file():
+            extra_csigs.update(json.loads(esp.read_text(encoding="utf-8")).get("assignments", {}).keys())
 
     if args.out.exists():
         shutil.rmtree(args.out)

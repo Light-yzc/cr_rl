@@ -608,6 +608,7 @@ class TacticalRNDModule(nn.Module):
             if v_var > 1e-8:
                 rnd_val_ev = float(1.0 - np.var(vt - vp) / v_var)
 
+        cov_stats = summarize_tactical_state_coverage(z_all[valid_t]) if valid_t.any() else summarize_tactical_state_coverage(z_all[:0])
         return {
             "rnd_active": 1.0,
             "rnd_updates_seen": int(self.updates_seen),
@@ -620,6 +621,7 @@ class TacticalRNDModule(nn.Module):
             "rnd_val_ev": round(rnd_val_ev, 4) if math.isfinite(rnd_val_ev) else 0.0,
             "rnd_pump_board_err": round(float(torch.cat(pump_board_errs).mean().item()), 6) if pump_board_errs else 0.0,
             "rnd_rage_board_err": round(float(torch.cat(rage_board_errs).mean().item()), 6) if rage_board_errs else 0.0,
+            **cov_stats,
         }
 
     def state_payload(self) -> dict[str, Any]:
@@ -662,6 +664,134 @@ class TacticalRNDModule(nn.Module):
             self.value_opt.load_state_dict(state["value_opt"])
         self.obs_rms.load_state_dict(state["obs_rms"])
         self.ret_rms.load_state_dict(state["ret_rms"])
+
+    def load_cross_generation_memory(
+        self,
+        path: str | Path,
+        *,
+        reset_intrinsic_value: bool = True,
+        max_obs_rms_count: float = 2_000_000.0,
+    ) -> dict[str, Any]:
+        """Carry over Target f, Predictor g_psi, and compatible obs_rms across Exploiter generations.
+
+        Preserves exact feature normalization (`obs_rms`) and `target_net` + `predictor_net` so states
+        already explored by historical Exploiters have low novelty, while resetting `value_net` & `ret_rms`
+        for the newly reset Exploiter's policy distribution.
+        """
+        state = torch.load(Path(path), map_location="cpu", weights_only=False)
+        if int(state.get("in_dim", self.in_dim)) != self.in_dim or int(state.get("out_dim", self.out_dim)) != self.out_dim:
+            raise ValueError(
+                f"Incompatible RND cross-gen dims: saved ({state.get('in_dim')}, {state.get('out_dim')}) "
+                f"vs current ({self.in_dim}, {self.out_dim})"
+            )
+        self.updates_seen = int(state.get("updates_seen", 0))
+        self.target_net.load_state_dict(state["target_net"])
+        self.predictor_net.load_state_dict(state["predictor_net"])
+        self.target_net.to(self.device_obj).eval()
+        self.predictor_net.to(self.device_obj).eval()
+        if "predictor_opt" in state:
+            self.predictor_opt.load_state_dict(state["predictor_opt"])
+        self.obs_rms.load_state_dict(state["obs_rms"])
+        if max_obs_rms_count > 0.0 and self.obs_rms.count > max_obs_rms_count:
+            self.obs_rms.count = float(max_obs_rms_count)
+
+        if reset_intrinsic_value:
+            self.value_net = _ortho_mlp((self.in_dim, 512, 256, 1), final_gain=0.1).to(self.device_obj)
+            self.value_net.eval()
+            v_lr = float(self.value_opt.param_groups[0]["lr"])
+            self.value_opt = torch.optim.Adam(self.value_net.parameters(), lr=v_lr)
+            self.ret_rms = RunningMeanStd(shape=(), device=self.device_obj)
+        else:
+            self.value_net.load_state_dict(state["value_net"])
+            self.value_net.to(self.device_obj).eval()
+            if "value_opt" in state:
+                self.value_opt.load_state_dict(state["value_opt"])
+            self.ret_rms.load_state_dict(state["ret_rms"])
+        return {
+            "loaded_from": str(path),
+            "prior_updates_seen": int(self.updates_seen),
+            "obs_rms_count": float(self.obs_rms.count),
+            "reset_intrinsic_value": bool(reset_intrinsic_value),
+        }
+
+
+def compute_scheduled_rnd_ratio(
+    base_ratio: float,
+    *,
+    update_offset: int,
+    total_updates: int,
+    warmup_updates: int = 0,
+    active_actor_updates: int | None = None,
+    decay_mode: str = "constant",
+    end_ratio: float = 0.0,
+) -> float:
+    """Compute effective RND advantage ratio at 0-indexed `update_offset` within an Exploiter cycle.
+
+    Modes:
+      - `constant`: always returns `base_ratio`.
+      - `step_off`: returns `base_ratio` for the first `active_actor_updates` post-warmup updates
+        (and during warmup), then `end_ratio` (typically `0.0` pure extrinsic win/loss sharpening!).
+      - `cosine`  : cosine anneals from `base_ratio` to `end_ratio` over `active_actor_updates` post-warmup updates,
+        then holds `end_ratio`.
+    """
+    rho = max(0.0, float(base_ratio))
+    rho_end = max(0.0, float(end_ratio))
+    if rho <= 0.0 or decay_mode == "constant":
+        return rho
+    actor_step = int(update_offset) - max(0, int(warmup_updates))
+    if actor_step < 0:
+        return rho
+    post_total = max(1, int(total_updates) - max(0, int(warmup_updates)))
+    span = int(active_actor_updates) if (active_actor_updates is not None and int(active_actor_updates) > 0) else max(1, post_total // 2)
+    if decay_mode == "step_off":
+        return rho if actor_step < span else rho_end
+    if decay_mode == "cosine":
+        if actor_step >= span:
+            return rho_end
+        prog = float(actor_step) / float(max(1, span))
+        return float(rho_end + 0.5 * (rho - rho_end) * (1.0 + math.cos(math.pi * prog)))
+    raise ValueError(f"Unsupported RND decay_mode: {decay_mode!r}")
+
+
+@torch.no_grad()
+def summarize_tactical_state_coverage(z_all: torch.Tensor) -> dict[str, float]:
+    """Quantify tactical state coverage and multi-card synergy rates over `[N, 184]` tactical features."""
+    if z_all.ndim != 2 or z_all.shape[0] == 0 or z_all.shape[1] < TACTICAL_RND_DIM:
+        return {
+            "n_frames": 0,
+            "unique_zone_formations": 0,
+            "zone_formation_entropy": 0.0,
+            "active_own_Zones_mean": 0.0,
+            "building_present_rate": 0.0,
+            "building_econ_synergy_rate": 0.0,
+            "buffed_push_synergy_rate": 0.0,
+            "center_pull_kite_rate": 0.0,
+            "split_lane_pressure_rate": 0.0,
+        }
+    n = int(z_all.shape[0])
+    # Zone troop presence bits across own 12 zones (zone_feats starts at idx 8; stride 5, ch 0 is log1p(c_troop))
+    own_zone_troops = z_all[:, 8 : 8 + 12 * _ZONE_CHANNELS : _ZONE_CHANNELS] > 0.10  # [N, 12]
+    ene_zone_troops = z_all[:, 8 + 12 * _ZONE_CHANNELS : 8 + 24 * _ZONE_CHANNELS : _ZONE_CHANNELS] > 0.10  # [N, 12]
+    bits24 = torch.cat([own_zone_troops, ene_zone_troops], dim=-1).long()  # [N, 24]
+    powers = (1 << torch.arange(24, device=z_all.device, dtype=torch.long)).unsqueeze(0)
+    hashes = (bits24 * powers).sum(dim=-1)
+    _, counts = torch.unique(hashes, return_counts=True)
+    probs = counts.float() / float(n)
+    ent = float(-(probs * (probs + 1e-12).log()).sum().item())
+
+    # Synergy block starts at idx 128: [own_bldg, bldg_econ_syn, buff_cnt, buff_hp_syn, center_pull, split_lane, combat_int, hp_bal]
+    syn = z_all[:, 128:136]
+    return {
+        "n_frames": n,
+        "unique_zone_formations": int(counts.numel()),
+        "zone_formation_entropy": round(ent, 4),
+        "active_own_zones_mean": round(float(own_zone_troops.float().sum(dim=-1).mean().item()), 4),
+        "building_present_rate": round(float((syn[:, 0] > 0.10).float().mean().item()), 5),
+        "building_econ_synergy_rate": round(float((syn[:, 1] > 0.05).float().mean().item()), 5),
+        "buffed_push_synergy_rate": round(float((syn[:, 3] > 0.15).float().mean().item()), 5),
+        "center_pull_kite_rate": round(float((syn[:, 4] > 0.20).float().mean().item()), 5),
+        "split_lane_pressure_rate": round(float((syn[:, 5] > 0.20).float().mean().item()), 5),
+    }
 
 
 def blend_extrinsic_and_rnd_advantages(

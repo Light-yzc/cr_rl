@@ -1065,11 +1065,19 @@ class StateValueNetwork(_RecurrentStateMixin, HistoryEncoder):
         self.privileged_dropout: float = 0.0
         self.freeze_encoder_for_dual_head: bool = False
 
-    def set_unfreeze_top_backbone_for_multi_head(self, top_temporal_layers: int = 4) -> None:
+    def set_unfreeze_top_backbone_for_multi_head(
+        self,
+        top_temporal_layers: int = 4,
+        *,
+        gradient_checkpointing: bool | None = None,
+    ) -> None:
         """Enable Scheme-2 Multi-Head Critic with unfrozen frame + top-K temporal + privileged backbone."""
         self.use_multi_head_critic = True
         self.freeze_encoder_for_dual_head = False
-        self.gradient_checkpointing = True
+        if gradient_checkpointing is None:
+            self.gradient_checkpointing = True
+        else:
+            self.gradient_checkpointing = bool(gradient_checkpointing)
         n_layers = len(self.temporal.blocks) if hasattr(self.temporal, "blocks") else 0
         top_prefixes = tuple(
             f"temporal.blocks.{i}." for i in range(max(0, n_layers - int(top_temporal_layers)), n_layers)

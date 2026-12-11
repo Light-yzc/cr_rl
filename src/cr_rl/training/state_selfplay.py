@@ -1184,9 +1184,12 @@ class PersistentStateSelfplay:
             self.critic.privileged_dropout = float(getattr(args, "critic_privileged_dropout", 0.0) or 0.0)
             use_mh_critic = bool(getattr(args, "use_multi_head_critic", False))
             freeze_c_enc = bool(getattr(args, "freeze_critic_encoder", False))
+            c_gc_arg = getattr(args, "critic_gradient_checkpointing", None)
+            mh_gc = None if c_gc_arg is None else bool(c_gc_arg)
             if use_mh_critic and hasattr(self.critic, "set_unfreeze_top_backbone_for_multi_head"):
                 self.critic.set_unfreeze_top_backbone_for_multi_head(
-                    top_temporal_layers=int(getattr(args, "critic_unfreeze_top_layers", 4) or 4)
+                    top_temporal_layers=int(getattr(args, "critic_unfreeze_top_layers", 4) or 4),
+                    gradient_checkpointing=mh_gc,
                 )
             elif hasattr(self.critic, "set_freeze_encoder_for_dual_head"):
                 self.critic.set_freeze_encoder_for_dual_head(freeze_c_enc)
@@ -1195,7 +1198,8 @@ class PersistentStateSelfplay:
                 self.peer_critic.privileged_dropout = self.critic.privileged_dropout
                 if use_mh_critic and hasattr(self.peer_critic, "set_unfreeze_top_backbone_for_multi_head"):
                     self.peer_critic.set_unfreeze_top_backbone_for_multi_head(
-                        top_temporal_layers=int(getattr(args, "critic_unfreeze_top_layers", 4) or 4)
+                        top_temporal_layers=int(getattr(args, "critic_unfreeze_top_layers", 4) or 4),
+                        gradient_checkpointing=mh_gc,
                     )
                 elif hasattr(self.peer_critic, "set_freeze_encoder_for_dual_head"):
                     self.peer_critic.set_freeze_encoder_for_dual_head(freeze_c_enc)
@@ -1846,6 +1850,14 @@ class PersistentStateSelfplay:
             anchor=anc_f,
             pfsp_variance_mix=float(getattr(args, "pfsp_variance_mix", 0.0) or 0.0),
             exploiter_mix=float(getattr(args, "exploiter_pfsp_mix", 0.0) or 0.0),
+            max_single_exploiter_share=float(getattr(args, "max_single_exploiter_share", 0.50) or 0.50),
+            max_archetype_exploiter_share=float(
+                getattr(args, "max_archetype_exploiter_share", None)
+                if getattr(args, "max_archetype_exploiter_share", None) is not None
+                else 1.0
+            ),
+            pfsp_exponent=float(getattr(args, "pfsp_exponent", 2.5) or 2.5),
+            anti_forgetting_mix=float(getattr(args, "anti_forgetting_mix", 0.0) or 0.0),
         )
         self.role_draws = dict(
             checkpoint.get("role_draws", {"current": 0, "historical": 0, "anchor": 0})
@@ -1960,7 +1972,8 @@ class PersistentStateSelfplay:
 
         self.tactical_rnd = None
         rnd_ratio = float(getattr(args, "rnd_adv_ratio", 0.0) or 0.0)
-        if rnd_ratio > 0.0 and self.rank == 0:
+        track_cov = bool(getattr(args, "track_tactical_coverage", False))
+        if (rnd_ratio > 0.0 or track_cov) and self.rank == 0:
             from cr_rl.training.tactical_rnd import TacticalRNDModule
 
             self.tactical_rnd = TacticalRNDModule(
@@ -1972,13 +1985,21 @@ class PersistentStateSelfplay:
                 seed=int(args.seed) + 777,
                 device=self.device,
             )
+            loaded_local_rnd = False
             for cand_rnd_p in (
                 self.out / "tactical_rnd_state.pt",
                 (Path(args.resume).resolve().parent / "tactical_rnd_state.pt") if getattr(args, "resume", None) else None,
             ):
                 if cand_rnd_p is not None and cand_rnd_p.is_file():
                     self.tactical_rnd.load_file(cand_rnd_p)
+                    loaded_local_rnd = True
                     break
+            cross_gen_rnd_p = getattr(args, "rnd_cross_gen_init", None)
+            if (not loaded_local_rnd) and cross_gen_rnd_p and Path(cross_gen_rnd_p).is_file():
+                cg_info = self.tactical_rnd.load_cross_generation_memory(
+                    cross_gen_rnd_p, reset_intrinsic_value=True
+                )
+                self.emit(phase="rnd_cross_gen_loaded", update=self.update, **cg_info)
 
         self.tensorboard = None
         if getattr(args, "tensorboard_dir", None) and self.rank == 0:
@@ -3776,7 +3797,46 @@ class PersistentStateSelfplay:
             use_multi_head_critic=bool(getattr(args, "use_multi_head_critic", False)),
             per_role_advantage_norm=bool(getattr(args, "per_role_advantage_norm", False)),
             upgo_coef=float(getattr(args, "upgo_coef", 0.0) or 0.0),
-            rnd_adv_ratio=float(getattr(args, "rnd_adv_ratio", 0.0) or 0.0),
+            rnd_adv_ratio=(
+                __import__("cr_rl.training.tactical_rnd", fromlist=["compute_scheduled_rnd_ratio"]).compute_scheduled_rnd_ratio(
+                    float(getattr(args, "rnd_adv_ratio", 0.0) or 0.0),
+                    update_offset=max(
+                        0,
+                        int(
+                            self.update
+                            - int(
+                                getattr(args, "rnd_schedule_origin_u", None)
+                                if getattr(args, "rnd_schedule_origin_u", None) is not None
+                                else self.start_update
+                            )
+                        ),
+                    ),
+                    total_updates=max(
+                        1,
+                        int(
+                            getattr(args, "rnd_schedule_total_u", None)
+                            if getattr(args, "rnd_schedule_total_u", None) is not None
+                            else (self.target_update - self.start_update)
+                        ),
+                    ),
+                    warmup_updates=max(
+                        0,
+                        int(
+                            self.warmup_updates
+                            - int(
+                                getattr(args, "rnd_schedule_origin_u", None)
+                                if getattr(args, "rnd_schedule_origin_u", None) is not None
+                                else self.start_update
+                            )
+                        ),
+                    ),
+                    active_actor_updates=getattr(args, "rnd_active_actor_updates", None),
+                    decay_mode=str(getattr(args, "rnd_decay_mode", "constant") or "constant"),
+                    end_ratio=float(getattr(args, "rnd_end_ratio", 0.0) or 0.0),
+                )
+                if float(getattr(args, "rnd_adv_ratio", 0.0) or 0.0) > 0.0
+                else 0.0
+            ),
             merge_small_tail_group=bool(getattr(args, "merge_small_tail_group", False)),
             target_kl=float(args.target_kl),
             target_card_kl=getattr(args, "target_card_kl", None),
@@ -4379,6 +4439,17 @@ class PersistentStateSelfplay:
                 if d is not None and d.type == "cuda"
             }:
                 torch.cuda.reset_peak_memory_stats(dev)
+
+        if getattr(self, "pool", None) is not None and getattr(self, "out", None) is not None:
+            ext_added = self.pool.sync_external_entries(self.out / "opponent_pool.json")
+            if ext_added:
+                self._refresh_historical_cohort()
+                self.emit(
+                    phase="external_opponents_synced",
+                    update=self.update,
+                    added_policy_ids=[int(e.policy_id) for e in ext_added],
+                    total_pool_entries=len(self.pool.entries),
+                )
 
         rollout_interval = int(getattr(self.args, "rollout_save_interval", 0) or 0)
         want_rollout = rollout_interval > 0 and ((self.update + 1) % rollout_interval == 0)

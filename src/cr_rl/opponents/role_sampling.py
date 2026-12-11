@@ -91,6 +91,43 @@ def _cap_max_probability(probabilities: np.ndarray, max_share: float) -> np.ndar
     return p / total if total > 0 else np.full(n, 1.0 / float(n), dtype=np.float64)
 
 
+def _cap_archetype_probabilities(
+    probabilities: np.ndarray,
+    candidates: list,
+    max_archetype_share: float,
+) -> np.ndarray:
+    """Cap combined probability mass of all Exploiters sharing the same non-empty `archetype`."""
+    p = np.asarray(probabilities, dtype=np.float64).copy()
+    n = len(p)
+    if n <= 1 or max_archetype_share >= 1.0:
+        return p
+    arch_labels = []
+    for idx, ent in enumerate(candidates):
+        arch = getattr(ent, "archetype", None)
+        if not arch:
+            spec = getattr(ent, "specialist_decks", None)
+            arch = f"spec_{hash(tuple(sorted(spec)))}" if spec else f"general_{idx}"
+        arch_labels.append(str(arch))
+    unique_archs = sorted(set(arch_labels))
+    if len(unique_archs) <= 1:
+        return p
+    arch_probs = np.array(
+        [sum(p[i] for i in range(n) if arch_labels[i] == a) for a in unique_archs],
+        dtype=np.float64,
+    )
+    capped_arch_probs = _cap_max_probability(arch_probs, float(max_archetype_share))
+    for a, old_m, new_m in zip(unique_archs, arch_probs, capped_arch_probs):
+        idxs = [i for i in range(n) if arch_labels[i] == a]
+        if old_m > 1e-12:
+            for i in idxs:
+                p[i] *= new_m / old_m
+        else:
+            for i in idxs:
+                p[i] = new_m / float(len(idxs))
+    tot = float(p.sum())
+    return p / tot if tot > 0 else np.full(n, 1.0 / float(n), dtype=np.float64)
+
+
 @dataclass(frozen=True)
 class RoleMixture:
     current: float = 0.30
@@ -99,6 +136,9 @@ class RoleMixture:
     pfsp_variance_mix: float = 0.0
     exploiter_mix: float = 0.0
     max_single_exploiter_share: float = 0.50
+    max_archetype_exploiter_share: float = 1.0
+    pfsp_exponent: float = 2.5
+    anti_forgetting_mix: float = 0.0
 
     def __post_init__(self):
         values = (self.current, self.historical, self.anchor)
@@ -110,6 +150,12 @@ class RoleMixture:
             raise ValueError("exploiter_mix must be finite and in [0, 1]")
         if not (np.isfinite(self.max_single_exploiter_share) and 0.0 < self.max_single_exploiter_share <= 1.0):
             raise ValueError("max_single_exploiter_share must be finite and in (0, 1]")
+        if not (np.isfinite(self.max_archetype_exploiter_share) and 0.0 < self.max_archetype_exploiter_share <= 1.0):
+            raise ValueError("max_archetype_exploiter_share must be finite and in (0, 1]")
+        if not (np.isfinite(self.pfsp_exponent) and self.pfsp_exponent > 0.0):
+            raise ValueError("pfsp_exponent must be finite and positive")
+        if not (np.isfinite(self.anti_forgetting_mix) and 0.0 <= self.anti_forgetting_mix <= 1.0):
+            raise ValueError("anti_forgetting_mix must be finite and in [0, 1]")
 
     def state_dict(self):
         return asdict(self)
@@ -172,9 +218,26 @@ class RoleMixture:
             own_deck,
             enemy_deck,
             learner_version,
-            exponent=2.5 if is_pfsp_bucket else 1.0,
+            exponent=float(self.pfsp_exponent) if is_pfsp_bucket else 1.0,
             variance_mix=self.pfsp_variance_mix if is_pfsp_bucket else 0.0,
         )
-        if actual == "exploiter" and len(candidates) >= 2 and self.max_single_exploiter_share < 1.0:
-            probabilities = _cap_max_probability(probabilities, self.max_single_exploiter_share)
+        if is_pfsp_bucket and len(candidates) >= 2 and self.anti_forgetting_mix > 0.0:
+            scores_now = np.asarray(
+                [pool.score_for(e, own_deck, enemy_deck, learner_version) for e in candidates],
+                dtype=np.float64,
+            )
+            solved_mask = scores_now >= 0.65
+            if np.any(solved_mask):
+                af_w = solved_mask.astype(np.float64) / float(np.sum(solved_mask))
+            else:
+                af_w = np.full(len(candidates), 1.0 / float(len(candidates)), dtype=np.float64)
+            probabilities = (1.0 - self.anti_forgetting_mix) * probabilities + self.anti_forgetting_mix * af_w
+            probabilities /= float(probabilities.sum())
+        if actual == "exploiter" and len(candidates) >= 2:
+            if self.max_archetype_exploiter_share < 1.0:
+                probabilities = _cap_archetype_probabilities(
+                    probabilities, candidates, self.max_archetype_exploiter_share
+                )
+            if self.max_single_exploiter_share < 1.0:
+                probabilities = _cap_max_probability(probabilities, self.max_single_exploiter_share)
         return candidates[int(rng.choice(len(candidates), p=probabilities))], requested, actual

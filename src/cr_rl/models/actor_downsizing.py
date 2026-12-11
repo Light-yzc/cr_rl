@@ -1,9 +1,10 @@
 """Downsized Architecture-v3 Actor Builders, Teacher Weight Transplantation, and Exact Joint-KL Distillation.
 
 Tiers:
-  - Large  (~184.40M): 4L x 256d Entity Encoder + 8L x 1280w (20h/5kv x 64d) Temporal Core (Teacher & Benchmark)
-  - Medium (~41.81M) : 4L x 256d Entity Encoder (100% preserved) + 6L x 640w (10h/2kv x 64d) Temporal Core (Main Candidate)
-  - Small  (~17.55M) : 2L x 128d Entity Encoder + 4L x 512w (8h/2kv x 64d) Temporal Core (Specialist Exploiter Candidate)
+  - Large  (~187.22M): 4L x 256d Entity Encoder + 8L x 1280w (20h/5kv x 64d) Temporal Core (Teacher & Benchmark)
+  - Mid125 (~126.60M): 4L x 256d Entity Encoder (100% preserved) + 8L x 1024w (16h/4kv x 64d) Temporal Core (Intermediate Main Candidate)
+  - Medium (~44.30M) : 4L x 256d Entity Encoder (100% preserved) + 6L x 640w (10h/2kv x 64d) Temporal Core (League Exploiter / Fast Main)
+  - Small  (~18.29M) : 2L x 128d Entity Encoder + 4L x 512w (8h/2kv x 64d) Temporal Core (Specialist Main Exploiter)
 """
 from __future__ import annotations
 
@@ -18,6 +19,14 @@ from .learned_placement import PlacementAdapter, definition_for
 from .policy import ModelConfig, spatial_features
 from .state_policy import StateActorCritic
 from .state_temporal import StateTemporalConfig
+
+MID_125M_TEMPORAL = StateTemporalConfig(
+    width=1024,
+    heads=16,
+    kv_heads=4,
+    head_dim=64,
+    pattern=("kda", "kda", "kda", "gqa") * 2,
+)
 
 MEDIUM_41M_TEMPORAL = StateTemporalConfig(
     width=640,
@@ -50,7 +59,18 @@ def build_downsized_actor(
     base_cfg = ModelConfig(**teacher_checkpoint["config"])
     decision_ticks = int(teacher_checkpoint.get("decision_ticks", 8))
 
-    if tier == "medium_41m":
+    if tier == "mid_125m":
+        t_cfg = MID_125M_TEMPORAL
+        s_cfg = replace(
+            base_cfg,
+            entity_layers=4,
+            entity_dim=256,
+            entity_heads=8,
+            temporal_layers=len(t_cfg.pattern),
+            temporal_dim=t_cfg.width,
+            temporal_heads=t_cfg.heads,
+        )
+    elif tier == "medium_41m":
         t_cfg = MEDIUM_41M_TEMPORAL
         s_cfg = replace(
             base_cfg,
@@ -73,7 +93,7 @@ def build_downsized_actor(
             temporal_heads=t_cfg.heads,
         )
     else:
-        raise ValueError(f"Unsupported downsizing tier: {tier!r} (expected 'medium_41m' or 'small_17m')")
+        raise ValueError(f"Unsupported downsizing tier: {tier!r} (expected 'mid_125m', 'medium_41m', or 'small_17m')")
 
     dev = torch.device(device)
     model = StateActorCritic(s_cfg, t_cfg, decision_ticks=decision_ticks).to(dev)
