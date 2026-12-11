@@ -89,9 +89,61 @@ SPECIALIST_ARCHETYPE_ORDER: tuple[str, ...] = (
 
 
 def detect_gpu_vram_gib() -> float:
-    if not torch.cuda.is_available():
-        return 0.0
-    return float(torch.cuda.get_device_properties(0).total_memory) / (1024.0**3)
+    """Query GPU VRAM via nvidia-smi so the parent orchestrator NEVER initializes a 3.3 GiB CUDA context!"""
+    try:
+        r = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if r.returncode == 0 and r.stdout.strip():
+            mib = float(r.stdout.strip().splitlines()[0].strip())
+            return mib / 1024.0
+    except Exception:
+        pass
+    return 0.0
+
+
+def detect_gpu_name() -> str:
+    try:
+        r = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip().splitlines()[0].strip()
+    except Exception:
+        pass
+    return "cpu"
+
+
+def _spawned_worker_entry(fn, out_file: str, args: tuple, kwargs: dict) -> None:
+    res = fn(*args, **kwargs)
+    torch.save({"ok": True, "result": res}, out_file)
+
+
+def run_in_isolated_cuda_subprocess(fn, *args, **kwargs) -> Any:
+    """Execute a CUDA function in a spawned child process so 100% of GPU memory is freed upon return."""
+    import multiprocessing as mp
+    import tempfile
+
+    ctx = mp.get_context("spawn")
+    with tempfile.NamedTemporaryFile(suffix=".pt", delete=False) as tf:
+        tmp_p = Path(tf.name)
+    try:
+        proc = ctx.Process(target=_spawned_worker_entry, args=(fn, str(tmp_p), args, kwargs))
+        proc.start()
+        proc.join()
+        if proc.exitcode != 0:
+            raise RuntimeError(f"Isolated CUDA worker {getattr(fn, '__name__', fn)} failed with exitcode={proc.exitcode}")
+        payload = torch.load(tmp_p, map_location="cpu", weights_only=False)
+        return payload["result"]
+    finally:
+        if tmp_p.is_file():
+            tmp_p.unlink()
 
 
 def adaptive_hardware_ppo_flags(*, is_small_exploiter: bool = False, optimized: bool = True) -> list[str]:
@@ -220,26 +272,22 @@ def resolve_archetype_decks(league_cfg: dict[str, Any], archetype: str) -> list[
     return selected
 
 
-def ensure_locked_reference_boards(
-    work_dir: Path,
+def _build_locked_reference_boards_cuda(
+    ref_p_str: str,
     league_cfg: dict[str, Any],
-    ref_actor_ckpt: Path,
-    *,
-    n_boards: int = 256,
-    seed: int = 20261211,
-) -> Path:
-    """Build or reuse a locked 256-board mid-game tactical reference batch for policy JSD & behavior signatures."""
-    ref_p = work_dir / f"locked_tactical_ref_boards_{n_boards}.pt"
-    if ref_p.is_file():
-        return ref_p
-
+    ref_actor_ckpt_str: str,
+    n_boards: int,
+    seed: int,
+) -> str:
+    ref_p = Path(ref_p_str)
+    ref_actor_ckpt = Path(ref_actor_ckpt_str)
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     deck_names = list(league_cfg["decks"].keys())
     all_decks = [list(league_cfg["decks"][k]) for k in deck_names]
     all_forms = [list(league_cfg.get("slots", {}).get(k, [0] * 8)) for k in deck_names]
 
     n_lanes = 64
-    env = CrForgeVector(count=n_lanes, threads=16, independent=True, decision_ticks=DECISION_TICKS)
+    env = CrForgeVector(count=n_lanes, threads=min(16, os.cpu_count() or 12), independent=True, decision_ticks=DECISION_TICKS)
     env.set_autoreset(True)
     mod = state_model_from_checkpoint(load_checkpoint(ref_actor_ckpt, map_location="cpu", mmap=True), device=device).eval()
     adp = CrForgeObservationAdapter(env.vector.schema, vocabulary_size=int(mod.cfg.vocab_size), entity_bucket=0)
@@ -263,11 +311,10 @@ def ensure_locked_reference_boards(
             for step_i in range(1, 185):
                 raw_2d = env.observations.copy()
                 masks_2d = env.masks.copy()
-                # Sample boards across early-mid, mid-combat, and double-elixir where >=2 cards are playable!
                 if step_i in (35, 65, 95, 125, 155, 180):
                     for lane in range(n_lanes):
                         m = masks_2d[lane, 0]
-                        playable_slots = int(m[3:].reshape(4, 576).any(axis=-1).sum())
+                        playable_slots = int(m[1:2305].reshape(4, 576).any(axis=-1).sum())
                         if playable_slots >= 2:
                             collected_raw.append(raw_2d[lane, 0].copy())
                             collected_masks.append(m.copy())
@@ -297,14 +344,29 @@ def ensure_locked_reference_boards(
                     r1.reset_rows(d_idx)
     finally:
         env.close()
-        del mod, r0, r1
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
 
     raw_arr = np.stack(collected_raw[:n_boards], axis=0)
     mask_arr = np.stack(collected_masks[:n_boards], axis=0)
     ref_p.parent.mkdir(parents=True, exist_ok=True)
     torch.save({"raw_obs": torch.from_numpy(raw_arr), "legal_masks": torch.from_numpy(mask_arr)}, ref_p)
+    return str(ref_p)
+
+
+def ensure_locked_reference_boards(
+    work_dir: Path,
+    league_cfg: dict[str, Any],
+    ref_actor_ckpt: Path,
+    *,
+    n_boards: int = 256,
+    seed: int = 20261211,
+) -> Path:
+    """Build or reuse a locked 256-board mid-game tactical reference batch in an isolated CUDA subprocess."""
+    ref_p = work_dir / f"locked_tactical_ref_boards_{n_boards}.pt"
+    if ref_p.is_file():
+        return ref_p
+    run_in_isolated_cuda_subprocess(
+        _build_locked_reference_boards_cuda, str(ref_p), league_cfg, str(ref_actor_ckpt), int(n_boards), int(seed)
+    )
     return ref_p
 
 
@@ -608,23 +670,9 @@ def audit_league_diversity_and_monopoly(arm_dir: Path) -> dict[str, Any]:
     }
 
 
-def run_numerical_parity_and_pipeline_benchmark(args: argparse.Namespace) -> int:
-    """Pillar V & Pillar I: Numerical correctness verification + Before/After G4 PPO profiling + Mid-126.6M vs 187.2M."""
-    t0 = time.perf_counter()
-    crrl_root = Path("/content/crrl_training") if Path("/content/crrl_training").is_dir() else ROOT
-    work_dir = Path(args.work_dir)
-    work_dir.mkdir(parents=True, exist_ok=True)
-    remote_root = str(args.remote_root).rstrip("/")
-    manifest_p = work_dir / "drive_manifest.json"
+def _verify_numerical_parity_cuda(teacher_act_p_str: str) -> dict[str, Any]:
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
-
-    base_ppo_p = Path(args.base_ppo_ckpt)
-    teacher_act_p = Path(args.teacher_actor_ckpt)
-    human_rs_ds = crrl_root / "datasets/human_replays_8tick_v1"
-
-    # 1. Exact Numerical Correctness Verification (`forward_state` vs `forward_state_compact` + sparse PlacementAdapter)
-    print("[Pillar V] Running GPU Numerical Correctness Verification (Legality, Log-Probs, Gradients, Recurrent Memory)...", flush=True)
-    t_ck = load_checkpoint(teacher_act_p, map_location="cpu", mmap=True)
+    t_ck = load_checkpoint(Path(teacher_act_p_str), map_location="cpu", mmap=True)
     mod_a = state_model_from_checkpoint(t_ck, device=device).train()
     mod_b = copy.deepcopy(mod_a).train()
 
@@ -636,15 +684,13 @@ def run_numerical_parity_and_pipeline_benchmark(args: argparse.Namespace) -> int
     em_in[:, :, 14:] = False
     leg_in = torch.zeros((B, T, mod_a.cfg.action_count), dtype=torch.bool, device=device)
     leg_in[:, :, 0] = True
-    # ~16.7% PLAY frames matching real matches (indices 1..2304 are 4x576 card placement tiles)
     leg_in[:, ::6, 1 : 1 + 120] = True
     leg_in[:, 3::12, 1 + 576 : 1 + 576 + 80] = True
     hand_in = torch.tensor([12, 27, 45, 88], dtype=torch.long, device=device).view(1, 1, 4).expand(B, T, 4).contiguous()
     tm_in = torch.ones((B, T), dtype=torch.bool, device=device)
 
-    # Sample valid actions under mod_a
     with torch.no_grad():
-        lp_ref, _, mem_ref = mod_a.forward_state(
+        lp_ref, _, _ = mod_a.forward_state(
             h_in, e_in, em_in, leg_in, state=mod_a.initial_state(B, device=device),
             hand_card_ids=hand_in, time_mask=tm_in, compute_value=False,
         )
@@ -652,7 +698,6 @@ def run_numerical_parity_and_pipeline_benchmark(args: argparse.Namespace) -> int
         illegal_prob_mass = float(probs_ref[~leg_in].abs().max().item())
         sampled_act = torch.multinomial(probs_ref.view(B * T, -1), 1, generator=g_rng).view(B, T)
 
-    # Forward + Backward comparison: standard `forward_state` vs `forward_state_compact` (`play_only_placement=1`)
     mod_a.zero_grad(set_to_none=True)
     with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
         lp_full, _, mem_full = mod_a.forward_state(
@@ -700,33 +745,53 @@ def run_numerical_parity_and_pipeline_benchmark(args: argparse.Namespace) -> int
             mem_diffs.append(float((la.key[:, :, :valid_len].float() - lb.key[:, :, :valid_len].float()).abs().max().item()))
             mem_diffs.append(float((la.value[:, :, :valid_len].float() - lb.value[:, :, :valid_len].float()).abs().max().item()))
     mem_max_diff = max(mem_diffs, default=0.0)
-    correctness_report = {
+    return {
         "illegal_action_prob_mass": illegal_prob_mass,
         "chosen_action_logprob_max_abs_diff": round(max_lp_diff, 8),
         "actor_bptt_grad_cosine_similarity": round(grad_cos_sim, 8),
         "recurrent_memory_max_abs_diff": round(mem_max_diff, 8),
         "passed": bool(illegal_prob_mass == 0.0 and max_lp_diff < 5e-4 and grad_cos_sim > 0.9999),
     }
+
+
+def run_numerical_parity_and_pipeline_benchmark(args: argparse.Namespace) -> int:
+    """Pillar V & Pillar I: Numerical correctness verification + Before/After PPO profiling + Mid-126.6M vs 187.2M."""
+    t0 = time.perf_counter()
+    crrl_root = Path("/content/crrl_training") if Path("/content/crrl_training").is_dir() else ROOT
+    work_dir = Path(args.work_dir)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    remote_root = str(args.remote_root).rstrip("/")
+    manifest_p = work_dir / "drive_manifest.json"
+
+    base_ppo_p = Path(args.base_ppo_ckpt)
+    teacher_act_p = Path(args.teacher_actor_ckpt)
+    human_rs_ds = crrl_root / "datasets/human_replays_8tick_v1"
+
+    # 1. Exact Numerical Correctness Verification in isolated spawned CUDA process (leaves parent at 0 MiB VRAM!)
+    corr_json_p = work_dir / "numerical_correctness_audit.json"
+    if corr_json_p.is_file():
+        correctness_report = json.loads(corr_json_p.read_text(encoding="utf-8"))
+    else:
+        print("[Pillar V] Running GPU Numerical Correctness Verification in isolated CUDA worker...", flush=True)
+        correctness_report = run_in_isolated_cuda_subprocess(_verify_numerical_parity_cuda, str(teacher_act_p))
+        corr_json_p.write_text(json.dumps(correctness_report, indent=2) + "\n", encoding="utf-8")
     print(f"[Pillar V] Correctness Audit: {json.dumps(correctness_report)}", flush=True)
     if not correctness_report["passed"]:
         raise RuntimeError(f"Numerical parity check failed: {correctness_report}")
-    del mod_a, mod_b, ga, gb
-    gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
 
     # 2. Micro-benchmark all 4 Actor Tiers (187.2M, 126.6M, 44.3M, 18.3M)
     tier_json_p = work_dir / "four_tier_microbenchmark_g4.json"
-    subprocess.run(
-        [
-            sys.executable, "-u", str(crrl_root / "scripts/distill_and_ablate_downsized_actor.py"),
-            "benchmark-throughput",
-            "--teacher-ckpt", str(teacher_act_p),
-            "--out-json", str(tier_json_p),
-        ],
-        cwd=str(crrl_root),
-        check=True,
-    )
+    if not tier_json_p.is_file():
+        subprocess.run(
+            [
+                sys.executable, "-u", str(crrl_root / "scripts/distill_and_ablate_downsized_actor.py"),
+                "benchmark-throughput",
+                "--teacher-ckpt", str(teacher_act_p),
+                "--out-json", str(tier_json_p),
+            ],
+            cwd=str(crrl_root),
+            check=True,
+        )
     tier_micro = json.loads(tier_json_p.read_text(encoding="utf-8"))
 
     # 3. End-to-End 2-Update Real PPO Profiling: Baseline_187M vs Optimized_187M vs Optimized_Mid126M
@@ -734,6 +799,7 @@ def run_numerical_parity_and_pipeline_benchmark(args: argparse.Namespace) -> int
 
     def _run_bench_arm(arm_name: str, ckpt_p: Path, extra_flags: list[str], extra_env: dict[str, str] | None = None) -> dict[str, Any]:
         env_d = os.environ.copy()
+        env_d.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
         if extra_env:
             env_d.update(extra_env)
         cmd = [
@@ -830,7 +896,7 @@ def run_numerical_parity_and_pipeline_benchmark(args: argparse.Namespace) -> int
     league_overhead_ratio = round(exploiter_overhead_sec / max(1.0, main_16u_sec), 4)
 
     report = {
-        "gpu_name": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
+        "gpu_name": detect_gpu_name(),
         "numerical_correctness": correctness_report,
         "four_tier_microbenchmark": tier_micro,
         "end_to_end_ppo_profiling": {
@@ -887,6 +953,135 @@ def run_numerical_parity_and_pipeline_benchmark(args: argparse.Namespace) -> int
     return 0
 
 
+def _precheck_exploiter_init_cuda(
+    target_main_actor_str: str,
+    init_actor_str: str,
+    eval_decks: list[list[str]],
+    eval_forms: list[list[int]],
+    all_decks: list[list[str]],
+    all_forms: list[list[int]],
+    gate_pairs: int,
+) -> dict[str, Any]:
+    from eval_fixed_opponent_pool import eval_vs_opponent
+
+    device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+    tmp_env = CrForgeVector(count=1, threads=1, independent=True, decision_ticks=DECISION_TICKS)
+    m_mod = state_model_from_checkpoint(load_checkpoint(Path(target_main_actor_str), map_location="cpu", mmap=True), device=device).eval()
+    i_mod = state_model_from_checkpoint(load_checkpoint(Path(init_actor_str), map_location="cpu", mmap=True), device=device).eval()
+    adapter = CrForgeObservationAdapter(tmp_env.vector.schema, vocabulary_size=int(m_mod.cfg.vocab_size), entity_bucket=0)
+    tmp_env.close()
+
+    r_init_league = eval_specialist_vs_meta_paired(
+        i_mod, m_mod, adapter, eval_decks, eval_forms, all_decks, all_forms,
+        n_pairs=gate_pairs, seed=20269101, device=device,
+    )
+    r_init_mirror = eval_vs_opponent(
+        i_mod, m_mod, adapter, eval_decks, eval_forms,
+        n_pairs=gate_pairs, seed=20269202, device=device, threads=min(16, os.cpu_count() or 12),
+    )
+    return {"r_init_league": r_init_league, "r_init_mirror": r_init_mirror}
+
+
+def _posteval_exploiter_gate_cuda(
+    target_main_actor_str: str,
+    init_actor_str: str,
+    exp_actor_str: str,
+    ref_boards_str: str,
+    main_pool_str: str,
+    archetype: str,
+    spec_decks: list[str] | None,
+    eval_decks: list[list[str]],
+    eval_forms: list[list[int]],
+    all_decks: list[list[str]],
+    all_forms: list[list[int]],
+    gate_pairs: int,
+) -> dict[str, Any]:
+    from eval_fixed_opponent_pool import eval_vs_opponent
+
+    device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+    target_main_actor = Path(target_main_actor_str)
+    init_actor_p = Path(init_actor_str)
+    exp_actor_p = Path(exp_actor_str)
+    ref_boards_p = Path(ref_boards_str)
+    main_pool_path = Path(main_pool_str) if main_pool_str else None
+
+    tmp_env = CrForgeVector(count=1, threads=1, independent=True, decision_ticks=DECISION_TICKS)
+    m_mod = state_model_from_checkpoint(load_checkpoint(target_main_actor, map_location="cpu", mmap=True), device=device).eval()
+    e_mod = state_model_from_checkpoint(load_checkpoint(exp_actor_p, map_location="cpu", mmap=True), device=device).eval()
+    adapter = CrForgeObservationAdapter(tmp_env.vector.schema, vocabulary_size=int(m_mod.cfg.vocab_size), entity_bucket=0)
+    tmp_env.close()
+
+    exp_param_count = int(sum(p.numel() for p in e_mod.parameters()))
+    main_param_count = int(sum(p.numel() for p in m_mod.parameters()))
+    r_exp_league = eval_specialist_vs_meta_paired(
+        e_mod, m_mod, adapter, eval_decks, eval_forms, all_decks, all_forms,
+        n_pairs=gate_pairs, seed=20269101, device=device,
+    )
+    r_exp_mirror = eval_vs_opponent(
+        e_mod, m_mod, adapter, eval_decks, eval_forms,
+        n_pairs=gate_pairs, seed=20269202, device=device, threads=min(16, os.cpu_count() or 12),
+    )
+    del m_mod, e_mod
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+    dist_exp = compute_policy_board_distributions(exp_actor_p, ref_boards_p, device=device)
+    dist_init = compute_policy_board_distributions(init_actor_p, ref_boards_p, device=device)
+    dist_main = compute_policy_board_distributions(target_main_actor, ref_boards_p, device=device)
+    div_vs_init = compute_js_divergence(dist_exp, dist_init)
+    div_vs_main = compute_js_divergence(dist_exp, dist_main)
+
+    min_archive_jsd = 1.0
+    min_archive_sig_l1 = 1.0
+    best_prev_same_arch_score = 0.0
+    compared_archives: list[dict[str, Any]] = []
+    if main_pool_path is not None and main_pool_path.is_file():
+        cur_pool = OpponentPool.load(main_pool_path)
+        for ent in cur_pool.entries:
+            if not ent.is_exploiter:
+                continue
+            ent_ckpt = Path(ent.checkpoint)
+            if not ent_ckpt.is_absolute():
+                ent_ckpt = (main_pool_path.parent / ent_ckpt).resolve()
+            same_arch = (ent.archetype == archetype) or (ent.specialist_decks == spec_decks)
+            if same_arch:
+                best_prev_same_arch_score = max(best_prev_same_arch_score, 1.0 - float(ent.score))
+            sig_l1 = compute_signature_l1_distance(dist_exp["compact_signature"], ent.behavior_signature)
+            jsd_c = None
+            if ent_ckpt.is_file() and (same_arch or len(compared_archives) < 6):
+                d_arch = compute_policy_board_distributions(ent_ckpt, ref_boards_p, device=device)
+                jsd_info = compute_js_divergence(dist_exp, d_arch)
+                jsd_c = jsd_info["card5_jsd_norm"]
+                if same_arch:
+                    min_archive_jsd = min(min_archive_jsd, float(jsd_c))
+            if sig_l1 is not None and same_arch:
+                min_archive_sig_l1 = min(min_archive_sig_l1, float(sig_l1))
+            compared_archives.append({
+                "policy_id": int(ent.policy_id),
+                "archetype": ent.archetype,
+                "same_archetype": bool(same_arch),
+                "card5_jsd_norm": jsd_c,
+                "signature_l1": sig_l1,
+            })
+    probe = abl.raa.run_actor_tactical_probe(exp_actor_p)
+    return {
+        "exp_param_count": exp_param_count,
+        "main_param_count": main_param_count,
+        "r_exp_league": r_exp_league,
+        "r_exp_mirror": r_exp_mirror,
+        "div_vs_init": div_vs_init,
+        "div_vs_main": div_vs_main,
+        "min_archive_jsd": min_archive_jsd,
+        "min_archive_sig_l1": min_archive_sig_l1,
+        "best_prev_same_arch_score": best_prev_same_arch_score,
+        "compared_archives": compared_archives,
+        "mean_wait_prob": dist_exp["mean_wait_prob"],
+        "mean_card_entropy": dist_exp["mean_card_entropy"],
+        "compact_signature": dist_exp["compact_signature"],
+        "probe": probe,
+    }
+
+
 def train_and_evaluate_exploiter_candidate(
     *,
     crrl_root: Path,
@@ -918,10 +1113,7 @@ def train_and_evaluate_exploiter_candidate(
     skip_drive: bool = False,
 ) -> dict[str, Any]:
     """Train a `Main Exploiter` (18.29M specialist) or `League Exploiter` (44.30M PFSP generalist) and run Pure-External 3-Criteria Gate."""
-    from eval_fixed_opponent_pool import eval_vs_opponent
-
     t0 = time.perf_counter()
-    device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     spec_decks = resolve_archetype_decks(league_cfg, archetype)
     deck_names = list(league_cfg["decks"].keys())
     all_decks = [list(league_cfg["decks"][k]) for k in deck_names]
@@ -940,24 +1132,13 @@ def train_and_evaluate_exploiter_candidate(
     if not init_actor_p.is_file():
         abl.export_actor_only(exploiter_init_ppo, init_actor_p)
 
-    # Pre-check initial attack strength vs Latest Main (`32` fast CRN pairs = 64 games) for Difficulty Curriculum trigger!
-    tmp_env = CrForgeVector(count=1, threads=1, independent=True, decision_ticks=DECISION_TICKS)
-    m_mod = state_model_from_checkpoint(load_checkpoint(target_main_actor, map_location="cpu", mmap=True), device=device).eval()
-    i_mod = state_model_from_checkpoint(load_checkpoint(init_actor_p, map_location="cpu", mmap=True), device=device).eval()
-    adapter = CrForgeObservationAdapter(tmp_env.vector.schema, vocabulary_size=int(m_mod.cfg.vocab_size), entity_bucket=0)
-    tmp_env.close()
-
-    r_init_league = eval_specialist_vs_meta_paired(
-        i_mod, m_mod, adapter, eval_decks, eval_forms, all_decks, all_forms,
-        n_pairs=gate_pairs, seed=20269101, device=device,
+    # Pre-check initial attack strength vs Latest Main in an isolated spawned CUDA worker (parent keeps 0 MiB VRAM!)
+    pre_res = run_in_isolated_cuda_subprocess(
+        _precheck_exploiter_init_cuda,
+        str(target_main_actor), str(init_actor_p), eval_decks, eval_forms, all_decks, all_forms, int(gate_pairs),
     )
-    r_init_mirror = eval_vs_opponent(
-        i_mod, m_mod, adapter, eval_decks, eval_forms,
-        n_pairs=gate_pairs, seed=20269202, device=device, threads=16,
-    )
-    del m_mod, i_mod
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
+    r_init_league = pre_res["r_init_league"]
+    r_init_mirror = pre_res["r_init_mirror"]
 
     init_score_vs_main = float(r_init_league["score_rate"])
     use_difficulty_curriculum = bool(
@@ -1068,66 +1249,40 @@ def train_and_evaluate_exploiter_candidate(
     if not exp_actor_p.is_file():
         abl.export_actor_only(exp_arm_dir / "ppo_latest.safetensors", exp_actor_p)
 
-    # Pure-External Post-Training CRN-Paired Evaluation vs Latest Main (zero RND reward contamination!)
-    m_mod = state_model_from_checkpoint(load_checkpoint(target_main_actor, map_location="cpu", mmap=True), device=device).eval()
-    e_mod = state_model_from_checkpoint(load_checkpoint(exp_actor_p, map_location="cpu", mmap=True), device=device).eval()
-    exp_param_count = int(sum(p.numel() for p in e_mod.parameters()))
-    main_param_count = int(sum(p.numel() for p in m_mod.parameters()))
-
-    r_exp_league = eval_specialist_vs_meta_paired(
-        e_mod, m_mod, adapter, eval_decks, eval_forms, all_decks, all_forms,
-        n_pairs=gate_pairs, seed=20269101, device=device,
+    # Pure-External Post-Training CRN-Paired Evaluation vs Latest Main in an isolated spawned CUDA worker!
+    post_res = run_in_isolated_cuda_subprocess(
+        _posteval_exploiter_gate_cuda,
+        str(target_main_actor),
+        str(init_actor_p),
+        str(exp_actor_p),
+        str(ref_boards_p),
+        str(main_pool_path) if main_pool_path else "",
+        archetype,
+        spec_decks,
+        eval_decks,
+        eval_forms,
+        all_decks,
+        all_forms,
+        int(gate_pairs),
     )
-    r_exp_mirror = eval_vs_opponent(
-        e_mod, m_mod, adapter, eval_decks, eval_forms,
-        n_pairs=gate_pairs, seed=20269202, device=device, threads=16,
-    )
-    del m_mod, e_mod
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
-
+    exp_param_count = post_res["exp_param_count"]
+    main_param_count = post_res["main_param_count"]
+    r_exp_league = post_res["r_exp_league"]
+    r_exp_mirror = post_res["r_exp_mirror"]
     gain_league = v20e._paired_bootstrap_delta(r_exp_league["pair_scores"], r_init_league["pair_scores"], seed=20269555)
     gain_mirror = v20e._paired_bootstrap_delta(r_exp_mirror["pair_scores"], r_init_mirror["pair_scores"], seed=20269556)
-
-    # Policy Distribution & Behavioral Complementarity Analysis on Locked 256 Reference Boards
-    dist_exp = compute_policy_board_distributions(exp_actor_p, ref_boards_p, device=device)
-    dist_init = compute_policy_board_distributions(init_actor_p, ref_boards_p, device=device)
-    dist_main = compute_policy_board_distributions(target_main_actor, ref_boards_p, device=device)
-    div_vs_init = compute_js_divergence(dist_exp, dist_init)
-    div_vs_main = compute_js_divergence(dist_exp, dist_main)
-
-    min_archive_jsd = 1.0
-    min_archive_sig_l1 = 1.0
-    best_prev_same_arch_score = 0.0
-    compared_archives: list[dict[str, Any]] = []
-    if main_pool_path is not None and main_pool_path.is_file():
-        cur_pool = OpponentPool.load(main_pool_path)
-        for ent in cur_pool.entries:
-            if not ent.is_exploiter:
-                continue
-            ent_ckpt = Path(ent.checkpoint)
-            if not ent_ckpt.is_absolute():
-                ent_ckpt = (main_pool_path.parent / ent_ckpt).resolve()
-            same_arch = (ent.archetype == archetype) or (ent.specialist_decks == spec_decks)
-            if same_arch:
-                best_prev_same_arch_score = max(best_prev_same_arch_score, 1.0 - float(ent.score))
-            sig_l1 = compute_signature_l1_distance(dist_exp["compact_signature"], ent.behavior_signature)
-            jsd_c = None
-            if ent_ckpt.is_file() and (same_arch or len(compared_archives) < 6):
-                d_arch = compute_policy_board_distributions(ent_ckpt, ref_boards_p, device=device)
-                jsd_info = compute_js_divergence(dist_exp, d_arch)
-                jsd_c = jsd_info["card5_jsd_norm"]
-                if same_arch:
-                    min_archive_jsd = min(min_archive_jsd, float(jsd_c))
-            if sig_l1 is not None and same_arch:
-                min_archive_sig_l1 = min(min_archive_sig_l1, float(sig_l1))
-            compared_archives.append({
-                "policy_id": int(ent.policy_id),
-                "archetype": ent.archetype,
-                "same_archetype": bool(same_arch),
-                "card5_jsd_norm": jsd_c,
-                "signature_l1": sig_l1,
-            })
+    div_vs_init = post_res["div_vs_init"]
+    div_vs_main = post_res["div_vs_main"]
+    min_archive_jsd = post_res["min_archive_jsd"]
+    min_archive_sig_l1 = post_res["min_archive_sig_l1"]
+    best_prev_same_arch_score = post_res["best_prev_same_arch_score"]
+    compared_archives = post_res["compared_archives"]
+    dist_exp = {
+        "mean_wait_prob": post_res["mean_wait_prob"],
+        "mean_card_entropy": post_res["mean_card_entropy"],
+        "compact_signature": post_res["compact_signature"],
+    }
+    probe = post_res["probe"]
 
     exp_score_league = float(r_exp_league["score_rate"])
     exp_score_mirror = float(r_exp_mirror["score_rate"])
@@ -1149,7 +1304,6 @@ def train_and_evaluate_exploiter_candidate(
     admitted = bool(crit_abs and crit_gain and crit_comp)
 
     tp_cov = summarize_progress_throughput_and_coverage(exp_arm_dir / "progress.jsonl")
-    probe = abl.raa.run_actor_tactical_probe(exp_actor_p)
 
     gate_report: dict[str, Any] = {
         "exploiter_name": exploiter_name,
@@ -1419,7 +1573,7 @@ def run_exploiter_rnd_ablation(args: argparse.Namespace) -> int:
     for nm in list(results.keys()):
         act_p = work_dir / nm / "actor_export.safetensors"
         if act_p.is_file():
-            arm_dists[nm] = compute_policy_board_distributions(act_p, ref_boards_p)
+            arm_dists[nm] = run_in_isolated_cuda_subprocess(compute_policy_board_distributions, act_p, ref_boards_p)
     for lhs, rhs in [
         ("EXP_RND_B_05pct_Const", "EXP_RND_A_00pct"),
         ("EXP_RND_C_08pct_StepOff", "EXP_RND_A_00pct"),
@@ -1452,6 +1606,45 @@ def run_exploiter_rnd_ablation(args: argparse.Namespace) -> int:
     return 0
 
 
+def _eval_dev_suite_cuda(
+    crrl_root_str: str,
+    valid_cands_strs: list[tuple[str, str]],
+    include_blind_v3_ref: bool,
+) -> dict[str, Any]:
+    from eval_tier2_human_takeover_and_unseen_decks import evaluate_models_on_split
+
+    crrl_root = Path(crrl_root_str)
+    tpl_dir = crrl_root / "runs/seed_u2396_readonly"
+    splits = [
+        ("val_58g", crrl_root / "datasets/human_replays_8tick_v1", "val"),
+        ("heldout_v1_59g", crrl_root / "datasets/human_replays_8tick_v1", "test"),
+        ("blind_v2_dev_64g", crrl_root / "datasets/human_blind_holdout_v2_8tick", "test"),
+    ]
+    v3_dir = crrl_root / "datasets/human_blind_holdout_v3_8tick"
+    if include_blind_v3_ref and v3_dir.is_dir():
+        splits.append(("blind_v3_hist_ref_128g", v3_dir, "test"))
+
+    suite_out: dict[str, Any] = {"models": [nm for nm, _ in valid_cands_strs], "splits": {}, "fixed_pool_512g": {}, "probes": {}}
+    for sp_label, ds_dir, sp_name in splits:
+        if not ds_dir.is_dir():
+            continue
+        print(f"[Dev Eval] Evaluating {len(valid_cands_strs)} models on {sp_label} ({ds_dir.name}/{sp_name})...", flush=True)
+        suite_out["splits"][sp_label] = evaluate_models_on_split(
+            models=valid_cands_strs,
+            dataset_dir=ds_dir,
+            split_name=sp_name,
+            tpl_dir=tpl_dir,
+            seed=20261211,
+        )
+    for nm, p_str in valid_cands_strs:
+        p = Path(p_str)
+        suite_out["probes"][nm] = abl.raa.run_actor_tactical_probe(p)
+        fp_res = abl.eval_actor_vs_fixed_pool(p, run_dir=tpl_dir, n_pairs_per_opp=64, seed=abl.SEL_SEED)
+        suite_out["fixed_pool_512g"][nm] = {k: v for k, v in fp_res.items() if k != "all_pair_scores"}
+        suite_out["fixed_pool_512g"][nm]["all_pair_scores"] = fp_res["all_pair_scores"]
+    return suite_out
+
+
 def evaluate_dev_generalization_suite(
     crrl_root: Path,
     work_dir: Path,
@@ -1464,41 +1657,13 @@ def evaluate_dev_generalization_suite(
 ) -> dict[str, Any]:
     """Evaluate candidates on 58g Val, 59g Heldout v1, 64g Blind v2, historical ref 128g Blind v3, FixedPool-4, and Probes.
 
+    Runs inside an isolated spawned CUDA worker so the parent orchestrator keeps 0 MiB VRAM.
     STRICT RULE: NEVER touches `human_blind_holdout_v4_8tick`!
     """
-    from eval_tier2_human_takeover_and_unseen_decks import evaluate_models_on_split
-
-    tpl_dir = crrl_root / "runs/seed_u2396_readonly"
-    splits = [
-        ("val_58g", crrl_root / "datasets/human_replays_8tick_v1", "val"),
-        ("heldout_v1_59g", crrl_root / "datasets/human_replays_8tick_v1", "test"),
-        ("blind_v2_dev_64g", crrl_root / "datasets/human_blind_holdout_v2_8tick", "test"),
-    ]
-    v3_dir = crrl_root / "datasets/human_blind_holdout_v3_8tick"
-    if include_blind_v3_ref and v3_dir.is_dir():
-        splits.append(("blind_v3_hist_ref_128g", v3_dir, "test"))
-
-    valid_cands = [(nm, p) for nm, p in candidates if p.is_file()]
-    models_arg = [(nm, str(p)) for nm, p in valid_cands]
-
-    suite_out: dict[str, Any] = {"models": [nm for nm, _ in valid_cands], "splits": {}, "fixed_pool_512g": {}, "probes": {}}
-    for sp_label, ds_dir, sp_name in splits:
-        if not ds_dir.is_dir():
-            continue
-        print(f"[Dev Eval] Evaluating {len(models_arg)} models on {sp_label} ({ds_dir.name}/{sp_name})...", flush=True)
-        suite_out["splits"][sp_label] = evaluate_models_on_split(
-            models=models_arg,
-            dataset_dir=ds_dir,
-            split_name=sp_name,
-            tpl_dir=tpl_dir,
-            seed=20261211,
-        )
-
-    for nm, p in valid_cands:
-        suite_out["probes"][nm] = abl.raa.run_actor_tactical_probe(p)
-        fp_res = abl.eval_actor_vs_fixed_pool(p, run_dir=tpl_dir, n_pairs_per_opp=64, seed=abl.SEL_SEED)
-        suite_out["fixed_pool_512g"][nm] = {k: v for k, v in fp_res.items() if k != "all_pair_scores"}
-        suite_out["fixed_pool_512g"][nm]["all_pair_scores"] = fp_res["all_pair_scores"]
+    valid_cands_strs = [(nm, str(p)) for nm, p in candidates if p.is_file()]
+    suite_out = run_in_isolated_cuda_subprocess(
+        _eval_dev_suite_cuda, str(crrl_root), valid_cands_strs, bool(include_blind_v3_ref)
+    )
 
     out_p = work_dir / out_json_name
     out_p.write_text(json.dumps(suite_out, indent=2) + "\n", encoding="utf-8")

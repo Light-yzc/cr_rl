@@ -716,7 +716,9 @@ def run_arm(args: argparse.Namespace) -> dict[str, Any]:
                 "--base-seed", str(base_seed),
                 "--is-fresh", str(is_fresh),
             ]
-            proc = subprocess.Popen(cmd_w, cwd=str(ROOT))
+            env_w = os.environ.copy()
+            env_w.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+            proc = subprocess.Popen(cmd_w, cwd=str(ROOT), env=env_w)
             while proc.poll() is None:
                 time.sleep(20.0)
                 _sync_drive_once()
