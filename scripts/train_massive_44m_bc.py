@@ -195,6 +195,8 @@ def fit_empirical_card_location_prior_from_shards(
         tgt /= denom
         np.add.at(masses, cards + 1, tgt)
         total_plays += int(len(cards))
+        del sh
+    gc.collect()
 
     table = model.learned_placement.decoder.original.card_location_bias.weight
     with torch.no_grad():
@@ -236,6 +238,27 @@ def make_length_bucketed_groups(
     return groups
 
 
+_GAUSS_TILE_CACHE: dict[tuple[str, int, float], tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = {}
+
+
+def _get_tile_lut(device: torch.device, sigma: float) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    key = (device.type, int(device.index or 0), round(float(sigma), 6))
+    cached = _GAUSS_TILE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    grid = torch.arange(576, device=device, dtype=torch.float32)
+    gx = grid % 18.0
+    gy = torch.div(grid, 18.0, rounding_mode="floor")
+    dist2 = (gx[:, None] - gx[None, :]).square() + (gy[:, None] - gy[None, :]).square()
+    if sigma > 0.0:
+        lut = torch.exp(-dist2 / (2.0 * float(sigma) * float(sigma)))
+    else:
+        lut = torch.eye(576, device=device, dtype=torch.float32)
+    out = (lut, gx, gy)
+    _GAUSS_TILE_CACHE[key] = out
+    return out
+
+
 def run_direct_episode_group(
     model: StateActorCritic,
     gpu_adapter: DirectSparseGPUAdapter,
@@ -253,7 +276,7 @@ def run_direct_episode_group(
     max_grad_norm: float = 1.0,
     use_quality_weights: bool = True,
 ) -> dict[str, Any]:
-    """Run TBPTT over one length-bucketed group of `B` concurrent episodes directly on GPU."""
+    """Run vectorized compact TBPTT over one length-bucketed group of `B` episodes on GPU (`0` Python episode loops)."""
     training = optimizer is not None
     model.train(training)
     if training:
@@ -278,6 +301,17 @@ def run_direct_episode_group(
             ep_weights.append(1.0)
 
     weight_sum = max(sum(ep_weights), 1e-8)
+    rows_b = torch.tensor([float(max(n.rows, 1)) for n in norms], device=device, dtype=torch.float32)
+    act_den_b = torch.tensor([float(max(n.act, 1)) for n in norms], device=device, dtype=torch.float32)
+    play_den_b = torch.tensor([float(max(n.play, 1)) for n in norms], device=device, dtype=torch.float32)
+    ep_scale_b = torch.tensor([float(w / weight_sum) for w in ep_weights], device=device, dtype=torch.float32)
+    rows_b_f64 = rows_b.double()
+    play_den_b_f64 = play_den_b.double()
+
+    w_act = float(timing_target_action_prior) / float(sampled_action_prior)
+    w_wait = (1.0 - float(timing_target_action_prior)) / (1.0 - float(sampled_action_prior))
+    tile_lut, tile_gx, tile_gy = _get_tile_lut(device, tile_label_sigma)
+
     dtype_map = {"fp16": torch.float16, "bf16": torch.bfloat16, "fp32": torch.float32}
     mem_dtype = dtype_map[precision] if device.type == "cuda" else torch.float32
     amp_ctx = (
@@ -296,95 +330,140 @@ def run_direct_episode_group(
     with grad_ctx:
         for start in range(0, max_len, chunk_size):
             batch_np = shard.gather_chunk(ep_indices, start, chunk_size, entity_bucket=16)
+            if not batch_np["supervised_bool"].any():
+                # Still advance recurrent state if valid frames exist before supervised region
+                hdr_t = torch.as_tensor(batch_np["hdr_i32"], device=device)
+                ents_t = torch.as_tensor(batch_np["ents_i32"], device=device)
+                cnts_t = torch.as_tensor(batch_np["cnts_i32"], device=device)
+                lpack_t = torch.as_tensor(batch_np["legal_packed_u8"], device=device)
+                tmask_t = torch.as_tensor(batch_np["time_mask_bool"], device=device)
+                inputs = gpu_adapter(hdr_t, ents_t, cnts_t, lpack_t, time_mask_bool=tmask_t)
+                z_mask = torch.zeros_like(tmask_t, dtype=torch.bool)
+                z_slots = torch.zeros_like(tmask_t, dtype=torch.long)
+                with torch.no_grad(), amp_ctx:
+                    _, _, _, _, _, memory = model.forward_state_compact(
+                        inputs["header"],
+                        inputs["entities"],
+                        inputs["entity_mask"],
+                        inputs["legal_action_mask"],
+                        state=memory,
+                        hand_card_ids=inputs.get("hand_card_ids"),
+                        time_mask=inputs.get("time_mask"),
+                        compute_value=False,
+                        play_mask=z_mask,
+                        play_slots=z_slots,
+                    )
+                memory = model.detach_state(memory)
+                continue
+
             hdr_t = torch.as_tensor(batch_np["hdr_i32"], device=device)
             ents_t = torch.as_tensor(batch_np["ents_i32"], device=device)
             cnts_t = torch.as_tensor(batch_np["cnts_i32"], device=device)
             lpack_t = torch.as_tensor(batch_np["legal_packed_u8"], device=device)
             tmask_t = torch.as_tensor(batch_np["time_mask_bool"], device=device)
             acts_t = torch.as_tensor(batch_np["actions_i64"], device=device)
-            sup_t = torch.as_tensor(batch_np["supervised_bool"], device=device)
+            sup_t = torch.as_tensor(batch_np["supervised_bool"], device=device) & tmask_t
+            T_cur = int(acts_t.shape[1])
 
             inputs = gpu_adapter(hdr_t, ents_t, cnts_t, lpack_t, time_mask_bool=tmask_t)
-            is_play_sup = sup_t & (acts_t > 0) & (acts_t < 2305)
-            inputs["placement_mask"] = is_play_sup
-            if hasattr(model, "learned_placement"):
-                inputs["placement_slots"] = ((acts_t - 1) // 576).clamp(0, 3)
-            if not training:
-                inputs["allow_selective_placement"] = True
+            is_play = (acts_t > 0) & (acts_t < 2305)
+            is_play_sup = sup_t & is_play
+            play_slots = torch.div(acts_t - 1, 576, rounding_mode="floor").clamp(0, 3)
 
             with amp_ctx:
-                output, _, memory = model.forward_state(**inputs, state=memory, compute_value=False)
-                sup_cpu = batch_np["supervised_bool"]
-                acts_cpu = batch_np["actions_i64"]
-                chunk_losses: list[torch.Tensor] = []
+                card_logp, card_legal, play_tile_logp, play_tile_legal, _, memory = model.forward_state_compact(
+                    inputs["header"],
+                    inputs["entities"],
+                    inputs["entity_mask"],
+                    inputs["legal_action_mask"],
+                    state=memory,
+                    hand_card_ids=inputs.get("hand_card_ids"),
+                    time_mask=inputs.get("time_mask"),
+                    compute_value=False,
+                    play_mask=is_play_sup,
+                    play_slots=play_slots,
+                )
 
-                for b_i in range(B):
-                    sel_np = sup_cpu[b_i]
-                    if not sel_np.any():
-                        continue
-                    sel_g = sup_t[b_i]
-                    lp = output[b_i][sel_g]
-                    tgt = acts_t[b_i][sel_g]
-                    leg = inputs["legal_action_mask"][b_i][sel_g]
-                    loss_b, comps = hierarchical_bc_loss(
-                        lp,
-                        tgt,
-                        leg,
-                        position_coef=position_coef,
-                        tile_label_sigma=tile_label_sigma,
-                        conditional_card_loss=True,
-                        normalization=norms[b_i],
-                        timing_prior=timing_target_action_prior,
-                        sampled_action_prior=sampled_action_prior,
+                card_lp_f = card_logp.float().masked_fill(~card_legal, -1e9)
+                is_wait = acts_t == 0
+                is_ability = acts_t >= 2305
+                is_act = ~is_wait
+                card_target = torch.where(
+                    is_play,
+                    1 + play_slots,
+                    torch.where(is_ability, 5 + (acts_t - 2305), 0),
+                ).clamp(0, 6)
+
+                unweighted_card_loss = -card_lp_f.gather(-1, card_target.unsqueeze(-1)).squeeze(-1)
+                act_logp = torch.logsumexp(card_lp_f[..., 1:], dim=-1)
+                timing_loss = -torch.where(is_act, act_logp, card_lp_f[..., 0])
+                imp_w = torch.where(is_act, w_act, w_wait)
+
+                sup_f = sup_t.float()
+                timing_b = ((timing_loss * imp_w) * sup_f).sum(dim=1) / rows_b
+                cond_loss = torch.where(is_act & sup_t, unweighted_card_loss + act_logp, 0.0)
+                slot_b = cond_loss.sum(dim=1) / act_den_b
+                card_obj_b = timing_b + slot_b
+
+                play_flat_idx = is_play_sup.reshape(-1).nonzero().flatten()
+                n_play_chunk = int(play_flat_idx.numel())
+                if n_play_chunk > 0:
+                    play_b_idx = torch.div(play_flat_idx, T_cur, rounding_mode="floor")
+                    play_tgt_tile = ((acts_t.reshape(-1)[play_flat_idx] - 1) % 576).clamp(0, 575)
+                    raw_tgts = tile_lut.index_select(0, play_tgt_tile) * play_tile_legal.float()
+                    norm_tgts = raw_tgts / raw_tgts.sum(dim=-1, keepdim=True).clamp_min(1e-12)
+                    per_play_loss = -(norm_tgts * play_tile_logp.float()).sum(dim=-1)
+                    tile_sum_b = torch.zeros(B, device=device, dtype=torch.float32).scatter_add_(
+                        0, play_b_idx, per_play_loss
                     )
-                    chunk_losses.append(loss_b * (ep_weights[b_i] / weight_sum))
+                    pos_b = tile_sum_b / play_den_b
+                else:
+                    play_b_idx = None
+                    play_tgt_tile = None
+                    pos_b = torch.zeros(B, device=device, dtype=torch.float32)
 
-                    with torch.no_grad():
-                        lp_f = lp.float()
-                        chosen = lp_f.argmax(-1)
-                        wait = tgt == 0
-                        play = (tgt > 0) & (tgt < 2305)
-                        cards = torch.cat(
-                            (lp_f[:, :1], torch.logsumexp(lp_f[:, 1:2305].reshape(-1, 4, 576), -1), lp_f[:, 2305:]),
-                            dim=-1,
-                        )
-                        pred_act = torch.logsumexp(cards[:, 1:], -1) > cards[:, 0]
-                        ep_rows = float(norms[b_i].rows)
-                        acc_vec[0] += loss_b.detach().double() * ep_rows
-                        acc_vec[1] += comps["card_loss"].detach().double() * ep_rows
-                        acc_vec[2] += comps["timing_loss"].detach().double() * ep_rows
-                        acc_vec[3] += comps["conditional_slot_loss"].detach().double() * ep_rows
-                        acc_vec[4] += comps["position_loss"].detach().double() * float(max(norms[b_i].play, 1))
-                        acc_vec[5] += (chosen == tgt).sum().double()
-                        acc_vec[6] += (~pred_act & wait).sum().double()
-                        acc_vec[7] += (pred_act & ~wait).sum().double()
-                        acc_vec[8] += pred_act.sum().double()
+                has_sup_b = sup_t.any(dim=1)
+                loss_b = (card_obj_b + float(position_coef) * pos_b) * has_sup_b.float()
+                total_chunk_loss = (loss_b * ep_scale_b).sum()
 
-                        tgt_cpu_sel = acts_cpu[b_i][sel_np]
-                        p_cnt = int(((tgt_cpu_sel > 0) & (tgt_cpu_sel < 2305)).sum())
-                        if p_cnt > 0:
-                            t_slot = (tgt[play] - 1) // 576
-                            t_tile = (tgt[play] - 1) % 576
-                            acc_vec[9] += (cards[play, 1:5].argmax(-1) == t_slot).sum().double()
-                            pred_tile = (
-                                lp_f[play, 1:2305]
-                                .reshape(-1, 4, 576)[torch.arange(p_cnt, device=device), t_slot]
-                                .argmax(-1)
-                            )
-                            dist = (
-                                (pred_tile % 18 - t_tile % 18).float().square()
-                                + (pred_tile // 18 - t_tile // 18).float().square()
-                            ).sqrt()
-                            acc_vec[10] += dist.sum().double()
+                with torch.no_grad():
+                    pred_act = act_logp > card_lp_f[..., 0]
+                    pred_nonwait_choice = card_lp_f[..., 1:].argmax(dim=-1) + 1  # 1..6
+                    acc_vec[0] += (loss_b.detach().double() * rows_b_f64).sum()
+                    acc_vec[1] += ((card_obj_b.detach() * has_sup_b.float()).double() * rows_b_f64).sum()
+                    acc_vec[2] += ((timing_b.detach() * has_sup_b.float()).double() * rows_b_f64).sum()
+                    acc_vec[3] += ((slot_b.detach() * has_sup_b.float()).double() * rows_b_f64).sum()
+                    acc_vec[4] += ((pos_b.detach() * has_sup_b.float()).double() * play_den_b_f64).sum()
 
-                total_chunk_loss = torch.stack(chunk_losses).sum() if chunk_losses else None
+                    wait_hit = (~pred_act) & is_wait & sup_t
+                    abil_hit = pred_act & is_ability & (pred_nonwait_choice == card_target) & sup_t
+                    exact_nonplay = wait_hit.sum().double() + abil_hit.sum().double()
+                    acc_vec[6] += wait_hit.sum().double()
+                    acc_vec[7] += (pred_act & is_act & sup_t).sum().double()
+                    acc_vec[8] += (pred_act & sup_t).sum().double()
 
-            if total_chunk_loss is not None:
-                if not torch.isfinite(total_chunk_loss):
-                    raise FloatingPointError("Nonfinite grouped direct BC loss")
-                if training and total_chunk_loss.requires_grad:
-                    total_chunk_loss.backward()
-                    did_backward = True
+                    if n_play_chunk > 0 and play_tgt_tile is not None:
+                        play_slots_flat = play_slots.reshape(-1)[play_flat_idx]
+                        pred_slot_flat = card_lp_f[..., 1:5].reshape(-1, 4)[play_flat_idx].argmax(dim=-1)
+                        acc_vec[9] += (pred_slot_flat == play_slots_flat).sum().double()
+                        pred_tile_flat = play_tile_logp.float().argmax(dim=-1)
+                        dx = tile_gx.index_select(0, pred_tile_flat) - tile_gx.index_select(0, play_tgt_tile)
+                        dy = tile_gy.index_select(0, pred_tile_flat) - tile_gy.index_select(0, play_tgt_tile)
+                        acc_vec[10] += (dx.square() + dy.square()).sqrt().sum().double()
+                        play_exact_hit = (
+                            pred_act.reshape(-1)[play_flat_idx]
+                            & (pred_nonwait_choice.reshape(-1)[play_flat_idx] == (1 + play_slots_flat))
+                            & (pred_tile_flat == play_tgt_tile)
+                        ).sum().double()
+                        acc_vec[5] += exact_nonplay + play_exact_hit
+                    else:
+                        acc_vec[5] += exact_nonplay
+
+            if not torch.isfinite(total_chunk_loss):
+                raise FloatingPointError("Nonfinite grouped direct BC loss")
+            if training and total_chunk_loss.requires_grad:
+                total_chunk_loss.backward()
+                did_backward = True
 
             memory = model.detach_state(memory)
 
@@ -488,6 +567,7 @@ def evaluate_validation(
                     sampled_action_prior=sampled_action_prior,
                 )
             )
+        del sh
     agg = aggregate_metrics(records)
     agg["val_seconds"] = round(time.perf_counter() - t0, 2)
     agg["val_shards_evaluated"] = min(len(val_shard_paths), max_val_shards)

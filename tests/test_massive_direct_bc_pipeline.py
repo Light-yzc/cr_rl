@@ -343,3 +343,111 @@ def test_direct_sparse_gpu_adapter_exact_parity_and_44m_bc_step(tmp_path: Path):
         assert torch.allclose(lp1, lp2, atol=1e-6)
         illegal_mass = lp1.exp().masked_fill(adapted["legal_action_mask"], 0.0).max().item()
         assert illegal_mass < 1e-6
+
+
+def test_vectorized_compact_bc_loss_and_gradient_parity(tmp_path: Path):
+    import copy
+    from cr_rl.training.bc import BCBatchNormalization, hierarchical_bc_loss
+    from train_massive_44m_bc import TIER_WEIGHTS
+
+    meta = _synthetic_schema_metadata(vocab_size=1466)
+    schema = make_state_schema(meta)
+    cpu_adapter = CrForgeObservationAdapter(schema, 1466, entity_bucket=16)
+    gpu_adapter = DirectSparseGPUAdapter(cpu_adapter, "cpu")
+    rng = np.random.default_rng(1234)
+    episodes = []
+    for ep_i, T in enumerate((15, 22, 11)):
+        obs = np.zeros((T, 7024), dtype=np.int32)
+        obs[:, 0] = np.arange(T) * 8
+        obs[:, 2] = 60000
+        cnts = rng.integers(0, 8, size=T, dtype=np.int32)
+        obs[:, 48] = cnts
+        obs[:, list(schema.header["hand_card"])] = rng.integers(0, 60, size=(T, 4))
+        ents = obs[:, 224:].reshape(T, 200, 34)
+        for t in range(T):
+            c = int(cnts[t])
+            if c > 0:
+                ents[t, :c] = rng.integers(1, 2000, size=(c, 34))
+        masks = rng.random((T, 2307)) < 0.12
+        masks[:, 0] = True
+        acts = np.zeros(T, dtype=np.int16)
+        for t in range(1, T, 3):
+            leg_play = np.flatnonzero(masks[t, 1:2305]) + 1
+            if len(leg_play) > 0:
+                acts[t] = int(leg_play[0])
+        sup = np.ones(T, dtype=bool)
+        sup[-2:] = False
+        episodes.append(encode_dense_seat_to_direct_episode(
+            obs_seat=obs, masks_seat=masks, actions_seat=acts, sup_mask_seat=sup,
+            signature=f"sig_p_{ep_i}", seat=ep_i % 2, tier=1 + (ep_i % 3),
+            outcome=1.0 if ep_i == 0 else (-1.0 if ep_i == 1 else 0.0), source_id=0,
+        ))
+    shard_p = tmp_path / "parity.npz"
+    write_direct_bc_shard(episodes, shard_p)
+    loaded = LoadedDirectShard(shard_p)
+
+    mod_fast, _ = build_fresh_medium_44m_actor(meta, frame_microbatch=64, device="cpu")
+    mod_ref = copy.deepcopy(mod_fast)
+
+    opt_fast = torch.optim.AdamW([p for p in mod_fast.parameters() if p.requires_grad], lr=1e-4)
+    rec_fast = run_direct_episode_group(
+        mod_fast, gpu_adapter, loaded, [0, 1, 2],
+        chunk_size=8, device=torch.device("cpu"), precision="fp32",
+        optimizer=opt_fast, sampled_action_prior=0.12,
+    )
+
+    # Reference slow loop using `forward_state` + per-episode `hierarchical_bc_loss`
+    opt_ref = torch.optim.AdamW([p for p in mod_ref.parameters() if p.requires_grad], lr=1e-4)
+    opt_ref.zero_grad(set_to_none=True)
+    mod_ref.train(True)
+    ep_indices = [0, 1, 2]
+    norms, ep_w = [], []
+    max_len = 0
+    for idx in ep_indices:
+        r, a, p = int(loaded.ep_sup_rows[idx]), int(loaded.ep_act_rows[idx]), int(loaded.ep_play_rows[idx])
+        norms.append(BCBatchNormalization(rows=r, wait=r - a, act=a, play=p))
+        max_len = max(max_len, int(loaded.ep_lengths[idx]))
+        tw = TIER_WEIGHTS[int(loaded.ep_tier_u8[idx])]
+        ov = float(loaded.ep_outcome_f32[idx])
+        ow = 1.08 if ov > 0.5 else (0.92 if ov < -0.5 else 1.0)
+        ep_w.append(tw * ow)
+    w_sum = sum(ep_w)
+    mem = mod_ref.initial_state(3, device=torch.device("cpu"))
+    ref_loss_sum = 0.0
+    ref_pos_sum = 0.0
+    for start in range(0, max_len, 8):
+        b_np = loaded.gather_chunk(ep_indices, start, 8, entity_bucket=16)
+        inp = gpu_adapter(
+            torch.as_tensor(b_np["hdr_i32"]), torch.as_tensor(b_np["ents_i32"]),
+            torch.as_tensor(b_np["cnts_i32"]), torch.as_tensor(b_np["legal_packed_u8"]),
+            time_mask_bool=torch.as_tensor(b_np["time_mask_bool"]),
+        )
+        acts_t = torch.as_tensor(b_np["actions_i64"])
+        sup_t = torch.as_tensor(b_np["supervised_bool"]) & torch.as_tensor(b_np["time_mask_bool"])
+        inp["placement_mask"] = sup_t & (acts_t > 0) & (acts_t < 2305)
+        inp["placement_slots"] = ((acts_t - 1) // 576).clamp(0, 3)
+        out, _, mem = mod_ref.forward_state(**inp, state=mem, compute_value=False)
+        c_losses = []
+        for b_i in range(3):
+            if not sup_t[b_i].any():
+                continue
+            lb, comps = hierarchical_bc_loss(
+                out[b_i][sup_t[b_i]], acts_t[b_i][sup_t[b_i]], inp["legal_action_mask"][b_i][sup_t[b_i]],
+                position_coef=0.5, tile_label_sigma=1.0, conditional_card_loss=True,
+                normalization=norms[b_i], timing_prior=0.20, sampled_action_prior=0.12,
+            )
+            c_losses.append(lb * (ep_w[b_i] / w_sum))
+            ref_loss_sum += float(lb.item()) * norms[b_i].rows
+            ref_pos_sum += float(comps["position_loss"].item()) * max(norms[b_i].play, 1)
+        if c_losses:
+            torch.stack(c_losses).sum().backward()
+        mem = mod_ref.detach_state(mem)
+    gn_ref = float(torch.nn.utils.clip_grad_norm_(mod_ref.parameters(), 1.0))
+    opt_ref.step()
+
+    assert abs(rec_fast["loss_sum"] - ref_loss_sum) < 1e-3
+    assert abs(rec_fast["pos_loss_play_sum"] - ref_pos_sum) < 1e-3
+    assert abs(rec_fast["grad_norm"] - gn_ref) < 1e-3
+    for (n1, p1), (n2, p2) in zip(mod_fast.named_parameters(), mod_ref.named_parameters()):
+        assert n1 == n2
+        assert torch.allclose(p1, p2, atol=2.5e-5), f"Param mismatch on {n1}: max_diff={(p1-p2).abs().max().item()}"
