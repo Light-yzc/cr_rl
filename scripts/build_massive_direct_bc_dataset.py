@@ -696,6 +696,11 @@ def main() -> int:
     ap.add_argument("--games-per-shard", type=int, default=512)
     ap.add_argument("--max-matches", type=int, default=0, help="0 = process all ~410k unique matches")
     ap.add_argument("--drive-remote", type=str, default="gdrive:cr_rl_ppo/datasets/massive_human_bc_8tick_v2")
+    ap.add_argument("--upload-threads", type=int, default=6, help="Concurrent rclone upload threads")
+    ap.add_argument("--skip-reupload-existing", action="store_true", help="Trust pre-synced shards already on Drive")
+    ap.add_argument("--task-start", type=int, default=0, help="Inclusive start index in work_plan tasks")
+    ap.add_argument("--task-end", type=int, default=0, help="Exclusive end index in work_plan tasks (0 = all)")
+    ap.add_argument("--reverse-order", action="store_true", help="Process pending shards in reverse order")
     ap.add_argument("--rolling-local-max-shards", type=int, default=0, help="0 = keep all shards on local SSD too")
     args = ap.parse_args()
 
@@ -835,31 +840,45 @@ def main() -> int:
         atomic_json(plan_path, work_plan)
         print("[Prescan Complete]", json.dumps(prescan_audit, indent=2), flush=True)
 
-    # Background Drive upload worker
-    upload_q: queue.Queue[Path | None] = queue.Queue()
+    # Multi-threaded background Drive upload pool (uploads both .npz shard and .json receipt!)
+    upload_q: queue.Queue[tuple[Path, Path] | None] = queue.Queue()
     uploaded_shards: set[str] = set()
     upload_lock = threading.Lock()
+    n_up_threads = max(1, int(args.upload_threads))
+
+    if args.drive_remote:
+        _rclone_upload_verified(schema_meta_path, args.drive_remote)
+        if prescan_path.is_file():
+            _rclone_upload_verified(prescan_path, args.drive_remote)
+        if plan_path.is_file():
+            _rclone_upload_verified(plan_path, args.drive_remote)
 
     def _uploader_loop() -> None:
         if not args.drive_remote:
             return
-        _rclone_upload_verified(schema_meta_path, args.drive_remote)
-        _rclone_upload_verified(prescan_path, args.drive_remote)
+        rem_base = args.drive_remote.rstrip("/")
         while True:
             item = upload_q.get()
             if item is None:
                 upload_q.task_done()
                 break
-            ok = _rclone_upload_verified(item, f"{args.drive_remote.rstrip('/')}/shards")
-            if ok:
+            sh_file, rc_file = item
+            ok_sh = _rclone_upload_verified(sh_file, f"{rem_base}/shards")
+            if rc_file.is_file():
+                _rclone_upload_verified(rc_file, f"{rem_base}/receipts")
+            if ok_sh:
                 with upload_lock:
-                    uploaded_shards.add(item.name)
+                    uploaded_shards.add(sh_file.name)
             upload_q.task_done()
 
-    uploader_thread = threading.Thread(target=_uploader_loop, daemon=True)
-    uploader_thread.start()
+    uploader_threads = [threading.Thread(target=_uploader_loop, daemon=True) for _ in range(n_up_threads)]
+    for ut in uploader_threads:
+        ut.start()
 
     all_tasks = work_plan["tasks"]
+    t_start_idx = max(0, int(args.task_start))
+    t_end_idx = len(all_tasks) if int(args.task_end) <= 0 else min(len(all_tasks), int(args.task_end))
+    selected_tasks = all_tasks[t_start_idx:t_end_idx]
     completed_receipts: dict[str, dict[str, Any]] = {}
 
     def _publish_live_manifest(finished: bool = False) -> dict[str, Any]:
@@ -913,20 +932,28 @@ def main() -> int:
         atomic_json(args.out_dir / "dataset_live_manifest.json", manifest)
         return manifest
 
-    pending_tasks: list[dict[str, Any]] = []
+    # Load all already-completed receipts across full dataset first so live manifest always reflects global totals
     for t in all_tasks:
-        t_with_dir = dict(t, out_dir=str(args.out_dir))
         sh_p = args.out_dir / "shards" / t["shard_name"]
         rc_p = args.out_dir / "receipts" / (Path(t["shard_name"]).stem + ".json")
         if sh_p.is_file() and rc_p.is_file():
             rec = json.loads(rc_p.read_text(encoding="utf-8"))
             completed_receipts[t["shard_name"]] = rec
             if args.drive_remote and not rec.get("empty", False):
-                upload_q.put(sh_p)
-        else:
-            pending_tasks.append(t_with_dir)
+                if args.skip_reupload_existing:
+                    with upload_lock:
+                        uploaded_shards.add(sh_p.name)
+                else:
+                    upload_q.put((sh_p, rc_p))
 
-    _publish_live_manifest(finished=(len(pending_tasks) == 0))
+    pending_tasks: list[dict[str, Any]] = []
+    for t in selected_tasks:
+        if t["shard_name"] not in completed_receipts:
+            pending_tasks.append(dict(t, out_dir=str(args.out_dir)))
+    if args.reverse_order:
+        pending_tasks.reverse()
+
+    _publish_live_manifest(finished=(len(pending_tasks) == 0 and len(completed_receipts) == len(all_tasks)))
     print(f"[Execute] {len(completed_receipts)}/{len(all_tasks)} shards already complete; launching {args.workers} CrForge workers for {len(pending_tasks)} remaining shards...", flush=True)
 
     if pending_tasks:
@@ -938,7 +965,8 @@ def main() -> int:
                 sname = rec["shard_name"]
                 completed_receipts[sname] = rec
                 if args.drive_remote and not rec.get("empty", False):
-                    upload_q.put(args.out_dir / "shards" / sname)
+                    rc_file = args.out_dir / "receipts" / (Path(sname).stem + ".json")
+                    upload_q.put((args.out_dir / "shards" / sname, rc_file))
                 manifest = _publish_live_manifest(finished=False)
                 tots = manifest["totals"]
                 print(
@@ -951,10 +979,12 @@ def main() -> int:
                     flush=True,
                 )
 
-    upload_q.put(None)
+    for _ in uploader_threads:
+        upload_q.put(None)
     upload_q.join()
-    uploader_thread.join(timeout=30)
-    final_manifest = _publish_live_manifest(finished=True)
+    for ut in uploader_threads:
+        ut.join(timeout=30)
+    final_manifest = _publish_live_manifest(finished=(len(completed_receipts) == len(all_tasks)))
     if args.drive_remote:
         _rclone_upload_verified(args.out_dir / "dataset_live_manifest.json", args.drive_remote)
     print("[ALL SHARDS COMPLETE]", json.dumps(final_manifest["totals"], indent=2), flush=True)
