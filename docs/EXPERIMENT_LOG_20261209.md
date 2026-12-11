@@ -660,18 +660,20 @@ All four single-variable `32`-update arms rooted at `ppo_u2080_e4_aligned_u2084 
   2. **Why RND Alone (`2%–10%`) Did Not Alter `Pump=5.5%, Rage=1.8%`**: Even though `TacticalRNDModule` automatically assigned `+44%` novelty to Collector boards and `+114%` novelty to Raged troop pushes, a `2%–10%` intrinsic bonus (`±0.02–0.15` normalized Advantage std) is smaller in magnitude than the extrinsic counterfactual penalty of playing Collector/Rage without already knowing multi-step follow-up coordination (`~ -0.4 to -0.7` std). This protects win rate from reckless Collector spam, and demonstrates why **game-theoretic opponent pressure (`Deck-Bound Exploiter League`, currently at `u=2105/2116` on `cr-gpu2` with `21.97%` Exploiter share and `100.0%` specialist deck compliance)** is required alongside exploration.
   3. **Initial `G4` (`RTX PRO 6000 Blackwell`) Actor Tier Micro-Benchmark (`phase5_actor_tier_throughput_g4.json`)**:
      - Enabling realistic `18%` PLAY sparsity (`CRRL_SPARSE_PLACEMENT=1`) accelerated `Large-187.2M` from `1,195 → 2,569 fps` rollout (`2.15×`) and `392 → 1,176 fps` BPTT (`3.00×`), proving that **FP32 `PlacementAdapter` (`4×576` spatial cross-attention + `64`-ch CNN) accounts for `53%–67%` of per-frame forward/backward GPU time**.
-     - Consequently, shrinking *only* the 1-token-per-frame Temporal Core (`Large 187.2M → Medium 44.3M`, keeping `4L×256d` Entity Encoder & `PlacementAdapter` intact) yields `1.02×` single-model kernel speedup on Blackwell (`2,569 → 2,607 fps`), whereas shrinking `EntityFrameEncoder` (`4L×256d → 2L×128d`) + Temporal (`Small 18.3M`) yields `1.13×` rollout / **`1.23×` BPTT (`1,176 → 1,444 fps`)** speedup. Full end-to-end PPO `seconds/update` and VRAM footprint of `Medium-44.3M` are now being measured live on `cr-gpu1` (`DISTILL_Medium42M_from_u2080` Round 1 `joint_kl=0.0779`, `8.91s/round`).
+     - Consequently, shrinking *only* the 1-token-per-frame Temporal Core (`Large 187.2M → Medium 44.3M`, keeping `4L×256d` Entity Encoder & `PlacementAdapter` intact) yields `1.02×` single-model kernel speedup on Blackwell (`2,569 → 2,607 fps`), whereas shrinking `EntityFrameEncoder` (`4L×256d → 2L×128d`) + Temporal (`Small 18.3M`) yields `1.13×` rollout / **`1.23×` BPTT (`1,176 → 1,444 fps`)** speedup.
 
+---
 
+### 10.8 Phase 2 (`2×2` League × RND + `Small-18.3M` Auto-Exploiter Rotation), Phase 3 (`Medium-44.3M` Equal-Sample / Equal-GPU-Time PPO), & Locked `128g` `Blind Holdout v3` Final Completion (`10:40 +08:00`, Dual `G4` Shutdown Confirmed)
 
+All three phases of the closed-loop research plan and the single one-shot locked `128`-game `Blind Holdout v3` (`256` seats, `1,024` paired takeovers/model, `66.02%` unseen human decks) evaluation are `100%` complete. Both `G4` instances (`gpu-g4-s-use5a1-35vkhqfp2wdho` and `gpu-g4-s-use5a3-2m0tluoui08z8`) were cleanly unassigned immediately after verifying `228` files (`133.10 GiB`) via `Size + MD5` on Google Drive (`gdrive:cr_rl_ppo/experiments/phase4_u2080_20261210`).
 
-
-
-
-
-
-
-
-
-
+- **Full Unified Final Report**: `docs/NEXT_GEN_RL_FINAL_REPORT_20261211.md`
+- **Primary Raw Evaluation & Audit JSONs**:
+  - `docs/benchmark_results_20261209/phase5_final_blind_holdout_v3_eval.json` (`24` locked candidates × `1,024` CRN-paired takeovers, `828` match-clustered paired 95% CIs across High-Fidelity, All-Strata, and Unseen-Deck subsets)
+  - `docs/benchmark_results_20261209/phase4_league_db_32u_{full_eval,arm_summary,sampling_audit}.json` & `phase4_exploiter_payoff_league_db_audit.json`
+  - `docs/benchmark_results_20261209/phase4_league_db_rnd02_32u_{full_eval,arm_summary,sampling_audit}.json` & `phase4_2x2_league_rnd_factorial_paired.json`
+  - `docs/benchmark_results_20261209/phase4_auto_exploiter_gate_small18m_fastcycle.json` (`Small-18.29M` Gen-2 FastCycle Exploiter vs `187.22M` `LEAGUE_DB@u2116`: `66.46s/update`, `13.3` GPU-min total, **`+23.83pp [+14.84, +33.20]`** focal mirror gain to `53.52%` & **`+18.75pp [+12.11, +25.78]`** vs `151`-meta Main, `admitted=true`)
+  - `docs/benchmark_results_20261209/phase5_med42m_24u_{full_eval,arm_summary}.json` & `phase5_med42m_vs_large_ctrl_paired.json` (`Medium-44.30M`: `124.55s/u` vs `153.21s/u` = `+26.7%` effective Actor sample throughput, `-22.6%` peak VRAM; statistically indistinguishable from `Large-187.22M` at `24u` Equal-Sample on `128g Blind v3` with `+1.26pp` higher Unseen-Deck score `59.54%` vs `58.28%`)
+  - `docs/benchmark_results_20261209/phase4_phase5_drive_verified_inventory.json` (`228` Drive files with verified byte sizes & MD5 digests)
 
