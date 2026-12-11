@@ -408,11 +408,12 @@ def evaluate_models_tier2(
     n_cutpoints: int = 128,
     k_rollouts: int = 2,
     partition: str = "heldout",
+    seed: int | None = None,
     out_json: Path | None = None,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    part_seed = 20261210 if partition == "heldout" else 20261158
+    part_seed = int(seed) if seed is not None else (20261210 if partition == "heldout" else 20261158)
     plans = build_heldout_cutpoints(dataset_dir, n_cutpoints=n_cutpoints, seed=part_seed, partition=partition)
     n_lanes = len(plans) * k_rollouts
 
@@ -497,14 +498,17 @@ def evaluate_models_tier2(
                         deficit_scores.append(sc); deficit_clusters.append(cid)
 
             models_out[m_name] = {
-                "high_fidelity_primary_cluster_ci": _cluster_bootstrap_ci(hf_scores, hf_clusters),
+                "overall_score": (models_out_ovr := _cluster_bootstrap_ci(combined_scores, combined_clusters))["mean"],
+                "high_fidelity_score": (models_out_hf := _cluster_bootstrap_ci(hf_scores, hf_clusters))["mean"],
+                "unseen_decks_score": (models_out_uns := _cluster_bootstrap_ci(unseen_scores, unseen_clusters))["mean"],
+                "high_fidelity_primary_cluster_ci": models_out_hf,
                 "medium_fidelity_cluster_ci": _cluster_bootstrap_ci(mf_scores, mf_clusters),
                 "low_fidelity_diverged_cluster_ci": _cluster_bootstrap_ci(lf_scores, lf_clusters),
-                "overall_512_takeovers_cluster_ci": _cluster_bootstrap_ci(combined_scores, combined_clusters),
+                "overall_512_takeovers_cluster_ci": models_out_ovr,
                 "overall_512_takeovers_naive_cutpoint_ci": _paired_bootstrap_ci(combined_scores),
                 "vs_Human_BC": per_opp["Human_BC"]["score_rate_cluster_ci"],
                 "vs_u2080": per_opp["u2080"]["score_rate_cluster_ci"],
-                "unseen_human_decks_cluster_ci": _cluster_bootstrap_ci(unseen_scores, unseen_clusters),
+                "unseen_human_decks_cluster_ci": models_out_uns,
                 "high_fidelity_unseen_decks_cluster_ci": _cluster_bootstrap_ci(hf_unseen_scores, hf_unseen_clusters),
                 "seen_archetype_decks_cluster_ci": _cluster_bootstrap_ci(seen_scores, seen_clusters),
                 "mid_game_takeovers_cluster_ci": _cluster_bootstrap_ci(mid_scores, mid_clusters),
@@ -576,6 +580,54 @@ def evaluate_models_tier2(
         out_json.parent.mkdir(parents=True, exist_ok=True)
         out_json.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     return payload
+
+
+def evaluate_models_on_split(
+    models: list[tuple[str, str | Path]],
+    *,
+    dataset_dir: Path,
+    split_name: str,
+    tpl_dir: Path,
+    seed: int = 20261211,
+    n_cutpoints: int | None = None,
+    k_rollouts: int = 2,
+    out_json: Path | None = None,
+) -> dict[str, Any]:
+    """Unified split wrapper resolving `val` / `test` aliases against `split_registry.json`."""
+    reg_p = Path(dataset_dir) / "split_registry.json"
+    assigns = json.loads(reg_p.read_text(encoding="utf-8"))["assignments"]
+    part_counts: dict[str, int] = {}
+    for v in assigns.values():
+        part_counts[str(v)] = part_counts.get(str(v), 0) + 1
+
+    if split_name in part_counts:
+        resolved_part = split_name
+    elif split_name in ("val", "validation") and "validation" in part_counts:
+        resolved_part = "validation"
+    elif split_name in ("test", "heldout") and "heldout" in part_counts:
+        resolved_part = "heldout"
+    else:
+        non_train = [k for k in sorted(part_counts.keys()) if k not in ("train", "validation")]
+        if len(non_train) == 1:
+            resolved_part = non_train[0]
+        elif len(part_counts) == 1:
+            resolved_part = next(iter(part_counts.keys()))
+        else:
+            raise ValueError(f"Cannot resolve split_name={split_name!r} in {dataset_dir} (available={part_counts})")
+
+    n_games = part_counts[resolved_part]
+    eff_cutpoints = int(n_cutpoints) if n_cutpoints is not None else (256 if n_games >= 100 else 128)
+    specs = [(str(nm), Path(p)) for nm, p in models]
+    return evaluate_models_tier2(
+        specs,
+        dataset_dir=Path(dataset_dir),
+        tpl_dir=Path(tpl_dir),
+        n_cutpoints=eff_cutpoints,
+        k_rollouts=int(k_rollouts),
+        partition=resolved_part,
+        seed=int(seed),
+        out_json=out_json,
+    )
 
 
 def main() -> int:
