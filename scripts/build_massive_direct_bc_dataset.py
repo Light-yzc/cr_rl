@@ -341,7 +341,7 @@ def _prescan_one_parquet(args_tup: tuple[int, dict[str, Any], str]) -> dict[str,
             if parsed is None:
                 rejects[str(err)] += 1
             else:
-                valid_rows.append((r_idx, parsed["signature"]))
+                valid_rows.append((r_idx, parsed["signature"], parsed["replay_tag"]))
     return {
         "file_idx": file_idx,
         "source": entry["source"],
@@ -703,6 +703,7 @@ def main() -> int:
     assert args.locked_eval_json.is_file(), f"Missing anti-leakage blocklist: {args.locked_eval_json}"
     block_doc = json.loads(args.locked_eval_json.read_text(encoding="utf-8"))
     blocked_sigs = set(str(s) for s in block_doc["all_signatures"])
+    blocked_tags = set(str(t) for t in block_doc.get("all_replay_tags", []))
     assert len(blocked_sigs) >= 612, f"Expected >=612 blocked eval signatures, got {len(blocked_sigs)}"
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -758,8 +759,10 @@ def main() -> int:
             src_name = res["source"]
             src_id = int(res["source_id"])
             pq_p = res["parquet_path"]
-            for r_idx, sig in res["valid_rows"]:
-                if sig in blocked_sigs:
+            for item_tup in res["valid_rows"]:
+                r_idx, sig = int(item_tup[0]), str(item_tup[1])
+                r_tag = str(item_tup[2]) if len(item_tup) > 2 else ""
+                if sig in blocked_sigs or (r_tag and r_tag in blocked_tags):
                     blocked_hits += 1
                     continue
                 if sig in seen_sigs:

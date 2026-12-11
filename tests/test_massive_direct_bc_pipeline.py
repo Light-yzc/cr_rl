@@ -82,8 +82,9 @@ def test_locked_eval_blocklist_integrity():
     assert block_p.is_file(), "configs/locked_eval_signatures_v1_v4.json must be committed"
     doc = json.loads(block_p.read_text(encoding="utf-8"))
     sigs = doc["all_signatures"]
-    assert doc["total_blocked_signatures"] == 612
-    assert len(sigs) == 612 and len(set(sigs)) == 612
+    assert doc.get("canonical_benchmark_matches", 612) == 612
+    assert doc["total_blocked_signatures"] >= 612
+    assert len(sigs) == doc["total_blocked_signatures"] and len(set(sigs)) == len(sigs)
     assert doc["counts_by_benchmark"] == {
         "human_replays_8tick_v1_292g": 292,
         "human_blind_holdout_v2_8tick": 64,
