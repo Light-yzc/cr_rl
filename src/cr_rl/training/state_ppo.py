@@ -422,9 +422,17 @@ def burn_in_memory(
     results: list[PolicyMemory | None] = [None] * len(raw_prefixes)
     order = sorted(range(len(raw_prefixes)), key=lambda idx: len(raw_prefixes[idx]), reverse=True)
     non_empty = [idx for idx in order if len(raw_prefixes[idx]) > 0]
+    out_dev = (
+        torch.device("cpu")
+        if (device.type == "cuda" and torch.cuda.get_device_properties(device).total_memory < (45 * 1024**3))
+        else device
+    )
+    shared_empty_init: PolicyMemory | None = None
     for idx in order:
         if len(raw_prefixes[idx]) == 0:
-            results[idx] = model.initial_state(1, device=device)
+            if shared_empty_init is None:
+                shared_empty_init = model.initial_state(1, device=out_dev)
+            results[idx] = shared_empty_init
     with torch.inference_mode():
         for left in range(0, len(non_empty), max(1, batch_size)):
             group = non_empty[left : left + max(1, batch_size)]
@@ -471,7 +479,7 @@ def burn_in_memory(
                         _, state = model.forward_state(ht, et, emt, state=state, time_mask=tmt)
                 state = model.detach_state(state)
             for pos, seg_idx in enumerate(group):
-                results[seg_idx] = slice_memory(state, [pos], device=device, detach=True, trim_gqa=True)
+                results[seg_idx] = slice_memory(state, [pos], device=out_dev, detach=True, trim_gqa=True)
     if was_training:
         model.train()
     return [res for res in results if res is not None]

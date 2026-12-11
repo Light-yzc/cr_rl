@@ -3661,16 +3661,22 @@ class PersistentStateSelfplay:
         self._trim_opponent_cache(self.training_opponent_cache_size)
 
         if self.critic is not None:
-            eval_bs = (
-                max(128, int(getattr(args, "critic_batch_size", None) or args.batch_size))
+            vram_bytes = (
+                torch.cuda.get_device_properties(self.critic_device).total_memory
                 if self.critic_device.type == "cuda"
-                else max(int(getattr(args, "critic_batch_size", None) or args.batch_size), 8)
+                else 0
             )
-            eval_chunk = (
-                max(512, int(getattr(args, "tbptt_chunk", 64)))
-                if self.critic_device.type == "cuda"
-                else int(getattr(args, "tbptt_chunk", 64))
-            )
+            low_vram_cuda = self.critic_device.type == "cuda" and vram_bytes < (45 * 1024**3)
+            if self.critic_device.type == "cuda" and not low_vram_cuda:
+                eval_bs = max(128, int(getattr(args, "critic_batch_size", None) or args.batch_size))
+                eval_chunk = max(512, int(getattr(args, "tbptt_chunk", 64)))
+            elif low_vram_cuda:
+                eval_bs = max(16, int(getattr(args, "critic_batch_size", None) or args.batch_size))
+                eval_chunk = min(128, max(64, int(getattr(args, "tbptt_chunk", 64))))
+                torch.cuda.empty_cache()
+            else:
+                eval_bs = max(int(getattr(args, "critic_batch_size", None) or args.batch_size), 8)
+                eval_chunk = int(getattr(args, "tbptt_chunk", 64))
             _, critic_eval_seconds = evaluate_critic_segments(
                 self.critic,
                 self.adapter,
