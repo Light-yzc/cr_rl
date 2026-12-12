@@ -2072,7 +2072,9 @@ def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
 
         # 2. Train & Gate Exploiter(s) unless running `plain_ppo_control` or `--external-exploiters-only`
         if rotation_mode != "plain_ppo_control" and not bool(args.external_exploiters_only):
-            arch = SPECIALIST_ARCHETYPE_ORDER[cyc % len(SPECIALIST_ARCHETYPE_ORDER)]
+            arch_off = int(getattr(args, "exploiter_arch_offset", 0) or 0)
+            exp_kl_c = float(getattr(args, "exploiter_anchor_kl_coef", 0.005) or 0.005)
+            arch = SPECIALIST_ARCHETYPE_ORDER[(cyc + arch_off) % len(SPECIALIST_ARCHETYPE_ORDER)]
             if rotation_mode == "inherit_all" and prev_main_exp_ppo is not None and prev_main_exp_ppo.is_file():
                 m_exp_init = prev_main_exp_ppo
             else:
@@ -2114,6 +2116,7 @@ def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
                 use_bf16_actor=use_bf16,
                 joint_bc_scales=use_joint_scales,
                 exploiter_actor_lr=exp_actor_lr,
+                exploiter_anchor_kl_coef=exp_kl_c,
             )
             cycle_record["exploiters_trained"].append(m_gate)
             prev_main_exp_ppo = work_dir / m_exp_name / "ppo_latest.safetensors"
@@ -2157,7 +2160,7 @@ def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
                     rnd_active_actor_updates=int(args.exploiter_rnd_active_updates),
                     rnd_end_ratio=0.0,
                     gate_pairs=int(args.gate_pairs),
-                    min_abs_score=float(args.gate_min_abs_score),
+                    min_abs_score=max(0.45, float(args.gate_min_abs_score)),
                     min_paired_gain=float(args.gate_min_gain) * 0.75,
                     min_complementarity_jsd=float(args.gate_min_jsd),
                     admit_to_pool=True,
@@ -2167,6 +2170,7 @@ def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
                     use_bf16_actor=use_bf16,
                     joint_bc_scales=use_joint_scales,
                     exploiter_actor_lr=exp_actor_lr,
+                    exploiter_anchor_kl_coef=exp_kl_c,
                 )
                 cycle_record["exploiters_trained"].append(le_gate)
                 prev_league_exp_ppo = work_dir / le_name / "ppo_latest.safetensors"
@@ -3002,6 +3006,8 @@ def main() -> int:
     p_dyn.add_argument("--main-bc-anchor", type=str, default="")
     p_dyn.add_argument("--main-kl-anchor", type=str, default="")
     p_dyn.add_argument("--exploiter-actor-lr", type=float, default=1.5e-6)
+    p_dyn.add_argument("--exploiter-anchor-kl-coef", type=float, default=0.005)
+    p_dyn.add_argument("--exploiter-arch-offset", type=int, default=0)
     p_dyn.add_argument("--remote-root", type=str, default=DEFAULT_PHASE6_REMOTE)
     p_dyn.add_argument("--skip-drive", action="store_true")
 
