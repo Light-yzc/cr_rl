@@ -1,0 +1,13 @@
+{
+  "tier": "medium_41m",
+  "final_step": 25000,
+  "best_val_loss": 2.8831,
+  "saturated": true,
+  "saturation_reason": "val_plateau_saturated(no_gain>=0.0012_for_5_vals)",
+  "no_improve_vals": 5,
+  "final_lr_scale": 0.125,
+  "cum_episodes_trained": 2760025,
+  "cum_frames_trained": 1355623033,
+  "approx_dataset_epochs": 3.782,
+  "unique_shards_seen": 778
+}

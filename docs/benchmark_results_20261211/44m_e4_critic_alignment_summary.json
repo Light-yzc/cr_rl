@@ -1,0 +1,29 @@
+{
+  "updates": 6,
+  "total_wall_seconds": 489.66,
+  "total_effective_samples": 1717396,
+  "mean_sec_per_update": 81.61,
+  "effective_samples_per_sec": 3507.36,
+  "gpu_minutes_per_1m_samples": 4.75,
+  "gpu_hours_per_1m_samples": 0.0792,
+  "peak_vram_gib": 68.14,
+  "phase_breakdown_sec": {
+    "rollout_sec": 56.229,
+    "critic_eval_sec": 3.7341,
+    "actor_update_sec": 0.0,
+    "critic_update_sec": 21.3346,
+    "rnd_sec": null,
+    "checkpoint_sec": null
+  },
+  "critic_health": {
+    "mean_ev_mc": 0.2966,
+    "mean_slope": 0.9011,
+    "last_card_entropy": 0.0,
+    "last_play_frac": 0.11529475501980835,
+    "max_initial_logp_error": 0.0,
+    "mean_clip_fraction": 0.0,
+    "last_anchor_kl": 0.0,
+    "mean_approx_kl": 0.0
+  },
+  "tactical_coverage": {}
+}

@@ -1,0 +1,105 @@
+{
+  "gpu": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+  "vram_gib": 95.59,
+  "modes": {
+    "BENCH_44M_StandardOpt": {
+      "updates": 2,
+      "total_wall_seconds": 192.37,
+      "total_effective_samples": 568855,
+      "mean_sec_per_update": 96.18,
+      "effective_samples_per_sec": 2957.15,
+      "gpu_minutes_per_1m_samples": 5.64,
+      "gpu_hours_per_1m_samples": 0.0939,
+      "peak_vram_gib": 43.13,
+      "phase_breakdown_sec": {
+        "rollout_sec": 59.8144,
+        "critic_eval_sec": 4.0353,
+        "actor_update_sec": 10.6247,
+        "critic_update_sec": 19.9832,
+        "rnd_sec": null,
+        "checkpoint_sec": null
+      },
+      "critic_health": {
+        "mean_ev_mc": 0.2857,
+        "mean_slope": 0.8918,
+        "last_card_entropy": 0.3732918197758176,
+        "last_play_frac": 0.12310144384024002,
+        "max_initial_logp_error": 1.5e-05,
+        "mean_clip_fraction": 0.0,
+        "last_anchor_kl": 0.022603402413377535,
+        "mean_approx_kl": 0.0
+      },
+      "tactical_coverage": {},
+      "passed": true
+    },
+    "BENCH_44M_Turbo_TF32": {
+      "updates": 2,
+      "total_wall_seconds": 185.26,
+      "total_effective_samples": 578961,
+      "mean_sec_per_update": 92.63,
+      "effective_samples_per_sec": 3125.04,
+      "gpu_minutes_per_1m_samples": 5.33,
+      "gpu_hours_per_1m_samples": 0.0889,
+      "peak_vram_gib": 66.74,
+      "phase_breakdown_sec": {
+        "rollout_sec": 57.4843,
+        "critic_eval_sec": 3.8455,
+        "actor_update_sec": 9.521,
+        "critic_update_sec": 19.6835,
+        "rnd_sec": null,
+        "checkpoint_sec": null
+      },
+      "critic_health": {
+        "mean_ev_mc": 0.2944,
+        "mean_slope": 0.8938,
+        "last_card_entropy": 0.3732719038057304,
+        "last_play_frac": 0.1239221904873456,
+        "max_initial_logp_error": 0.013231,
+        "mean_clip_fraction": 0.0,
+        "last_anchor_kl": 0.022848624844828004,
+        "mean_approx_kl": 0.0
+      },
+      "tactical_coverage": {},
+      "passed": true
+    },
+    "BENCH_44M_Turbo_BF16": {
+      "updates": 2,
+      "total_wall_seconds": 183.7,
+      "total_effective_samples": 578961,
+      "mean_sec_per_update": 91.85,
+      "effective_samples_per_sec": 3151.58,
+      "gpu_minutes_per_1m_samples": 5.29,
+      "gpu_hours_per_1m_samples": 0.0881,
+      "peak_vram_gib": 66.74,
+      "phase_breakdown_sec": {
+        "rollout_sec": 56.9441,
+        "critic_eval_sec": 3.85,
+        "actor_update_sec": 9.0752,
+        "critic_update_sec": 19.6265,
+        "rnd_sec": null,
+        "checkpoint_sec": null
+      },
+      "critic_health": {
+        "mean_ev_mc": 0.2944,
+        "mean_slope": 0.8927,
+        "last_card_entropy": 0.3733265981553287,
+        "last_play_frac": 0.1239221904873456,
+        "max_initial_logp_error": 0.083353,
+        "mean_clip_fraction": 0.0,
+        "last_anchor_kl": 0.022846603850733387,
+        "mean_approx_kl": 0.0
+      },
+      "tactical_coverage": {},
+      "passed": true
+    }
+  },
+  "decision": {
+    "selected_mode": "turbo_tf32",
+    "use_bf16_actor": false,
+    "standard_opt_sec_per_update": 96.18,
+    "selected_turbo_sec_per_update": 92.63,
+    "speedup_vs_standard_opt": 1.038,
+    "speedup_vs_187m_baseline_192s": 2.077,
+    "bf16_max_initial_logp_error": 0.083353
+  }
+}
