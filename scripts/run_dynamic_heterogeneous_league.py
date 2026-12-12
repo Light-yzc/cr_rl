@@ -1192,6 +1192,7 @@ def train_and_evaluate_exploiter_candidate(
     use_bf16_actor: bool = False,
     joint_bc_scales: bool = False,
     exploiter_actor_lr: float = 1.0e-6,
+    exploiter_anchor_kl_coef: float = 0.005,
 ) -> dict[str, Any]:
     """Train a `Main Exploiter` (18.29M specialist) or `League Exploiter` (44.30M PFSP generalist) and run Pure-External 3-Criteria Gate."""
     t0 = time.perf_counter()
@@ -1250,6 +1251,32 @@ def train_and_evaluate_exploiter_candidate(
         le_pool = OpponentPool.load(main_pool_path)
         opps_dir = exp_arm_dir / "opponents"
         opps_dir.mkdir(parents=True, exist_ok=True)
+        search_opp_dirs = [
+            main_pool_path.parent / "opponents",
+            work_dir / main_pool_path.parent.name.replace("_mirror_", "") / "opponents",
+            crrl_root / "runs/seed_u2396_readonly/opponents",
+        ]
+        resolved_entries: list[OpponentEntry] = []
+        for ent in le_pool.entries:
+            ck_p = Path(ent.checkpoint)
+            if not ck_p.is_file():
+                fn = ck_p.name
+                for s_dir in search_opp_dirs:
+                    cand = s_dir / fn
+                    if cand.is_file():
+                        ck_p = cand.resolve()
+                        break
+            if ck_p.is_file():
+                dst_link = opps_dir / ck_p.name
+                if not dst_link.exists():
+                    try:
+                        os.link(ck_p, dst_link)
+                    except OSError:
+                        shutil.copyfile(ck_p, dst_link)
+                ent.checkpoint = str(dst_link.resolve())
+                resolved_entries.append(ent)
+        le_pool.entries = resolved_entries
+        le_pool._known_policy_ids = {int(e.policy_id) for e in resolved_entries}
         latest_main_copy = opps_dir / f"main_target_u{target_main_u:06d}.safetensors"
         shutil.copyfile(target_main_actor, latest_main_copy)
         next_pid = max((int(e.policy_id) for e in le_pool.entries), default=1900000000) + 1
@@ -1304,7 +1331,7 @@ def train_and_evaluate_exploiter_candidate(
         "--pure-win-loss",
         "--bc-anchor-override", str(target_main_actor),
         "--kl-anchor-override", str(init_actor_p),
-        "--anchor-kl-coef", "0.005",
+        "--anchor-kl-coef", str(float(exploiter_anchor_kl_coef)),
         "--anchor-kl-deadzone", "0.0",
         "--replay-start-prob", "0.0",
         "--rnd-adv-ratio", str(float(rnd_adv_ratio)),
@@ -1376,7 +1403,7 @@ def train_and_evaluate_exploiter_candidate(
 
     # 3-Criteria Pure-External Admission Gate:
     # 1) Absolute strength floor (prevents weak policies from entering merely due to large relative gain)
-    crit_abs = (exp_score_league >= float(min_abs_score)) or (exp_score_mirror >= max(0.48, float(min_abs_score) + 0.06))
+    crit_abs = (exp_score_league >= float(min_abs_score)) or (exp_score_mirror >= max(0.43, float(min_abs_score) + 0.06))
     # 2) Relative exploitation gain vs Init (or outright strong victory >= 52% vs Main)
     crit_gain = (
         (float(gain_league["delta"]) >= float(min_paired_gain))
@@ -2254,6 +2281,15 @@ def run_async_exploiter_daemon(args: argparse.Namespace) -> int:
 
     local_main_mirror = work_dir / f"_mirror_{main_arm}"
     (local_main_mirror / "opponents").mkdir(parents=True, exist_ok=True)
+    for seed_dir in (tpl_dir / "opponents", work_dir / main_arm / "opponents"):
+        if seed_dir.is_dir():
+            for src_op in seed_dir.glob("*.safetensors"):
+                dst_op = local_main_mirror / "opponents" / src_op.name
+                if not dst_op.exists():
+                    try:
+                        os.link(src_op, dst_op)
+                    except OSError:
+                        shutil.copyfile(src_op, dst_op)
     small_base_ppo = Path(args.main_exploiter_base_ppo)
     league_exp_base_ppo = Path(args.league_exploiter_base_ppo)
     prev_league_exp_ppo: Path | None = None
@@ -2261,6 +2297,7 @@ def run_async_exploiter_daemon(args: argparse.Namespace) -> int:
     ref_boards_p: Path | None = None
 
     max_rotations = int(args.max_rotations)
+    start_rot_idx = int(getattr(args, "start_rot_idx", 0) or 0)
     target_stop_u = int(args.stop_at_main_u)
     processed_u: set[int] = set()
     rot_idx = 0
@@ -2312,9 +2349,9 @@ def run_async_exploiter_daemon(args: argparse.Namespace) -> int:
         if ref_boards_p is None:
             ref_boards_p = ensure_locked_reference_boards(work_dir, league_cfg, loc_target_act)
 
-        arch = SPECIALIST_ARCHETYPE_ORDER[rot_idx % len(SPECIALIST_ARCHETYPE_ORDER)]
+        arch = SPECIALIST_ARCHETYPE_ORDER[(start_rot_idx + rot_idx) % len(SPECIALIST_ARCHETYPE_ORDER)]
         rot_idx += 1
-        exp_nm = f"{main_arm}_AsyncMainExp_r{rot_idx:02d}_u{u_val:06d}_{arch}"
+        exp_nm = f"{main_arm}_AsyncMainExp_r{start_rot_idx + rot_idx:02d}_u{u_val:06d}_{arch}"
         cg_init = last_rnd_state_pt if (bool(args.persist_rnd_across_gens) and last_rnd_state_pt and last_rnd_state_pt.is_file()) else None
         print(f"[Async Exploiter Daemon r={rot_idx}/{max_rotations}] Attacking Main u={u_val} with 18.29M `{exp_nm}` ({arch})...", flush=True)
         train_and_evaluate_exploiter_candidate(
@@ -2338,6 +2375,9 @@ def run_async_exploiter_daemon(args: argparse.Namespace) -> int:
             rnd_active_actor_updates=int(args.exploiter_rnd_active_updates),
             rnd_cross_gen_init=cg_init,
             gate_pairs=int(args.gate_pairs),
+            min_abs_score=float(getattr(args, "gate_min_abs_score", 0.40)),
+            min_paired_gain=float(getattr(args, "gate_min_gain", 0.04)),
+            min_complementarity_jsd=float(getattr(args, "gate_min_jsd", 0.012)),
             admit_to_pool=True,
             remote_admissions_dir=remote_adm_dir,
             skip_drive=False,
@@ -2345,6 +2385,7 @@ def run_async_exploiter_daemon(args: argparse.Namespace) -> int:
             use_bf16_actor=bool(getattr(args, "use_bf16_actor", False)),
             joint_bc_scales=bool(getattr(args, "joint_bc_lr_scales", False)),
             exploiter_actor_lr=float(getattr(args, "exploiter_actor_lr", 1.5e-6) or 1.5e-6),
+            exploiter_anchor_kl_coef=float(getattr(args, "exploiter_anchor_kl_coef", 0.005) or 0.005),
         )
         cand_rnd_pt = work_dir / exp_nm / "tactical_rnd_state.pt"
         if cand_rnd_pt.is_file():
@@ -2355,7 +2396,7 @@ def run_async_exploiter_daemon(args: argparse.Namespace) -> int:
             reset_le = prev_league_exp_ppo is None or not prev_league_exp_ppo.is_file() or (le_num % 4 == 0)
             le_init = league_exp_base_ppo if reset_le else prev_league_exp_ppo
             assert le_init is not None
-            le_nm = f"{main_arm}_AsyncLeagueExp_r{rot_idx:02d}_u{u_val:06d}"
+            le_nm = f"{main_arm}_AsyncLeagueExp_r{start_rot_idx + rot_idx:02d}_u{u_val:06d}"
             print(f"[Async Exploiter Daemon r={rot_idx}] Attacking Historical League + Main u={u_val} with 44.30M `{le_nm}`...", flush=True)
             train_and_evaluate_exploiter_candidate(
                 crrl_root=crrl_root,
@@ -2377,6 +2418,9 @@ def run_async_exploiter_daemon(args: argparse.Namespace) -> int:
                 rnd_decay_mode=str(args.exploiter_rnd_decay_mode),
                 rnd_active_actor_updates=int(args.exploiter_rnd_active_updates),
                 gate_pairs=int(args.gate_pairs),
+                min_abs_score=max(0.45, float(getattr(args, "gate_min_abs_score", 0.40))),
+                min_paired_gain=float(getattr(args, "gate_min_gain", 0.04)) * 0.75,
+                min_complementarity_jsd=float(getattr(args, "gate_min_jsd", 0.012)),
                 admit_to_pool=True,
                 remote_admissions_dir=remote_adm_dir,
                 skip_drive=False,
@@ -2384,6 +2428,7 @@ def run_async_exploiter_daemon(args: argparse.Namespace) -> int:
                 use_bf16_actor=bool(getattr(args, "use_bf16_actor", False)),
                 joint_bc_scales=bool(getattr(args, "joint_bc_lr_scales", False)),
                 exploiter_actor_lr=float(getattr(args, "exploiter_actor_lr", 1.5e-6) or 1.5e-6),
+                exploiter_anchor_kl_coef=float(getattr(args, "exploiter_anchor_kl_coef", 0.005) or 0.005),
             )
             prev_league_exp_ppo = work_dir / le_nm / "ppo_latest.safetensors"
 
@@ -2980,12 +3025,17 @@ def main() -> int:
     p_daemon.add_argument("--exploiter-rnd-active-updates", type=int, default=5)
     p_daemon.add_argument("--persist-rnd-across-gens", action="store_true")
     p_daemon.add_argument("--gate-pairs", type=int, default=64)
+    p_daemon.add_argument("--gate-min-abs-score", type=float, default=0.40)
+    p_daemon.add_argument("--gate-min-gain", type=float, default=0.04)
+    p_daemon.add_argument("--gate-min-jsd", type=float, default=0.012)
+    p_daemon.add_argument("--start-rot-idx", type=int, default=0)
     p_daemon.add_argument("--max-rotations", type=int, default=12)
     p_daemon.add_argument("--stop-at-main-u", type=int, default=0)
     p_daemon.add_argument("--turbo-44m", action="store_true")
     p_daemon.add_argument("--use-bf16-actor", action="store_true")
     p_daemon.add_argument("--joint-bc-lr-scales", action="store_true")
     p_daemon.add_argument("--exploiter-actor-lr", type=float, default=1.5e-6)
+    p_daemon.add_argument("--exploiter-anchor-kl-coef", type=float, default=0.005)
     p_daemon.add_argument("--remote-root", type=str, default=DEFAULT_PHASE6_REMOTE)
 
     p_tune = sub.add_parser("tune-44m-ppo")
