@@ -2036,11 +2036,19 @@ def _eval_self_history_ladder_cuda(
     n_pairs: int,
 ) -> dict[str, Any]:
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
-    adapter = CrForgeObservationAdapter()
-    cur_mod = load_any_actor(Path(cur_actor_p), device)
+    tmp_env = CrForgeVector(count=1, threads=1, independent=True, decision_ticks=DECISION_TICKS)
+    cur_mod = state_model_from_checkpoint(
+        load_checkpoint(Path(cur_actor_p), map_location="cpu", mmap=True), device=device
+    ).eval()
+    adapter = CrForgeObservationAdapter(
+        tmp_env.vector.schema, vocabulary_size=int(cur_mod.cfg.vocab_size), entity_bucket=0
+    )
+    tmp_env.close()
     out: dict[str, Any] = {}
     for label, opp_p in prev_specs:
-        opp_mod = load_any_actor(Path(opp_p), device)
+        opp_mod = state_model_from_checkpoint(
+            load_checkpoint(Path(opp_p), map_location="cpu", mmap=True), device=device
+        ).eval()
         res = eval_specialist_vs_meta_paired(
             cur_mod,
             opp_mod,
@@ -2407,19 +2415,22 @@ def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
                     if pp.is_file():
                         prev_specs.append((f"vs_prev_{du}u_u{pu}", str(pp)))
             if prev_specs:
-                deck_names_l = list(league_cfg["decks"].keys())
-                all_decks_l = [list(league_cfg["decks"][k]) for k in deck_names_l]
-                all_forms_l = [list(league_cfg.get("slots", {}).get(k, [0] * 8)) for k in deck_names_l]
-                ladder_res = run_in_isolated_cuda_subprocess(
-                    _eval_self_history_ladder_cuda,
-                    str(snap_actor_p),
-                    prev_specs,
-                    all_decks_l,
-                    all_forms_l,
-                    48,
-                )
-                cycle_record["self_history_ladder"] = ladder_res
-                print(f"[{main_arm} Milestone u={expected_target_u}] Self-History Ladder: {json.dumps(ladder_res)}", flush=True)
+                try:
+                    deck_names_l = list(league_cfg["decks"].keys())
+                    all_decks_l = [list(league_cfg["decks"][k]) for k in deck_names_l]
+                    all_forms_l = [list(league_cfg.get("slots", {}).get(k, [0] * 8)) for k in deck_names_l]
+                    ladder_res = run_in_isolated_cuda_subprocess(
+                        _eval_self_history_ladder_cuda,
+                        str(snap_actor_p),
+                        prev_specs,
+                        all_decks_l,
+                        all_forms_l,
+                        48,
+                    )
+                    cycle_record["self_history_ladder"] = ladder_res
+                    print(f"[{main_arm} Milestone u={expected_target_u}] Self-History Ladder: {json.dumps(ladder_res)}", flush=True)
+                except Exception as exc:
+                    print(f"[{main_arm} Milestone u={expected_target_u}] Self-History Ladder warning: {exc}", flush=True)
             guard = evaluate_milestone_guardrail(cycle_record, origin_dev_scores)
             cycle_record["guardrail"] = guard
             if not guard["all_healthy"]:
