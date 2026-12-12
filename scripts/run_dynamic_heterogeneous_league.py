@@ -629,7 +629,12 @@ def summarize_progress_throughput_and_coverage(prog_path: Path) -> dict[str, Any
         vals = [float(r[ck]) for r in upd_rows if r.get(ck) is not None]
         if vals:
             cov_summary[ck] = round(float(np.mean(vals)), 5)
-            cov_summary[f"{ck}_last"] = round(float(vals[-1]), 5)
+            if ck == "rnd_adv_ratio_achieved" and upd_rows[-1].get(ck) is None:
+                cov_summary[f"{ck}_last"] = 0.0
+                all_u_vals = [float(r[ck]) if r.get(ck) is not None else 0.0 for r in upd_rows]
+                cov_summary[f"{ck}_all_updates_mean"] = round(float(np.mean(all_u_vals)), 5)
+            else:
+                cov_summary[f"{ck}_last"] = round(float(vals[-1]), 5)
 
     return {
         "updates": n_u,
@@ -1900,11 +1905,26 @@ def evaluate_six_longrun_entry_gates(
     mean_league_dev = float(np.mean(league_dev_scores)) if league_dev_scores else 0.0
     g6_positive_roi = bool(plain_ppo_dev_score is None or (mean_league_dev >= float(plain_ppo_dev_score) - 0.005))
 
+    main_wall_sec = sum(
+        float((c.get("main_throughput_and_health") or {}).get("total_wall_seconds") or 0.0)
+        for c in cycles
+    )
+    exp_wall_sec = sum(
+        float((e.get("training_throughput_and_coverage") or {}).get("total_wall_seconds") or e.get("wall_seconds") or 0.0)
+        for e in all_exps
+    )
+    main_gpu_h = main_wall_sec / 3600.0
+    exp_gpu_h = exp_wall_sec / 3600.0
+
     return {
         "cycles_completed": n_cyc,
         "total_exploiters_trained": len(all_exps),
         "total_exploiters_admitted": len(admitted_exps),
         "throughput_cv": round(throughput_cv, 4),
+        "main_gpu_hours": round(main_gpu_h, 4),
+        "exploiter_gpu_hours": round(exp_gpu_h, 4),
+        "total_ppo_gpu_hours": round(main_gpu_h + exp_gpu_h, 4),
+        "exploiter_to_main_gpu_ratio": round(exp_gpu_h / max(1e-6, main_gpu_h), 4) if main_gpu_h > 0 else 0.0,
         "mean_league_dev_score": round(mean_league_dev, 4),
         "plain_ppo_dev_score": round(float(plain_ppo_dev_score), 4) if plain_ppo_dev_score is not None else None,
         "gate_1_no_monopoly": g1_no_monopoly,
@@ -1912,6 +1932,7 @@ def evaluate_six_longrun_entry_gates(
         "gate_3_no_dev_degradation": g3_no_sustained_dev_deg,
         "gate_4_policy_and_critic_healthy": g4_stability_ok,
         "gate_5_throughput_and_resume_stable": g5_pipeline_stable,
+        "gate_6_dev_non_inferior": g6_positive_roi,
         "gate_6_compute_roi_justified": g6_positive_roi,
         "ready_for_production_long_run": bool(
             g1_no_monopoly
@@ -1922,6 +1943,126 @@ def evaluate_six_longrun_entry_gates(
             and g6_positive_roi
         ),
     }
+
+
+def evaluate_dynamic_exploiter_pressure_trigger(
+    pool_path: Path,
+    *,
+    cyc: int,
+    arch_offset: int = 0,
+    le_period: int = 2,
+    pressure_trigger_ema: float = 0.70,
+    near_5050_ema_ceiling: float = 0.63,
+    consecutive_skipped_cycles: int = 0,
+    max_skip_cycles: int = 2,
+) -> dict[str, Any]:
+    """Decide dynamically whether existing Exploiters still apply near-50/50 pressure or new Exploiters should spawn.
+
+    When existing admitted Exploiters still hold Main below `near_5050_ema_ceiling` (>= 2 strong active Exploiters
+    and >= 3 competitive Exploiters `< pressure_trigger_ema`), Main continues harvesting their signal without spending
+    GPU time spawning redundant attackers (up to `max_skip_cycles` consecutive skips). Once Main pushes Exploiters
+    above `pressure_trigger_ema` (70%+), we spawn fresh attackers targeting uncovered or conquered archetypes.
+    """
+    exp_entries = []
+    if pool_path.is_file():
+        pool = OpponentPool.load(pool_path)
+        exp_entries = [e for e in pool.entries if bool(e.is_exploiter)]
+
+    emas = [float(e.ema_score) for e in exp_entries]
+    min_ema = min(emas) if emas else 1.0
+    mean_ema = float(np.mean(emas)) if emas else 1.0
+    competitive_exps = [e for e in exp_entries if float(e.ema_score) < pressure_trigger_ema]
+    strong_5050_exps = [e for e in exp_entries if float(e.ema_score) < near_5050_ema_ceiling]
+    competitive_league_exps = [
+        e for e in competitive_exps if str(e.league_role) == "league_exploiter"
+    ]
+
+    best_arch_ema: dict[str, float] = {}
+    for e in exp_entries:
+        if e.archetype and e.archetype in SPECIALIST_ARCHETYPE_ORDER:
+            prev = best_arch_ema.get(e.archetype, 1.0)
+            best_arch_ema[e.archetype] = min(prev, float(e.ema_score))
+
+    covered_comp_archs = {a for a, sc in best_arch_ema.items() if sc < pressure_trigger_ema}
+    ordered_archs = [
+        SPECIALIST_ARCHETYPE_ORDER[(cyc + arch_offset + k) % len(SPECIALIST_ARCHETYPE_ORDER)]
+        for k in range(len(SPECIALIST_ARCHETYPE_ORDER))
+    ]
+    uncovered_archs = [a for a in ordered_archs if a not in covered_comp_archs]
+    if uncovered_archs:
+        selected_arch = uncovered_archs[0]
+    else:
+        selected_arch = max(ordered_archs, key=lambda a: best_arch_ema.get(a, 1.0))
+
+    force_due_to_skip_cap = consecutive_skipped_cycles >= max(0, int(max_skip_cycles))
+    if not exp_entries:
+        train_main_exp = True
+        reason = "no_exploiters_in_pool"
+    elif force_due_to_skip_cap:
+        train_main_exp = True
+        reason = f"reached_max_skip_cycles_{max_skip_cycles}"
+    elif len(strong_5050_exps) >= 2 and len(competitive_exps) >= 3:
+        train_main_exp = False
+        reason = "existing_exploiters_still_near_50_50_pressure"
+    else:
+        train_main_exp = True
+        reason = "main_overcame_existing_pressure_spawning_new_attacker"
+
+    train_league_exp = bool(
+        len(competitive_league_exps) == 0
+        and (((cyc + 1) % max(1, int(le_period)) == 0) or min_ema >= pressure_trigger_ema)
+    )
+
+    return {
+        "train_main_exploiter": bool(train_main_exp),
+        "train_league_exploiter": bool(train_league_exp),
+        "reason": reason,
+        "selected_archetype": selected_arch,
+        "total_exploiters_in_pool": len(exp_entries),
+        "competitive_exploiter_count": len(competitive_exps),
+        "near_5050_exploiter_count": len(strong_5050_exps),
+        "competitive_league_exploiter_count": len(competitive_league_exps),
+        "min_exploiter_learner_ema": round(min_ema, 4),
+        "mean_exploiter_learner_ema": round(mean_ema, 4),
+        "best_learner_ema_by_archetype": {k: round(v, 4) for k, v in best_arch_ema.items()},
+    }
+
+
+def _eval_self_history_ladder_cuda(
+    cur_actor_p: str,
+    prev_specs: list[tuple[str, str]],
+    all_decks: list[list[str]],
+    all_forms: list[list[int]],
+    n_pairs: int,
+) -> dict[str, Any]:
+    device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+    adapter = CrForgeObservationAdapter()
+    cur_mod = load_any_actor(Path(cur_actor_p), device)
+    out: dict[str, Any] = {}
+    for label, opp_p in prev_specs:
+        opp_mod = load_any_actor(Path(opp_p), device)
+        res = eval_specialist_vs_meta_paired(
+            cur_mod,
+            opp_mod,
+            adapter,
+            all_decks,
+            all_forms,
+            all_decks,
+            all_forms,
+            n_pairs=int(n_pairs),
+            seed=20261213,
+            device=device,
+        )
+        out[label] = {
+            "main_score_rate": res["score_rate"],
+            "ci95": res["ci95"],
+            "games": res["games"],
+        }
+        del opp_mod
+    del cur_mod
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return out
 
 
 def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
@@ -2003,6 +2144,7 @@ def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
     completed_cycle_idxs = {int(c["cycle_idx"]) for c in evo_log.get("cycles", [])}
     origin_dev_scores: dict[str, float] = dict(evo_log.get("origin_dev_scores") or {})
     consecutive_dev_warnings = 0
+    consecutive_skipped_exp_cycles = 0
     current_actor_lr: float | None = (
         float(args.main_actor_lr) if getattr(args, "main_actor_lr", None) is not None else None
     )
@@ -2010,6 +2152,10 @@ def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
     use_bf16 = bool(getattr(args, "use_bf16_actor", False))
     use_joint_scales = bool(getattr(args, "joint_bc_lr_scales", False))
     exp_actor_lr = float(getattr(args, "exploiter_actor_lr", 1.5e-6) or 1.5e-6)
+    use_dyn_trigger = bool(getattr(args, "dynamic_exploiter_trigger", False))
+    pressure_ema_thresh = float(getattr(args, "pressure_trigger_learner_ema", 0.70) or 0.70)
+    max_skip_cycles = int(getattr(args, "pressure_max_skip_cycles", 2) or 0)
+    upgrade_micro_44m = bool(getattr(args, "upgrade_micro_exploiters_to_44m", False))
 
     for cyc in range(num_cycles):
         target_delta_from_origin = (cyc + 1) * cycle_u
@@ -2091,61 +2237,92 @@ def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
         if rotation_mode != "plain_ppo_control" and not bool(args.external_exploiters_only):
             arch_off = int(getattr(args, "exploiter_arch_offset", 0) or 0)
             exp_kl_c = float(getattr(args, "exploiter_anchor_kl_coef", 0.005) or 0.005)
-            arch = SPECIALIST_ARCHETYPE_ORDER[(cyc + arch_off) % len(SPECIALIST_ARCHETYPE_ORDER)]
-            if rotation_mode == "inherit_all" and prev_main_exp_ppo is not None and prev_main_exp_ppo.is_file():
-                m_exp_init = prev_main_exp_ppo
-            else:
-                # Both `reset_all` and `hybrid_alphastar` reset `Main Exploiter` from specialist/distilled 18.3M base!
-                m_exp_init = small_base_ppo
-
-            m_exp_name = f"{main_arm}_MainExp_c{cyc+1:02d}_{arch}"
-            print(f"[{main_arm} Cycle {cyc+1}] Training 18.29M Main Exploiter `{m_exp_name}` ({arch})...", flush=True)
-            cg_init = last_rnd_state_pt if (bool(args.persist_rnd_across_gens) and last_rnd_state_pt and last_rnd_state_pt.is_file()) else None
-            m_gate = train_and_evaluate_exploiter_candidate(
-                crrl_root=crrl_root,
-                work_dir=work_dir,
-                remote_root=remote_root,
-                exploiter_name=m_exp_name,
-                exploiter_init_ppo=m_exp_init,
-                target_main_actor=snap_actor_p,
-                target_main_u=expected_target_u,
-                league_role="main_exploiter",
-                archetype=arch,
-                league_cfg=league_cfg,
-                ref_boards_p=ref_boards_p,
-                main_pool_path=main_pool_p,
-                historical_curriculum_actor=hist_u2080,
-                exploiter_updates=int(args.exploiter_updates),
-                warmup_delta=2,
-                rnd_adv_ratio=float(args.exploiter_rnd_ratio),
-                rnd_decay_mode=str(args.exploiter_rnd_decay_mode),
-                rnd_active_actor_updates=int(args.exploiter_rnd_active_updates),
-                rnd_end_ratio=0.0,
-                rnd_cross_gen_init=cg_init,
-                gate_pairs=int(args.gate_pairs),
-                min_abs_score=float(args.gate_min_abs_score),
-                min_paired_gain=float(args.gate_min_gain),
-                min_complementarity_jsd=float(args.gate_min_jsd),
-                admit_to_pool=True,
-                remote_admissions_dir=remote_adm_dir,
-                skip_drive=bool(args.skip_drive),
-                turbo_44m=use_turbo,
-                use_bf16_actor=use_bf16,
-                joint_bc_scales=use_joint_scales,
-                exploiter_actor_lr=exp_actor_lr,
-                exploiter_anchor_kl_coef=exp_kl_c,
-            )
-            cycle_record["exploiters_trained"].append(m_gate)
-            prev_main_exp_ppo = work_dir / m_exp_name / "ppo_latest.safetensors"
-            cand_rnd_pt = work_dir / m_exp_name / "tactical_rnd_state.pt"
-            if cand_rnd_pt.is_file():
-                last_rnd_state_pt = cand_rnd_pt
-
-            # Train `44.30M` `League Exploiter` on scheduled cycles (every `league_exploiter_period` cycles)
             le_period = max(1, int(args.league_exploiter_period))
-            if (cyc + 1) % le_period == 0:
-                # AlphaStar Hybrid: League Exploiter inherits previous weights 75%+ of the time (periodic reset every 4 LE cycles)
-                le_cycle_num = (cyc + 1) // le_period
+
+            if use_dyn_trigger:
+                trig = evaluate_dynamic_exploiter_pressure_trigger(
+                    main_pool_p,
+                    cyc=cyc,
+                    arch_offset=arch_off,
+                    le_period=le_period,
+                    pressure_trigger_ema=pressure_ema_thresh,
+                    consecutive_skipped_cycles=consecutive_skipped_exp_cycles,
+                    max_skip_cycles=max_skip_cycles,
+                )
+                cycle_record["dynamic_pressure_trigger"] = trig
+                print(f"[{main_arm} Cycle {cyc+1}] Dynamic Exploiter Pressure Trigger: {json.dumps(trig)}", flush=True)
+                do_main_exp = bool(trig["train_main_exploiter"])
+                do_league_exp = bool(trig["train_league_exploiter"])
+                arch = str(trig["selected_archetype"])
+            else:
+                do_main_exp = True
+                do_league_exp = ((cyc + 1) % le_period == 0)
+                arch = SPECIALIST_ARCHETYPE_ORDER[(cyc + arch_off) % len(SPECIALIST_ARCHETYPE_ORDER)]
+
+            if do_main_exp:
+                consecutive_skipped_exp_cycles = 0
+                if rotation_mode == "inherit_all" and prev_main_exp_ppo is not None and prev_main_exp_ppo.is_file():
+                    m_exp_init = prev_main_exp_ppo
+                    m_tier_label = "inherited"
+                elif upgrade_micro_44m and arch in ("fast_cycle", "control_siege"):
+                    m_exp_init = league_exp_base_ppo
+                    m_tier_label = "44.30M-upgraded"
+                else:
+                    m_exp_init = small_base_ppo
+                    m_tier_label = "18.29M"
+
+                m_exp_name = f"{main_arm}_MainExp_c{cyc+1:02d}_{arch}"
+                print(f"[{main_arm} Cycle {cyc+1}] Training {m_tier_label} Main Exploiter `{m_exp_name}` ({arch})...", flush=True)
+                cg_init = last_rnd_state_pt if (bool(args.persist_rnd_across_gens) and last_rnd_state_pt and last_rnd_state_pt.is_file()) else None
+                m_gate = train_and_evaluate_exploiter_candidate(
+                    crrl_root=crrl_root,
+                    work_dir=work_dir,
+                    remote_root=remote_root,
+                    exploiter_name=m_exp_name,
+                    exploiter_init_ppo=m_exp_init,
+                    target_main_actor=snap_actor_p,
+                    target_main_u=expected_target_u,
+                    league_role="main_exploiter",
+                    archetype=arch,
+                    league_cfg=league_cfg,
+                    ref_boards_p=ref_boards_p,
+                    main_pool_path=main_pool_p,
+                    historical_curriculum_actor=hist_u2080,
+                    exploiter_updates=int(args.exploiter_updates),
+                    warmup_delta=2,
+                    rnd_adv_ratio=float(args.exploiter_rnd_ratio),
+                    rnd_decay_mode=str(args.exploiter_rnd_decay_mode),
+                    rnd_active_actor_updates=int(args.exploiter_rnd_active_updates),
+                    rnd_end_ratio=0.0,
+                    rnd_cross_gen_init=cg_init,
+                    gate_pairs=int(args.gate_pairs),
+                    min_abs_score=float(args.gate_min_abs_score),
+                    min_paired_gain=float(args.gate_min_gain),
+                    min_complementarity_jsd=float(args.gate_min_jsd),
+                    admit_to_pool=True,
+                    remote_admissions_dir=remote_adm_dir,
+                    skip_drive=bool(args.skip_drive),
+                    turbo_44m=use_turbo,
+                    use_bf16_actor=use_bf16,
+                    joint_bc_scales=use_joint_scales,
+                    exploiter_actor_lr=exp_actor_lr,
+                    exploiter_anchor_kl_coef=exp_kl_c,
+                )
+                cycle_record["exploiters_trained"].append(m_gate)
+                prev_main_exp_ppo = work_dir / m_exp_name / "ppo_latest.safetensors"
+                cand_rnd_pt = work_dir / m_exp_name / "tactical_rnd_state.pt"
+                if cand_rnd_pt.is_file():
+                    last_rnd_state_pt = cand_rnd_pt
+            else:
+                consecutive_skipped_exp_cycles += 1
+                print(
+                    f"[{main_arm} Cycle {cyc+1}] Skipping Main Exploiter spawn (consecutive_skips={consecutive_skipped_exp_cycles}); "
+                    "existing pool Exploiters still apply near-50/50 pressure!",
+                    flush=True,
+                )
+
+            if do_league_exp:
+                le_cycle_num = max(1, (cyc + 1) // le_period)
                 should_reset_le = (
                     rotation_mode == "reset_all"
                     or prev_league_exp_ppo is None
@@ -2218,8 +2395,31 @@ def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
                 evo_log["origin_dev_scores"] = origin_dev_scores
             cycle_record["probe"] = dev_eval["probes"].get(f"{main_arm}_u{expected_target_u}")
             cycle_record["fixed_pool_512g_score"] = (
-                dev_eval["fixed_pool_512g"].get(f"{main_arm}_u{expected_target_u}", {}).get("overall_score")
+                dev_eval["fixed_pool_512g"].get(f"{main_arm}_u{expected_target_u}", {}).get("overall_score_rate")
+                or dev_eval["fixed_pool_512g"].get(f"{main_arm}_u{expected_target_u}", {}).get("overall_score")
             )
+            # Self-history progression benchmark (vs origin_u, u-64, u-32)
+            prev_specs: list[tuple[str, str]] = [(f"vs_origin_u{base_u}", str(init_main_actor))]
+            for du in (64, 32):
+                pu = expected_target_u - du
+                if pu > base_u:
+                    pp = main_dir / f"actor_u{pu:06d}.safetensors"
+                    if pp.is_file():
+                        prev_specs.append((f"vs_prev_{du}u_u{pu}", str(pp)))
+            if prev_specs:
+                deck_names_l = list(league_cfg["decks"].keys())
+                all_decks_l = [list(league_cfg["decks"][k]) for k in deck_names_l]
+                all_forms_l = [list(league_cfg.get("slots", {}).get(k, [0] * 8)) for k in deck_names_l]
+                ladder_res = run_in_isolated_cuda_subprocess(
+                    _eval_self_history_ladder_cuda,
+                    str(snap_actor_p),
+                    prev_specs,
+                    all_decks_l,
+                    all_forms_l,
+                    48,
+                )
+                cycle_record["self_history_ladder"] = ladder_res
+                print(f"[{main_arm} Milestone u={expected_target_u}] Self-History Ladder: {json.dumps(ladder_res)}", flush=True)
             guard = evaluate_milestone_guardrail(cycle_record, origin_dev_scores)
             cycle_record["guardrail"] = guard
             if not guard["all_healthy"]:
@@ -3025,6 +3225,10 @@ def main() -> int:
     p_dyn.add_argument("--exploiter-actor-lr", type=float, default=1.5e-6)
     p_dyn.add_argument("--exploiter-anchor-kl-coef", type=float, default=0.005)
     p_dyn.add_argument("--exploiter-arch-offset", type=int, default=0)
+    p_dyn.add_argument("--dynamic-exploiter-trigger", action="store_true")
+    p_dyn.add_argument("--pressure-trigger-learner-ema", type=float, default=0.70)
+    p_dyn.add_argument("--pressure-max-skip-cycles", type=int, default=2)
+    p_dyn.add_argument("--upgrade-micro-exploiters-to-44m", action="store_true")
     p_dyn.add_argument("--remote-root", type=str, default=DEFAULT_PHASE6_REMOTE)
     p_dyn.add_argument("--skip-drive", action="store_true")
 

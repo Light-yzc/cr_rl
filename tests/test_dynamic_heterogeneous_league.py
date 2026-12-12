@@ -568,4 +568,53 @@ def test_44m_turbo_flags_graft_normalization_and_hp_selection():
     assert sel["winner"]["joint_bc_lr_scales"] is True
 
 
+def test_dynamic_pressure_trigger_and_rnd_step_off_summary():
+    import json
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import run_dynamic_heterogeneous_league as dhl
+
+    with tempfile.TemporaryDirectory() as td:
+        pool_p = Path(td) / "opponent_pool.json"
+        pool = OpponentPool(max_entries=16)
+        # 3 competitive Exploiters (<0.70), 2 near 50/50 (<0.63), including 1 active League Exploiter (0.453)
+        pool.add(OpponentEntry(policy_id=1, checkpoint="op1.safetensors", generation=6, ema_score=0.54, is_exploiter=True, league_role="main_exploiter", archetype="heavy_beatdown"))
+        pool.add(OpponentEntry(policy_id=2, checkpoint="op2.safetensors", generation=22, ema_score=0.74, is_exploiter=True, league_role="main_exploiter", archetype="air_assault"))
+        pool.add(OpponentEntry(policy_id=3, checkpoint="op3.safetensors", generation=38, ema_score=0.453, is_exploiter=True, league_role="league_exploiter", archetype="all_meta"))
+        pool.add(OpponentEntry(policy_id=4, checkpoint="op4.safetensors", generation=54, ema_score=0.565, is_exploiter=True, league_role="main_exploiter", archetype="macro_collector"))
+        pool.save(pool_p)
+
+        # Case 1: Strong existing near-50/50 pressure -> skip spawning new Exploiter!
+        t1 = dhl.evaluate_dynamic_exploiter_pressure_trigger(pool_p, cyc=1, consecutive_skipped_cycles=0, max_skip_cycles=2)
+        assert t1["train_main_exploiter"] is False
+        assert t1["train_league_exploiter"] is False
+        assert t1["reason"] == "existing_exploiters_still_near_50_50_pressure"
+
+        # Case 2: Reached max_skip_cycles -> triggers and picks an uncovered/conquered archetype (NOT heavy_beatdown or macro_collector!)
+        t2 = dhl.evaluate_dynamic_exploiter_pressure_trigger(pool_p, cyc=1, consecutive_skipped_cycles=2, max_skip_cycles=2)
+        assert t2["train_main_exploiter"] is True
+        assert t2["selected_archetype"] in ("fast_cycle", "air_assault", "control_siege")
+
+        # Case 3: Main pushes existing Exploiters >= 0.72 -> triggers BOTH Main Exploiter and League Exploiter!
+        for e in pool.entries:
+            e.ema_score = 0.76
+        pool.save(pool_p)
+        t3 = dhl.evaluate_dynamic_exploiter_pressure_trigger(pool_p, cyc=1, consecutive_skipped_cycles=0, max_skip_cycles=2)
+        assert t3["train_main_exploiter"] is True
+        assert t3["train_league_exploiter"] is True
+
+        # Verify RND step_off summary records 0.0 for rnd_adv_ratio_achieved_last when final updates turn RND off
+        prog_p = Path(td) / "progress.jsonl"
+        rows = [
+            {"phase": "state_ppo", "update": 1, "sec": 10.0, "valid_learner_samples": 1000, "tactical_rnd": {"rnd_adv_ratio_achieved": 0.04}},
+            {"phase": "state_ppo", "update": 2, "sec": 10.0, "valid_learner_samples": 1000, "tactical_rnd": {"rnd_adv_ratio_achieved": 0.04}},
+            {"phase": "state_ppo", "update": 3, "sec": 10.0, "valid_learner_samples": 1000, "tactical_rnd": {}},
+        ]
+        prog_p.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+        summ = dhl.summarize_progress_throughput_and_coverage(prog_p)
+        assert summ["tactical_coverage"]["rnd_adv_ratio_achieved_last"] == 0.0
+        assert abs(summ["tactical_coverage"]["rnd_adv_ratio_achieved_all_updates_mean"] - (0.08 / 3.0)) < 1e-4
+
+
+
 
