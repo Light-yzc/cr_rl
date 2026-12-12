@@ -1195,6 +1195,19 @@ def train_and_evaluate_exploiter_candidate(
     exploiter_anchor_kl_coef: float = 0.005,
 ) -> dict[str, Any]:
     """Train a `Main Exploiter` (18.29M specialist) or `League Exploiter` (44.30M PFSP generalist) and run Pure-External 3-Criteria Gate."""
+    existing_rep_p = work_dir / f"exploiter_gate_{exploiter_name}.json"
+    if existing_rep_p.is_file() and existing_rep_p.stat().st_size > 200:
+        cached_gate = json.loads(existing_rep_p.read_text(encoding="utf-8"))
+        was_adm = bool((cached_gate.get("three_criteria_gate") or {}).get("admitted"))
+        adm_fn = str(cached_gate.get("admitted_checkpoint_name") or "")
+        if (not was_adm) or (
+            main_pool_path is not None
+            and adm_fn
+            and (main_pool_path.parent / "opponents" / adm_fn).is_file()
+        ):
+            print(f"[Exploiter Resume] Reusing completed gate report {existing_rep_p.name} (admitted={was_adm})", flush=True)
+            return cached_gate
+
     t0 = time.perf_counter()
     spec_decks = resolve_archetype_decks(league_cfg, archetype)
     deck_names = list(league_cfg["decks"].keys())
@@ -1780,12 +1793,16 @@ def evaluate_dev_generalization_suite(
     Runs inside an isolated spawned CUDA worker so the parent orchestrator keeps 0 MiB VRAM.
     STRICT RULE: NEVER touches `human_blind_holdout_v4_8tick`!
     """
+    out_p = work_dir / out_json_name
+    if out_p.is_file() and out_p.stat().st_size > 500:
+        print(f"[Dev Eval Resume] Reusing completed milestone dev eval {out_p.name}", flush=True)
+        return json.loads(out_p.read_text(encoding="utf-8"))
+
     valid_cands_strs = [(nm, str(p)) for nm, p in candidates if p.is_file()]
     suite_out = run_in_isolated_cuda_subprocess(
         _eval_dev_suite_cuda, str(crrl_root), valid_cands_strs, bool(include_blind_v3_ref)
     )
 
-    out_p = work_dir / out_json_name
     out_p.write_text(json.dumps(suite_out, indent=2) + "\n", encoding="utf-8")
     if remote_root and not skip_drive:
         abl.rclone_upload_verified(out_p, f"{remote_root.rstrip('/')}/{out_json_name}", manifest_path=work_dir / "drive_manifest.json")
