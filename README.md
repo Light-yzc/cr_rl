@@ -6,7 +6,7 @@ An end-to-end, multi-deck Clash Royale reinforcement learning system spanning **
 
 ---
 
-## Verified Milestones & Benchmark Summary (2026-12-13)
+## Verified Milestones & Benchmark Summary (2026-12-14)
 
 ### 1. Massive Direct Human BC Saturation (`0 / 612` Holdout Overlap)
 Trained on `778` Zstd-compressed direct state-action tensor shards (`364,881` quality-filtered 1v1 human matches, `crrl-model-direct-bc-v2`, verified zero overlap against all `612` games across `v1/v2/v3/v4` evaluation suites) until true validation-loss plateau:
@@ -18,25 +18,39 @@ Trained on `778` Zstd-compressed direct state-action tensor shards (`364,881` qu
 | **`Saturated_18M_BC`** (specialist Exploiter base) | **`18.29M`** | `2L×128d` Entity + `4L×384w` Temporal | `4.02` epochs (`1.44B` frames) | **`2.9376`** | **`70.46%`** `[67.43%, 73.49%]` | **`74.61%`** |
 | **`Saturated_44M_BC`** (production Main base) | **`44.30M`** | `4L×256d` Entity + `6L×640w` Temporal | `3.78` epochs (`1.36B` frames) | **`2.8831`** | **`77.93%`** `[75.10%, 80.81%]` (`+17.58pp` vs `187M u2080`) | **`80.02%`** |
 
-### 2. 44.30M 3-Role Dynamic Heterogeneous League & PPO (`u=6 → u=70 → u=262+`)
-Starting from `Saturated_44M_BC` + aligned `184.4M` **`E4` 4-head MSE Independent Critic** (`GAE λ = 0.995`, online calibration slope `0.928–0.935`), `anchor_kl_coef = 0.025`, and `20%–35%` Human/Live Replay-Start takeovers:
+### 2. 44.30M 3-Role Dynamic Heterogeneous League & Long-Run PPO (`u=6 → u=70 → u=454 / u=486`)
+Starting from `Saturated_44M_BC` + aligned `184.4M` **`E4` 4-head MSE Independent Critic** (`GAE λ = 0.995`, online calibration slope `0.928–0.935`), `anchor_kl_coef = 0.025`, calibrated `8-tick` (`0.4–0.8 s`) deployment action-delay simulation, and `20%–35%` Human/Live Replay-Start takeovers (`125.2M` effective learner samples / `217k` league episodes through Cycle 13 `u=486`):
 
-- **Monotonic Multi-Suite Gains (`u=6 → u=38 → u=70`)**:
-  - **`FixedPool-4` (`512` paired games)**: `84.47% → 90.92% → 94.34%` (`98.44%` with zero losses vs `Human_BC`, `93.36%` vs `187M u2080`).
-  - **4 Development Human Takeover Suites** (`val_58g` / `heldout_v1_59g` / `blind_v2_dev_64g` / `blind_v3_hist_ref_128g`): climb monotonically to **`88.18%` / `88.18%` / `86.52%` / `85.99%`** (`+9.47pp` to `+11.96pp` over `u=6`, `P(>0) = 1.000` on all four).
-  - **Single-Shot Locked `Blind Holdout v4` (`128` games)**: **`86.82%`** (`DYN_LEAGUE_u70`, unseen decks **`89.27%`**) and **`87.74%`** (`PLAIN_PPO_u70`, unseen decks **`89.89%`**), `+8.89pp` to `+9.81pp` above `Saturated_44M_BC` (`P = 1.000`).
-- **Heterogeneous Exploiter Pressure & Non-Transitive Cycle Closure**:
-  - `18.29M` archetype-bound **Main Exploiters** (`heavy_beatdown`, `air_assault`, `macro_collector`, `fast_cycle`, `control_siege`) and `44.30M` **League Exploiters** train with short high-plasticity bursts (`12–14u`, `lr = 1.5e-5`, `anchor_kl = 0.0015`, early `4%` Tactical RND step-off) and enter the PFSP opponent pool (`max_single_exploiter_share = 0.50`, `99.91%` specialist-deck compliance) only after passing pure win-rate CRN admission gates.
-  - Across the **`11 × 11` Cross-Payoff Matrix (`10,560` symmetric games)**, every admitted Exploiter initially beat its target Main snapshot (`51.56%–64.58%`), and **`DYN_LEAGUE_u70` subsequently countered all four (`54.69%–71.88%` Main win rate)**.
+| League Milestone | `FixedPool-4` (`512g` Paired) | `val_58g` Takeover | `heldout_v1_59g` | `blind_v2_dev_64g` | `blind_v3_hist_ref_128g` | Unseen Human Decks (`4`-Suite Range) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `u=6` (`Saturated_44M_BC` init) | `84.47%` | `78.71%` | `76.22%` | `75.88%` | `75.15%` | `76.4% – 80.0%` |
+| `u=70` (64u League entry gate; `Blind v4` = **`86.82%`**) | `94.34%` | `88.18%` | `88.18%` | `86.52%` | `86.04%` | `86.5% – 89.3%` (`Blind v4`: **`89.27%`**) |
+| `u=262` (Cycle 6 long-run) | `96.58%` | `90.14%` | `89.84%` | `90.92%` | `89.40%` | `89.20% – 91.79%` |
+| `u=390` (Cycle 10, post `0.4–0.8s` delay alignment) | `97.75%` | `91.02%` | `92.29%` | `90.43%` | `90.48%` | `89.94% – 92.28%` |
+| **`u=454` (Cycle 12 milestone eval)** | **`99.41%`** (`100%` vs `Human_BC`, `99.22%` / `0L` vs `187M u2080`) | **`96.00%`** | **`95.61%`** | **`93.46%`** | **`93.31%`** | **`93.34% – 97.25%`** |
+
+- **Self-History Ladder Progression (`u=454`, `3 × 96` symmetric games)**:
+  - **`84.38%`** `[78.12%, 90.62%]` vs `u=70` origin, **`72.92%`** `[64.58%, 80.74%]` vs `u=390` (`-64u`), and **`63.02%`** `[53.12%, 72.40%]` vs `u=422` (`-32u`), confirming sustained transitive improvement rather than cyclic drift.
+- **Pressure-Triggered `18.29M → 44.30M` Heterogeneous Exploiter Spawning**:
+  - Early cycles (`u=6 → u=70`) validated non-transitive cycle closure across an **`11 × 11` Cross-Payoff Matrix (`10,560` symmetric games)** (`18.29M` archetype Main Exploiters & `44.30M` League Exploiters initially beat target Main at `51.56%–64.58%`, then `DYN_LEAGUE_u70` countered all four at `54.69%–71.88%`).
+  - Late-stage cycles (`u=390 → u=486`) upgrade micro-archetype Main Exploiters to **`44.30M`** with `< 32%` difficulty curriculum bridging and `22u` Tactical RND step-off, dynamically admitting `MainExp_c11_heavy_beatdown` (vs `u=422`), `MainExp_c12_air_assault` (vs `u=454`), and `MainExp_c13_control_siege` (`+26.6pp` vs `u=486`) while keeping PFSP monopoly-free (`max_single_exploiter_subpool_share = 34.22%`, `98.99%` specialist-deck compliance).
 - **Blackwell `G4` (`RTX PRO 6000 96 GiB`, `48` vCPU) Throughput**:
-  - `Turbo_TF32` + sparse PLAY-only placement decoding achieves **`2,750–3,125` valid learner samples/s** (`~93–105 s/update`, `2.08×` faster than legacy `187M` training).
+  - `Turbo_TF32` + sparse PLAY-only placement decoding sustains **`2,600–3,125` valid learner samples/s** (`~93–115 s/update` as league pool grows, `2.08×` faster than legacy `187M` training).
 
-### 3. Real-Time Sim2Real Live Deployment (`actor_u000262.safetensors`, 2026-12-13)
-Evaluated live on a private-server Android client (`127.0.0.1:16417`, `pure_factorized_sample`, `head_temperature=1.0`, `tile_temperature=0.0`, single-load CUDA Graph inference `12–32 ms`, read-only memory snapshot `~11 ms`, persistent native touch transport):
-- **Live Match Record**: **`21` consecutive completed matches → `18W - 3L - 0D` (`85.71%` win rate)**, zero disconnects/aborts.
-- **Crown Differential**: **`42 : 11` crowns** (`+31` net, **`+1.48` net crowns/match**, **`9` three-crown victories**), **`98.4%`** server play confirmation rate (`362 / 368` proposals confirmed).
-- **Multi-Card Spatial Planning**: Balanced deployment depth (`35.6%` backline `row 0..5` investments & corner Elixir Collectors, `19.8%` mid-board `row 6..11` defense, `31.5%` bridge `row 12..15` front-tank Giant combos ahead of backline Sparky, `13.0%` river-crossing `row 16..31` Rage/pressure).
-- **Zero-Downtime Live Flywheel**: Completed live sessions (`live_loss` "真机错题本" + `live_win`) reconstruct into dual-seat 8-tick CrForge `ReplayStartPool` shards ([scripts/build_live_replay_starts.py](scripts/build_live_replay_starts.py)) and hot-reload into cloud league training (`live_prob = 35%`).
+### 3. Real-Time Sim2Real Live Deployment & Flywheel (`213+` Live Matches, 2026-12-13 / 2026-12-14)
+Evaluated continuously on a private-server Android client (`MuMu 12`, `9:16` proportional touch scaling `900x1600 → 540x960`, `pure_factorized_sample`, `head_temperature=1.0`, `tile_temperature=0.0`, `enable_abilities=true`, single-load CUDA Graph inference `5–32 ms`, read-only memory snapshot `~11–24 ms`, persistent native touch transport):
+
+| Live Checkpoint | Completed Matches | Win–Loss Record | Live Win Rate | Crown Score (Net) | Key Sim2Real Notes |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| `actor_u000262.safetensors` | `68` | `54W - 14L` | `79.41%` | `124 : 39` (`+85`) | Baseline closed-loop live rollout & initial `live_loss` flywheel feed |
+| `actor_u000358.safetensors` | `29` | `19W - 10L` | `65.52%` | `48 : 24` (`+24`) | Pre-`action_delay` unit fix; enabled live Hero Giant ability (`72.7%` WR over final `11g`) |
+| **`actor_u000390.safetensors`** | **`37`** | **`32W - 5L`** | **`86.49%`** | **`69 : 22` (`+47`)** | Post `0.4–0.8s` `8-tick` delay alignment + first live flywheel shards ingested |
+| **`actor_u000422.safetensors`** | **`65`** | **`52W - 13L`** | **`80.00%`** | **`127 : 34` (`+93`)** | Sustained `3.5h` unattended high-trophy climb (`+1.43` net crowns/game, `3.74:1` crown ratio) |
+| **`actor_u000486.safetensors`** | **`14+`** *(active)* | **`12W - 2L`** | **`85.71%`** | **`26 : 8` (`+18`)** | Cycle 13 Main checkpoint currently running unattended overnight |
+| **Cumulative Total** | **`213`** | **`169W - 44L`** | **`79.34%`** | **`394 : 127` (`+267`)** | Continuous climb across multiple Trophy Road arenas, zero mid-battle crashes |
+
+- **Champion / Hero Active Ability Execution**: Verified live Hero Giant active skill (`action 2305`) gating from native memory (`state == 2` at `≥ 2.0` elixir) with proportional 9:16 coordinate scaling and server-side state/charge confirmation (`state: 2 → 7, charges: 1 → 0`).
+- **Unattended 24/7 Flywheel Loop**: Automatic Trophy Road milestone dismissal, dynamic local loopback ADB port matching (`127.0.0.1:*`), pre-surrender active-prefix salvaging ([scripts/build_live_replay_starts.py](scripts/build_live_replay_starts.py)), and 25-minute incremental trajectory syncing into cloud `ReplayStartPool` (`live_prob = 35%`).
 
 ---
 
@@ -105,14 +119,16 @@ Ensure `%USERPROFILE%\.crforge\tables\16.635.3` exists and MuMu 12 (`9:16` portr
 
 ```powershell
 # Persistent single-load GPU mode (-Matches 0 = unlimited battles, <0.1s inter-battle reset):
+# Note: Model weights (.safetensors) are stored out-of-tree and intentionally excluded from Git.
 .\scripts\start_nulls_policy.ps1 `
-  -Checkpoint "F:\IDM Download\actor_u000262.safetensors" `
+  -Checkpoint "F:\IDM Download\actor_u000486.safetensors" `
   -AdbExecutable "E:\Program Files\Netease\MuMu\nx_main\adb.exe" `
-  -Serial 127.0.0.1:16416 `
+  -Serial 127.0.0.1:16417 `
   -SelectionMode pure_factorized_sample `
   -TileTemperature 0.0 `
   -HeadTemperature 1.0 `
   -ReserveToWait `
+  -EnableAbilities `
   -AutoBattle `
   -NoResultPrompt `
   -Matches 0
@@ -153,6 +169,6 @@ uv run pytest
 
 ## Engineering & Safety Boundaries
 
-- **Zero Binary Bloat / Leak Policy**: Model weights (`.safetensors` / `.pt`), replay datasets, credentials, and local `artifacts/` recordings are strictly excluded from Git.
+- **Zero Binary Bloat / Weight Exclusion Policy**: Model weights (`*.safetensors` / `*.pt` / `*.ckpt`), replay datasets (`datasets/`), credentials, and local `artifacts/` recordings are strictly git-ignored and stored out-of-tree / in external cloud storage so the Git repository remains pure code and lightweight benchmark metadata.
 - **Strict Holdout Isolation**: Locked evaluation sets (`Blind Holdout v3` / `v4`) are hash-audited (`0 / 612` overlap) against all BC and Replay-Start training shards.
 - **Read-Only Live Client Boundary**: The private-server live harness reads process memory strictly read-only and dispatches standard Android screen taps on an explicitly calibrated emulator; it never writes game memory, injects code, or interacts with official production servers.

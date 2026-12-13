@@ -64,6 +64,18 @@ NULLS_OOD_ALIASES: dict[str, str] = {
 }
 
 
+def _serial_matches_calibration(profile_serial: str | None, active_serial: str) -> bool:
+    if not profile_serial or not active_serial:
+        return False
+    if profile_serial == active_serial:
+        return True
+    p_host, p_sep, p_port = str(profile_serial).partition(':')
+    a_host, a_sep, a_port = str(active_serial).partition(':')
+    if p_sep and a_sep and p_host in ('127.0.0.1', 'localhost') and a_host in ('127.0.0.1', 'localhost'):
+        return p_port.isdigit() and a_port.isdigit()
+    return False
+
+
 def parse_args(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--serial',default='127.0.0.1:16416')
@@ -111,7 +123,8 @@ def parse_args(argv=None):
     if a.enable_abilities is None:
         profile = (json.loads(a.ability_calibration.read_text(encoding='utf-8'))
                    if a.ability_calibration.is_file() else {})
-        a.enable_abilities = bool(profile.get('validated') and profile.get('serial') == a.serial
+        a.enable_abilities = bool(profile.get('validated')
+                                  and _serial_matches_calibration(profile.get('serial'), a.serial)
                                   and profile.get('size') == [900, 1600])
     if a.action_mode is not None:
         a.selection_mode = a.action_mode
@@ -179,7 +192,7 @@ class PolicyRuntime:
         warm_mask[:, 0] = True
         warm_obs = np.zeros((1, SchemaV4.SEAT_INTS), dtype=np.int32)
         infer.evaluate(warm_obs, warm_mask, compute_value=False)
-        warm_mask[:, 1:SchemaV4.FIRST_ABILITY] = True
+        warm_mask[:, 1:] = True
         infer.evaluate(warm_obs, warm_mask, compute_value=False)
         rows = warm_obs[0, SchemaV4.HEADER_INTS:].reshape(SchemaV4.MAX_ENTITIES, SchemaV4.ENTITY_INTS)
         for count in (6, 16, 32, 48, 64, 96):
@@ -285,7 +298,8 @@ def run_battle(a, runtime, resources):
     if a.enable_abilities:
         profile=json.loads(a.ability_calibration.read_text(encoding='utf-8'))
         ref_size = profile.get('size') or [900, 1600]
-        if not profile.get('validated') or len(ref_size)!=2 or profile.get('serial')!=a.serial:
+        if (not profile.get('validated') or len(ref_size)!=2
+                or not _serial_matches_calibration(profile.get('serial'), a.serial)):
             raise ValueError('Validated ability calibration for this device is required')
         ax, ay = screen_w / float(ref_size[0]), screen_h / float(ref_size[1])
         ability_points=tuple((p[0]*ax, p[1]*ay) if p is not None else None for p in profile['points'])
@@ -733,18 +747,31 @@ def main():
         tag = f'{match_idx}/{total}' if total > 0 else f'{match_idx}/unlimited'
         print(f'Match {tag} | Log directory: {run_dir}', flush=True)
         post_battle_nav_err = None
+        pre_battle_nav_err = None
         try:
             run_logged_battle(match_args, runtime=runtime)
         except RuntimeError as nav_exc:
-            if args.auto_battle and (run_dir / 'result.json').is_file() and recoveries < 4:
-                post_battle_nav_err = nav_exc
+            if args.auto_battle and recoveries < 4:
+                if (run_dir / 'result.json').is_file():
+                    post_battle_nav_err = nav_exc
+                else:
+                    mf_chk = json.loads((run_dir / 'manifest.json').read_text(encoding='utf-8')) if (run_dir / 'manifest.json').is_file() else {}
+                    if int(mf_chk.get('frames', 0) or 0) == 0:
+                        pre_battle_nav_err = nav_exc
+                    else:
+                        raise
             else:
                 raise
         manifest_path = run_dir / 'manifest.json'
-        if not manifest_path.is_file() and post_battle_nav_err is None:
+        if not manifest_path.is_file() and post_battle_nav_err is None and pre_battle_nav_err is None:
             break
         mf = json.loads(manifest_path.read_text(encoding='utf-8')) if manifest_path.is_file() else {}
-        stop_reason = 'post_battle_nav_failed' if post_battle_nav_err is not None else mf.get('stop_reason')
+        if post_battle_nav_err is not None:
+            stop_reason = 'post_battle_nav_failed'
+        elif pre_battle_nav_err is not None:
+            stop_reason = 'pre_battle_nav_failed'
+        else:
+            stop_reason = mf.get('stop_reason')
         transient_idle = total == 0 and (
             stop_reason == 'time_limit'
             or (stop_reason == 'read_transport_lost' and int(mf.get('frames', 0) or 0) == 0)
@@ -753,7 +780,7 @@ def main():
             stop_reason != 'battle_end'
             and not transient_idle
             and args.auto_battle
-            and stop_reason in ('clock_stalled_disconnect', 'time_limit', 'battle_unavailable', 'read_transport_lost', 'post_battle_nav_failed')
+            and stop_reason in ('clock_stalled_disconnect', 'time_limit', 'battle_unavailable', 'read_transport_lost', 'post_battle_nav_failed', 'pre_battle_nav_failed')
             and recoveries < 4
         ):
             recoveries += 1
@@ -804,6 +831,8 @@ def main():
                 continue
             except Exception as rec_err:
                 print(f'[auto-recover] Failed to recover lobby: {rec_err}', flush=True)
+        if stop_reason == 'battle_end':
+            recoveries = 0
         if stop_reason != 'battle_end' and not transient_idle:
             print(f'Session ended with {stop_reason}. Stopping batch; see {run_dir}', flush=True)
             break

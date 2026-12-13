@@ -58,8 +58,7 @@ def guarded_tap(adb, serial, screen, evidence=None, *, timeout=12, tap=True, fai
 # These are measured landmarks from this exact 900x1600 private client.
 # Android BACK opens the quit dialog here; it is deliberately never a fallback.
 RECOVERY_SCREENS = {
-    'trophy_road': ([('trophy_confirm',(344,1492,559,1592)),
-                     ('trophy_progress',(12,1260,33,1430))], (450,1540)),
+    'trophy_road': ([('trophy_confirm',(344,1492,559,1592))], (450,1540)),
     'mode_picker': ([('mode_title',(330,333,570,397)),
                      ('mode_close',(365,189,535,289))], (450,235)),
     'exit_dialog': ([('exit_header',(135,508,750,562)),
