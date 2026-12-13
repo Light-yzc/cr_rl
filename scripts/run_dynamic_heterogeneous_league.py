@@ -1179,6 +1179,9 @@ def train_and_evaluate_exploiter_candidate(
     ref_boards_p: Path,
     main_pool_path: Path | None = None,
     historical_curriculum_actor: Path | None = None,
+    mid_curriculum_actor: Path | None = None,
+    curriculum_init_score_threshold: float = 0.32,
+    staged_reset_info: dict[str, Any] | None = None,
     exploiter_updates: int = 12,
     warmup_delta: int = 2,
     rnd_adv_ratio: float = 0.0,
@@ -1241,11 +1244,14 @@ def train_and_evaluate_exploiter_candidate(
     r_init_mirror = pre_res["r_init_mirror"]
 
     init_score_vs_main = float(r_init_league["score_rate"])
+    has_curriculum_opp = bool(
+        (historical_curriculum_actor is not None and historical_curriculum_actor.is_file())
+        or (mid_curriculum_actor is not None and mid_curriculum_actor.is_file())
+    )
     use_difficulty_curriculum = bool(
         league_role == "main_exploiter"
-        and init_score_vs_main < 0.20
-        and historical_curriculum_actor is not None
-        and historical_curriculum_actor.is_file()
+        and init_score_vs_main < float(curriculum_init_score_threshold)
+        and has_curriculum_opp
     )
 
     exp_arm_dir = work_dir / exploiter_name
@@ -1319,15 +1325,22 @@ def train_and_evaluate_exploiter_candidate(
             "--pfsp-variance-mix", "0.35",
             "--anti-forgetting-mix", "0.15",
         ]
-    elif use_difficulty_curriculum and historical_curriculum_actor is not None:
-        cur_pool = OpponentPool(max_entries=8, ema_decay=0.95, uniform_mix=0.05)
+    elif use_difficulty_curriculum and has_curriculum_opp:
+        cur_pool = OpponentPool(max_entries=12, ema_decay=0.95, uniform_mix=0.05)
         cur_pool.add(OpponentEntry(0, str(target_main_actor), 0, role="anchor", ema_score=0.5))
-        cur_pool.add(OpponentEntry(1073743904, str(historical_curriculum_actor), 2080, role="historical", ema_score=0.45, origin="seed"))
+        if historical_curriculum_actor is not None and historical_curriculum_actor.is_file():
+            cur_pool.add(
+                OpponentEntry(1073743904, str(historical_curriculum_actor), 2080, role="historical", ema_score=0.45, origin="seed")
+            )
+        if mid_curriculum_actor is not None and mid_curriculum_actor.is_file():
+            cur_pool.add(
+                OpponentEntry(1073743905, str(mid_curriculum_actor), 70, role="historical", ema_score=0.48, origin="seed")
+            )
         cur_pool.save(exp_arm_dir / "opponent_pool.json")
         role_flags = [
             "--current-opponent-fraction", "0.0",
-            "--historical-opponent-fraction", "0.45",
-            "--anchor-opponent-fraction", "0.55",
+            "--historical-opponent-fraction", "0.40",
+            "--anchor-opponent-fraction", "0.60",
         ]
     else:
         role_flags = ["--exploiter-vs-anchor-only"]
@@ -1446,6 +1459,8 @@ def train_and_evaluate_exploiter_candidate(
         "target_main_u": int(target_main_u),
         "target_main_param_count": main_param_count,
         "used_difficulty_curriculum": use_difficulty_curriculum,
+        "curriculum_init_score_threshold": float(curriculum_init_score_threshold),
+        "staged_reset_info": staged_reset_info,
         "rnd_config": {
             "rnd_adv_ratio": float(rnd_adv_ratio),
             "rnd_decay_mode": rnd_decay_mode,
@@ -2061,9 +2076,16 @@ def _eval_self_history_ladder_cuda(
             seed=20261213,
             device=device,
         )
+        ps = np.asarray(res["pair_scores"], dtype=np.float64)
+        if len(ps) > 1:
+            rng_b = np.random.default_rng(20261213)
+            boots = rng_b.choice(ps, size=(2000, len(ps)), replace=True).mean(axis=1)
+            ci95 = [round(float(np.percentile(boots, 2.5)), 4), round(float(np.percentile(boots, 97.5)), 4)]
+        else:
+            ci95 = [float(res["score_rate"]), float(res["score_rate"])]
         out[label] = {
             "main_score_rate": res["score_rate"],
-            "ci95": res["ci95"],
+            "ci95": ci95,
             "games": res["games"],
         }
         del opp_mod
@@ -2071,6 +2093,189 @@ def _eval_self_history_ladder_cuda(
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
     return out
+
+
+def resolve_staged_exploiter_reset_ppo(
+    *,
+    work_dir: Path,
+    exploiter_name: str,
+    archetype: str,
+    target_main_u: int,
+    default_init_ppo: Path,
+    league_role: str = "main_exploiter",
+    ppo_template_44m: Path | None = None,
+    mid_stage_main_ppo: Path | None = None,
+    main_pool_path: Path | None = None,
+    late_stage_main_u_threshold: int = 160,
+    min_prior_specialist_score: float = 0.28,
+) -> tuple[Path, dict[str, Any]]:
+    """Warm-start late-stage Main/League Exploiters from best prior same-role/archetype Exploiter or mid-stage (u=70) 44M Main base."""
+    if int(target_main_u) < int(late_stage_main_u_threshold):
+        return default_init_ppo, {
+            "staged_reset": False,
+            "source": "early_bc_reset",
+            "source_checkpoint": str(default_init_ppo),
+            "target_main_u": int(target_main_u),
+        }
+
+    # 1. Discover prior same-role & same-archetype Exploiter candidates from gate reports & opponent_pool.json
+    candidates_44m: list[tuple[float, str, Path]] = []
+    candidates_18m: list[tuple[float, str, Path]] = []
+    seen_paths: set[str] = set()
+    opps_dir = main_pool_path.parent / "opponents" if main_pool_path is not None else None
+
+    for gp in sorted(work_dir.glob("exploiter_gate_*.json")):
+        try:
+            gd = json.loads(gp.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        prev_name = str(gd.get("exploiter_name") or "")
+        if not prev_name or prev_name == exploiter_name:
+            continue
+        if str(gd.get("league_role") or "") != league_role or str(gd.get("archetype") or "") != archetype:
+            continue
+        sc = float(
+            ((gd.get("pure_external_attack_metrics") or {}).get("specialist_vs_151meta") or {}).get(
+                "exploiter_score_vs_main", 0.0
+            )
+            or 0.0
+        )
+        if sc < float(min_prior_specialist_score):
+            continue
+        adm_fn = str(gd.get("admitted_checkpoint_name") or "")
+        cand_paths: list[Path] = []
+        if adm_fn and opps_dir is not None:
+            cand_paths.append(opps_dir / adm_fn)
+        cand_paths.append(work_dir / prev_name / "actor_export.safetensors")
+        cand_paths.append(work_dir / prev_name / "ppo_latest.safetensors")
+        found_p = next((cp for cp in cand_paths if cp.is_file()), None)
+        if found_p is None:
+            continue
+        rp = str(found_p.resolve())
+        if rp in seen_paths:
+            continue
+        seen_paths.add(rp)
+        p_cnt = int(gd.get("exploiter_param_count") or 0)
+        if p_cnt == 0:
+            ck_hdr = load_checkpoint(found_p, map_location="cpu", mmap=True)
+            t_w = int((ck_hdr.get("temporal_config") or {}).get("width") or (ck_hdr.get("config") or {}).get("temporal_dim") or 0)
+            p_cnt = 44_300_000 if t_w >= 600 else 18_290_000
+            del ck_hdr
+        if p_cnt >= 30_000_000:
+            candidates_44m.append((sc, prev_name, found_p))
+        else:
+            candidates_18m.append((sc, prev_name, found_p))
+
+    if main_pool_path is not None and main_pool_path.is_file():
+        try:
+            pool_obj = OpponentPool.load(main_pool_path)
+            for ent in pool_obj.entries:
+                if not ent.is_exploiter or ent.league_role != league_role or ent.archetype != archetype:
+                    continue
+                ep = Path(ent.checkpoint)
+                if not ep.is_file() and opps_dir is not None:
+                    ep = opps_dir / ep.name
+                if not ep.is_file():
+                    continue
+                rp = str(ep.resolve())
+                if rp in seen_paths:
+                    continue
+                seen_paths.add(rp)
+                est_attack_sc = max(float(min_prior_specialist_score), round(1.0 - float(ent.ema_score), 4))
+                ck_hdr = load_checkpoint(ep, map_location="cpu", mmap=True)
+                t_w = int((ck_hdr.get("temporal_config") or {}).get("width") or (ck_hdr.get("config") or {}).get("temporal_dim") or 0)
+                del ck_hdr
+                if t_w >= 600:
+                    candidates_44m.append((est_attack_sc, ep.stem, ep))
+                else:
+                    candidates_18m.append((est_attack_sc, ep.stem, ep))
+        except Exception:
+            pass
+
+    tpl_44m = (
+        mid_stage_main_ppo
+        if (mid_stage_main_ppo is not None and mid_stage_main_ppo.is_file())
+        else (ppo_template_44m if (ppo_template_44m is not None and ppo_template_44m.is_file()) else None)
+    )
+    staged_out_p = work_dir / f"_staged_init_{exploiter_name}.safetensors"
+
+    # Priority A: Best prior same-archetype 44.30M specialist Exploiter grafted onto 44M E4 PPO template
+    if candidates_44m and tpl_44m is not None:
+        candidates_44m.sort(key=lambda x: x[0], reverse=True)
+        best_sc, best_nm, best_p = candidates_44m[0]
+        if not staged_out_p.is_file():
+            tpl_ck = load_checkpoint(tpl_44m, map_location="cpu", mmap=False)
+            act_mod = state_model_from_checkpoint(load_checkpoint(best_p, map_location="cpu", mmap=True), device="cpu").eval()
+            grafted = graft_downsized_actor_into_ppo_checkpoint(
+                tpl_ck,
+                act_mod,
+                reset_updates=6,
+                normalize_joint_bc_lr_scales=True,
+            )
+            save_safetensors_checkpoint(grafted, staged_out_p)
+            del tpl_ck, act_mod, grafted
+            gc.collect()
+        return staged_out_p, {
+            "staged_reset": True,
+            "source": "best_prior_same_archetype_44m",
+            "source_name": best_nm,
+            "source_score_vs_main": round(best_sc, 4),
+            "source_checkpoint": str(best_p),
+            "template_ppo": str(tpl_44m),
+        }
+
+    # Priority B: Mid-stage diverse 44.30M Main base (e.g., u=70 dyn_u70_base_ppo) with reset optimizer/EMA
+    if mid_stage_main_ppo is not None and mid_stage_main_ppo.is_file():
+        if not staged_out_p.is_file():
+            mid_ck = load_checkpoint(mid_stage_main_ppo, map_location="cpu", mmap=False)
+            mid_mod = state_model_from_checkpoint(mid_ck, device="cpu").eval()
+            grafted = graft_downsized_actor_into_ppo_checkpoint(
+                mid_ck,
+                mid_mod,
+                reset_updates=6,
+                normalize_joint_bc_lr_scales=True,
+            )
+            save_safetensors_checkpoint(grafted, staged_out_p)
+            del mid_ck, mid_mod, grafted
+            gc.collect()
+        return staged_out_p, {
+            "staged_reset": True,
+            "source": "mid_stage_main_44m_base",
+            "source_name": mid_stage_main_ppo.stem,
+            "source_checkpoint": str(mid_stage_main_ppo),
+            "template_ppo": str(mid_stage_main_ppo),
+        }
+
+    # Priority C: Best prior same-archetype 18.29M specialist Exploiter grafted onto default_init_ppo
+    if candidates_18m and default_init_ppo.is_file():
+        candidates_18m.sort(key=lambda x: x[0], reverse=True)
+        best_sc, best_nm, best_p = candidates_18m[0]
+        if not staged_out_p.is_file():
+            tpl_ck = load_checkpoint(default_init_ppo, map_location="cpu", mmap=False)
+            act_mod = state_model_from_checkpoint(load_checkpoint(best_p, map_location="cpu", mmap=True), device="cpu").eval()
+            grafted = graft_downsized_actor_into_ppo_checkpoint(
+                tpl_ck,
+                act_mod,
+                reset_updates=4,
+                normalize_joint_bc_lr_scales=True,
+            )
+            save_safetensors_checkpoint(grafted, staged_out_p)
+            del tpl_ck, act_mod, grafted
+            gc.collect()
+        return staged_out_p, {
+            "staged_reset": True,
+            "source": "best_prior_same_archetype_18m",
+            "source_name": best_nm,
+            "source_score_vs_main": round(best_sc, 4),
+            "source_checkpoint": str(best_p),
+            "template_ppo": str(default_init_ppo),
+        }
+
+    return default_init_ppo, {
+        "staged_reset": False,
+        "source": "fallback_default_base",
+        "source_checkpoint": str(default_init_ppo),
+    }
 
 
 def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
@@ -2164,6 +2369,17 @@ def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
     pressure_ema_thresh = float(getattr(args, "pressure_trigger_learner_ema", 0.70) or 0.70)
     max_skip_cycles = int(getattr(args, "pressure_max_skip_cycles", 2) or 0)
     upgrade_micro_44m = bool(getattr(args, "upgrade_micro_exploiters_to_44m", False))
+    use_staged_reset = bool(getattr(args, "staged_exploiter_reset", False))
+    late_stage_u_thresh = int(getattr(args, "late_stage_main_u_threshold", 160) or 160)
+    late_stage_exp_updates = int(getattr(args, "late_stage_exploiter_updates", 22) or 22)
+    late_stage_rnd_ratio = float(getattr(args, "late_stage_exploiter_rnd_ratio", 0.06) or 0.06)
+    curriculum_thresh = float(getattr(args, "curriculum_init_score_threshold", 0.32) or 0.32)
+    staged_mid_ppo_arg = str(getattr(args, "staged_mid_main_ppo", "") or "").strip()
+    staged_mid_ppo: Path | None = (
+        Path(staged_mid_ppo_arg)
+        if staged_mid_ppo_arg
+        else (base_ppo_p if base_u >= 32 else None)
+    )
 
     for cyc in range(num_cycles):
         target_delta_from_origin = (cyc + 1) * cycle_u
@@ -2280,7 +2496,39 @@ def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
                     m_tier_label = "18.29M"
 
                 m_exp_name = f"{main_arm}_MainExp_c{cyc+1:02d}_{arch}"
-                print(f"[{main_arm} Cycle {cyc+1}] Training {m_tier_label} Main Exploiter `{m_exp_name}` ({arch})...", flush=True)
+                staged_info: dict[str, Any] | None = None
+                is_late_stage = bool(expected_target_u >= late_stage_u_thresh)
+                eff_exp_updates = (
+                    max(int(args.exploiter_updates), late_stage_exp_updates)
+                    if (use_staged_reset and is_late_stage)
+                    else int(args.exploiter_updates)
+                )
+                eff_rnd_ratio = float(args.exploiter_rnd_ratio)
+                eff_rnd_active = int(args.exploiter_rnd_active_updates)
+                eff_rnd_mode = str(args.exploiter_rnd_decay_mode)
+                if use_staged_reset and rotation_mode != "inherit_all" and is_late_stage:
+                    m_exp_init, staged_info = resolve_staged_exploiter_reset_ppo(
+                        work_dir=work_dir,
+                        exploiter_name=m_exp_name,
+                        archetype=arch,
+                        target_main_u=expected_target_u,
+                        default_init_ppo=m_exp_init,
+                        ppo_template_44m=league_exp_base_ppo,
+                        mid_stage_main_ppo=staged_mid_ppo,
+                        main_pool_path=main_pool_p,
+                        late_stage_main_u_threshold=late_stage_u_thresh,
+                    )
+                    if staged_info.get("staged_reset"):
+                        m_tier_label = f"staged-{staged_info['source']}"
+                        eff_rnd_ratio = max(eff_rnd_ratio, late_stage_rnd_ratio)
+                        eff_rnd_active = 4
+                        eff_rnd_mode = "step_off"
+
+                print(
+                    f"[{main_arm} Cycle {cyc+1}] Training {m_tier_label} Main Exploiter `{m_exp_name}` "
+                    f"({arch}, updates={eff_exp_updates}, rnd={eff_rnd_ratio}x{eff_rnd_active}u)...",
+                    flush=True,
+                )
                 cg_init = last_rnd_state_pt if (bool(args.persist_rnd_across_gens) and last_rnd_state_pt and last_rnd_state_pt.is_file()) else None
                 m_gate = train_and_evaluate_exploiter_candidate(
                     crrl_root=crrl_root,
@@ -2296,11 +2544,14 @@ def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
                     ref_boards_p=ref_boards_p,
                     main_pool_path=main_pool_p,
                     historical_curriculum_actor=hist_u2080,
-                    exploiter_updates=int(args.exploiter_updates),
+                    mid_curriculum_actor=init_main_actor if base_u >= 32 else None,
+                    curriculum_init_score_threshold=curriculum_thresh,
+                    staged_reset_info=staged_info,
+                    exploiter_updates=eff_exp_updates,
                     warmup_delta=2,
-                    rnd_adv_ratio=float(args.exploiter_rnd_ratio),
-                    rnd_decay_mode=str(args.exploiter_rnd_decay_mode),
-                    rnd_active_actor_updates=int(args.exploiter_rnd_active_updates),
+                    rnd_adv_ratio=eff_rnd_ratio,
+                    rnd_decay_mode=eff_rnd_mode,
+                    rnd_active_actor_updates=eff_rnd_active,
                     rnd_end_ratio=0.0,
                     rnd_cross_gen_init=cg_init,
                     gate_pairs=int(args.gate_pairs),
@@ -2316,6 +2567,9 @@ def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
                     exploiter_actor_lr=exp_actor_lr,
                     exploiter_anchor_kl_coef=exp_kl_c,
                 )
+                staged_tmp_p = work_dir / f"_staged_init_{m_exp_name}.safetensors"
+                if staged_tmp_p.is_file():
+                    staged_tmp_p.unlink()
                 cycle_record["exploiters_trained"].append(m_gate)
                 prev_main_exp_ppo = work_dir / m_exp_name / "ppo_latest.safetensors"
                 cand_rnd_pt = work_dir / m_exp_name / "tactical_rnd_state.pt"
@@ -2340,7 +2594,38 @@ def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
                 le_init = league_exp_base_ppo if should_reset_le else prev_league_exp_ppo
                 assert le_init is not None
                 le_name = f"{main_arm}_LeagueExp_c{cyc+1:02d}_{'reset' if should_reset_le else 'inherit'}"
-                print(f"[{main_arm} Cycle {cyc+1}] Training 44.30M League Exploiter `{le_name}`...", flush=True)
+                le_staged_info: dict[str, Any] | None = None
+                is_late_le = bool(expected_target_u >= late_stage_u_thresh)
+                eff_le_updates = (
+                    max(int(args.exploiter_updates), late_stage_exp_updates)
+                    if (use_staged_reset and is_late_le)
+                    else int(args.exploiter_updates)
+                )
+                eff_le_rnd = float(args.exploiter_rnd_ratio) * 0.5
+                eff_le_rnd_active = int(args.exploiter_rnd_active_updates)
+                eff_le_rnd_mode = str(args.exploiter_rnd_decay_mode)
+                if should_reset_le and use_staged_reset and is_late_le:
+                    le_init, le_staged_info = resolve_staged_exploiter_reset_ppo(
+                        work_dir=work_dir,
+                        exploiter_name=le_name,
+                        archetype="all_meta",
+                        target_main_u=expected_target_u,
+                        default_init_ppo=le_init,
+                        league_role="league_exploiter",
+                        ppo_template_44m=league_exp_base_ppo,
+                        mid_stage_main_ppo=staged_mid_ppo,
+                        main_pool_path=main_pool_p,
+                        late_stage_main_u_threshold=late_stage_u_thresh,
+                    )
+                    if le_staged_info.get("staged_reset"):
+                        eff_le_rnd = max(eff_le_rnd, late_stage_rnd_ratio * 0.75)
+                        eff_le_rnd_active = 4
+                        eff_le_rnd_mode = "step_off"
+                print(
+                    f"[{main_arm} Cycle {cyc+1}] Training 44.30M League Exploiter `{le_name}` "
+                    f"(updates={eff_le_updates}, staged={bool(le_staged_info and le_staged_info.get('staged_reset'))})...",
+                    flush=True,
+                )
                 le_gate = train_and_evaluate_exploiter_candidate(
                     crrl_root=crrl_root,
                     work_dir=work_dir,
@@ -2355,11 +2640,14 @@ def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
                     ref_boards_p=ref_boards_p,
                     main_pool_path=main_pool_p,
                     historical_curriculum_actor=hist_u2080,
-                    exploiter_updates=int(args.exploiter_updates),
+                    mid_curriculum_actor=init_main_actor if base_u >= 32 else None,
+                    curriculum_init_score_threshold=curriculum_thresh,
+                    staged_reset_info=le_staged_info,
+                    exploiter_updates=eff_le_updates,
                     warmup_delta=2 if should_reset_le else 1,
-                    rnd_adv_ratio=float(args.exploiter_rnd_ratio) * 0.5,
-                    rnd_decay_mode=str(args.exploiter_rnd_decay_mode),
-                    rnd_active_actor_updates=int(args.exploiter_rnd_active_updates),
+                    rnd_adv_ratio=eff_le_rnd,
+                    rnd_decay_mode=eff_le_rnd_mode,
+                    rnd_active_actor_updates=eff_le_rnd_active,
                     rnd_end_ratio=0.0,
                     gate_pairs=int(args.gate_pairs),
                     min_abs_score=max(0.45, float(args.gate_min_abs_score)),
@@ -2374,6 +2662,9 @@ def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
                     exploiter_actor_lr=exp_actor_lr,
                     exploiter_anchor_kl_coef=exp_kl_c,
                 )
+                le_staged_tmp = work_dir / f"_staged_init_{le_name}.safetensors"
+                if le_staged_tmp.is_file():
+                    le_staged_tmp.unlink()
                 cycle_record["exploiters_trained"].append(le_gate)
                 prev_league_exp_ppo = work_dir / le_name / "ppo_latest.safetensors"
 
@@ -3240,6 +3531,12 @@ def main() -> int:
     p_dyn.add_argument("--pressure-trigger-learner-ema", type=float, default=0.70)
     p_dyn.add_argument("--pressure-max-skip-cycles", type=int, default=2)
     p_dyn.add_argument("--upgrade-micro-exploiters-to-44m", action="store_true")
+    p_dyn.add_argument("--staged-exploiter-reset", action="store_true")
+    p_dyn.add_argument("--staged-mid-main-ppo", type=str, default="")
+    p_dyn.add_argument("--late-stage-main-u-threshold", type=int, default=160)
+    p_dyn.add_argument("--late-stage-exploiter-updates", type=int, default=22)
+    p_dyn.add_argument("--late-stage-exploiter-rnd-ratio", type=float, default=0.06)
+    p_dyn.add_argument("--curriculum-init-score-threshold", type=float, default=0.32)
     p_dyn.add_argument("--remote-root", type=str, default=DEFAULT_PHASE6_REMOTE)
     p_dyn.add_argument("--skip-drive", action="store_true")
 

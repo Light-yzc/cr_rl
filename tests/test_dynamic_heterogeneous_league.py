@@ -616,5 +616,120 @@ def test_dynamic_pressure_trigger_and_rnd_step_off_summary():
         assert abs(summ["tactical_coverage"]["rnd_adv_ratio_achieved_all_updates_mean"] - (0.08 / 3.0)) < 1e-4
 
 
+def test_staged_late_exploiter_reset_and_22u_rnd_schedule():
+    import json
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import run_dynamic_heterogeneous_league as dhl
+
+    t_ckpt = _make_teacher_ckpt()
+    med_mod, _ = build_downsized_actor(t_ckpt, tier="medium_41m", device="cpu")
+    sml_mod, _ = build_downsized_actor(t_ckpt, tier="small_17m", device="cpu")
+
+    with tempfile.TemporaryDirectory() as td:
+        work = Path(td)
+        fake_critic = {"dummy_critic": torch.ones(4)}
+        default_18m_ppo = work / "base_18m.safetensors"
+        save_safetensors_checkpoint(
+            dict(export_actor_checkpoint(sml_mod, updates=4), critic=fake_critic, optimizer={"stale": 1}),
+            default_18m_ppo,
+        )
+        mid_u70_44m_ppo = work / "dyn_u70_base_ppo.safetensors"
+        save_safetensors_checkpoint(
+            dict(export_actor_checkpoint(med_mod, updates=70), critic=fake_critic, optimizer={"stale": 2}),
+            mid_u70_44m_ppo,
+        )
+
+        # 1. Early stage (u=102 < 160) -> keeps bare BC reset
+        p_early, info_early = dhl.resolve_staged_exploiter_reset_ppo(
+            work_dir=work,
+            exploiter_name="EXP_c02_fast_cycle",
+            archetype="fast_cycle",
+            target_main_u=102,
+            default_init_ppo=default_18m_ppo,
+            ppo_template_44m=mid_u70_44m_ppo,
+            mid_stage_main_ppo=mid_u70_44m_ppo,
+            late_stage_main_u_threshold=160,
+        )
+        assert p_early == default_18m_ppo
+        assert info_early["staged_reset"] is False
+
+        # 2. Late stage (u=262 >= 160) without prior same-archetype 44M specialist -> warm-starts from u=70 mid-stage 44M Main base!
+        p_mid, info_mid = dhl.resolve_staged_exploiter_reset_ppo(
+            work_dir=work,
+            exploiter_name="EXP_c06_heavy_beatdown",
+            archetype="heavy_beatdown",
+            target_main_u=262,
+            default_init_ppo=default_18m_ppo,
+            ppo_template_44m=mid_u70_44m_ppo,
+            mid_stage_main_ppo=mid_u70_44m_ppo,
+            late_stage_main_u_threshold=160,
+        )
+        assert info_mid["staged_reset"] is True
+        assert info_mid["source"] == "mid_stage_main_44m_base"
+        ck_mid = load_checkpoint(p_mid, map_location="cpu")
+        assert ck_mid["updates"] == 6
+        assert ck_mid["optimizer"] is None
+        assert ck_mid["temporal_config"]["width"] == 640
+        assert torch.equal(ck_mid["critic"]["dummy_critic"], torch.ones(4))
+
+        # 3. Late stage (u=262 >= 160) WITH prior same-archetype 44M specialist (>= 28%) -> prefers best prior specialist!
+        spec_mod, _ = build_downsized_actor(t_ckpt, tier="medium_41m", device="cpu")
+        with torch.no_grad():
+            for p in spec_mod.parameters():
+                p.add_(0.0123)
+        prev_dir = work / "EXP_c04_fast_cycle"
+        prev_dir.mkdir(parents=True, exist_ok=True)
+        prev_act_p = prev_dir / "actor_export.safetensors"
+        save_safetensors_checkpoint(export_actor_checkpoint(spec_mod, updates=18), prev_act_p)
+        (work / "exploiter_gate_EXP_c04_fast_cycle.json").write_text(
+            json.dumps(
+                {
+                    "exploiter_name": "EXP_c04_fast_cycle",
+                    "league_role": "main_exploiter",
+                    "archetype": "fast_cycle",
+                    "exploiter_param_count": 44300113,
+                    "pure_external_attack_metrics": {
+                        "specialist_vs_151meta": {"exploiter_score_vs_main": 0.2852}
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        p_spec, info_spec = dhl.resolve_staged_exploiter_reset_ppo(
+            work_dir=work,
+            exploiter_name="EXP_c06_fast_cycle",
+            archetype="fast_cycle",
+            target_main_u=262,
+            default_init_ppo=default_18m_ppo,
+            ppo_template_44m=mid_u70_44m_ppo,
+            mid_stage_main_ppo=mid_u70_44m_ppo,
+            late_stage_main_u_threshold=160,
+        )
+        assert info_spec["staged_reset"] is True
+        assert info_spec["source"] == "best_prior_same_archetype_44m"
+        assert info_spec["source_name"] == "EXP_c04_fast_cycle"
+        ck_spec = load_checkpoint(p_spec, map_location="cpu")
+        first_k = next(iter(spec_mod.state_dict().keys()))
+        assert torch.allclose(ck_spec["actor"][first_k], spec_mod.state_dict()[first_k])
+
+        # 4. Verify 22u late-stage RND step_off schedule: 2u warmup + 4u active (0.06) + 16u pure win/loss (0.0)
+        sched_22 = [
+            compute_scheduled_rnd_ratio(
+                0.06,
+                update_offset=u,
+                total_updates=22,
+                warmup_updates=2,
+                active_actor_updates=4,
+                decay_mode="step_off",
+                end_ratio=0.0,
+            )
+            for u in range(22)
+        ]
+        assert sched_22[:6] == [0.06] * 6
+        assert sched_22[6:] == [0.0] * 16
+
+
+
 
 
