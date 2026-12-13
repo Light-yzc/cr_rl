@@ -32,9 +32,17 @@ if str(ROOT / ".cache/vendor/crforge/python") not in sys.path:
 
 
 def _ensure_java_home() -> None:
-    if os.environ.get("JAVA_HOME") and Path(os.environ["JAVA_HOME"]).exists():
+    cur = os.environ.get("JAVA_HOME", "")
+    if cur and (
+        (Path(cur) / "lib/server/libjvm.dylib").is_file()
+        or (Path(cur) / "bin/server/jvm.dll").is_file()
+        or (Path(cur) / "lib/server/libjvm.so").is_file()
+        or (Path(cur) / "bin/java.exe").is_file()
+        or (Path(cur) / "bin/java").is_file()
+    ):
         return
     candidates = [
+        Path("/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home"),
         Path(r"G:\Android studio\jbr"),
         Path(r"C:\Program Files\Eclipse Adoptium\jdk-21"),
         Path(r"C:\Program Files\Java\jdk-21"),
@@ -301,8 +309,10 @@ def _extract_match_spec(run_dir: Path, adapter, vocab_set: set[str]):
                         ]
                         p_kind = adapter._card_play_kind.get(cname, S.PLAY_TROOP)
                         if p_kind != S.PLAY_TROOP and opp_ents:
-                            bx = int(sum(int(e.get("x", 9000)) for e in opp_ents) / len(opp_ents))
-                            by = int(sum(int(e.get("y", 16000)) for e in opp_ents) / len(opp_ents))
+                            troop_ents = [e for e in opp_ents if int(e.get("kind", -1)) == S.KIND_CHARACTER]
+                            tgt_ents = troop_ents or opp_ents
+                            bx = int(sum(int(e.get("x", 9000)) for e in tgt_ents) / len(tgt_ents))
+                            by = int(sum(int(e.get("y", 16000)) for e in tgt_ents) / len(tgt_ents))
                             col = max(0, min(17, S.to_seat_x(seat, bx) // 1000))
                             row = max(0, min(31, S.to_seat_y(seat, by) // 1000))
                         elif p_kind != S.PLAY_TROOP:
@@ -430,21 +440,21 @@ def truncate_crforge_afk_steps(
 
     first_any = min(int(opp_steps[0]), int(own_steps[0]))
     combat_step = max(first_any + 8, 45)
-    leaking = obs_opp[:, elix_idx] >= 98000  # >=9.8 elixir bars
+    leaking = obs_opp[:, elix_idx] >= 95000  # >=9.5 elixir bars
 
     t_clean = T
     truncated = False
 
-    # 1) Continuous >=20 steps (8.0s) sitting at >=9.8 elixir without playing after combat started
+    # 1) Continuous >=15 steps (6.0s) sitting at >=9.5 elixir without playing after combat started
     cur_leak = 0
     for t in range(combat_step, T):
         if acts_opp[t] > 0:
             cur_leak = 0
         elif leaking[t]:
             cur_leak += 1
-            if cur_leak >= 20:
+            if cur_leak >= 15:
                 leak_start = t - cur_leak + 1
-                t_clean = max(combat_step, leak_start + 3)
+                t_clean = max(combat_step, leak_start + 2)
                 truncated = True
                 break
         else:
@@ -460,8 +470,8 @@ def truncate_crforge_afk_steps(
     tail_idle = (t_clean - 1) - last_opp
     tail_leak = int(leaking[last_opp + 1 : t_clean].sum()) if (last_opp + 1) < t_clean else 0
     own_after = int((own_valid > last_opp + 3).sum())
-    if tail_leak >= 10 or tail_idle >= 36 or (tail_idle >= 26 and own_after >= 2):
-        t_clean = min(t_clean, last_opp + 5)
+    if tail_leak >= 6 or tail_idle >= 22 or (tail_idle >= 16 and own_after >= 2):
+        t_clean = min(t_clean, last_opp + 3)
         truncated = True
 
     opp_final = int((acts_opp[:t_clean] > 0).sum())
@@ -469,6 +479,62 @@ def truncate_crforge_afk_steps(
     if t_clean < 75 or opp_final < 4 or own_final < 4:
         return None, False, "opponent_early_giveup"
     return int(t_clean), truncated, None
+
+
+def _find_exact_seed_and_reorder(vector, d0, f0, o0, d1, f1, o1, *, max_seeds: int = 512):
+    """Find a simulator seed + deck permutation that deals the exact opening 8-card cycle on unpatched CrForge."""
+    from cr_rl.data.opening_cycle import _native_env_match, native_opening_deals, reorder_for_deal
+
+    try:
+        vector.reset([1], [d0], [d1], [f0], [f1])
+        if vector.fault(0):
+            raise ValueError("reset_fault_with_forms")
+        _, match = _native_env_match(vector)
+    except Exception:
+        f0 = [0] * 8
+        f1 = [0] * 8
+        try:
+            vector.reset([1], [d0], [d1], [f0], [f1])
+            if vector.fault(0):
+                return None
+            _, match = _native_env_match(vector)
+        except Exception:
+            return None
+
+    def _split_kind(seat: int, d: list[str], f: list[int], o: list[int]):
+        side_deck = match.side(seat).deck()
+        kinds = [
+            (1 if c.forceToStartingHand() else (2 if c.omitFromStartingHand() else 0))
+            for c in side_deck
+        ]
+        perm_idx = sorted(range(8), key=lambda i: kinds[i])
+        inv = {old: new for new, old in enumerate(perm_idx)}
+        cd = [d[i] for i in perm_idx]
+        cf = [f[i] for i in perm_idx]
+        co = [inv[i] for i in o]
+        ck = [kinds[i] for i in perm_idx]
+        for h_pos in range(4):
+            if ck[co[h_pos]] == 2:
+                for q_pos in range(4, 8):
+                    if ck[co[q_pos]] != 2:
+                        co[h_pos], co[q_pos] = co[q_pos], co[h_pos]
+                        break
+        return cd, cf, co, ck
+
+    cd0, cf0, co0, ck0 = _split_kind(0, list(d0), list(f0), list(o0))
+    cd1, cf1, co1, ck1 = _split_kind(1, list(d1), list(f1), list(o1))
+    want_k0 = [ck0[i] for i in co0]
+    want_k1 = [ck1[i] for i in co1]
+
+    for seed in range(1, max_seeds + 1):
+        vector.reset([seed], [cd0], [cd1], [cf0], [cf1])
+        deals = native_opening_deals(vector)
+        nat0, nat1 = deals[0]["order"], deals[1]["order"]
+        if [ck0[i] for i in nat0] == want_k0 and [ck1[i] for i in nat1] == want_k1:
+            rd0, rf0 = reorder_for_deal(cd0, cf0, nat0, co0)
+            rd1, rf1 = reorder_for_deal(cd1, cf1, nat1, co1)
+            return int(seed), rd0, rf0, rd1, rf1
+    return None
 
 
 def _replay_in_crforge(vector, spec: dict, *, max_delay_ticks: int = 120):
@@ -479,14 +545,13 @@ def _replay_in_crforge(vector, spec: dict, *, max_delay_ticks: int = 120):
     f0, f1 = list(spec["forms"][0]), list(spec["forms"][1])
     o0, o1 = spec["orders"]
 
-    # Reset lane 0 with exact Evo/Hero forms (falling back to plain if a form is unsupported)
-    try:
-        vector.reset([1], [d0], [d1], [f0], [f1])
-    except Exception:
-        f0 = [0] * 8
-        f1 = [0] * 8
-        vector.reset([1], [d0], [d1], [f0], [f1])
-    vector.set_hand_order(0, o0, o1)
+    deal_fit = _find_exact_seed_and_reorder(vector, d0, f0, o0, d1, f1, o1)
+    if deal_fit is None:
+        return None, "opening_deal_seed_not_found"
+    sim_seed, rd0, rf0, rd1, rf1 = deal_fit
+    vector.reset([sim_seed], [rd0], [rd1], [rf0], [rf1])
+    if hasattr(vector, "set_hand_order"):
+        vector.set_hand_order(0, list(range(8)), list(range(8)))
 
     q0 = deque(spec["plays"][0])
     q1 = deque(spec["plays"][1])
@@ -606,6 +671,8 @@ def _replay_in_crforge(vector, spec: dict, *, max_delay_ticks: int = 120):
     tks_arr = np.concatenate([tks_sub, tks_sub], axis=0)
     seats_arr = np.concatenate([np.zeros(t_clean, dtype=np.int32), np.ones(t_clean, dtype=np.int32)])
     was_truncated = bool(spec.get("truncated_giveup") or crf_truncated)
+    last_opp_play_step = int(np.flatnonzero((acts1_np if own_s == 0 else acts0_np)[:t_clean] > 0)[-1])
+    last_own_play_step = int(np.flatnonzero((acts0_np if own_s == 0 else acts1_np)[:t_clean] > 0)[-1])
     return {
         "observations": obs_arr,
         "packed_masks": masks_arr,
@@ -613,11 +680,15 @@ def _replay_in_crforge(vector, spec: dict, *, max_delay_ticks: int = 120):
         "ticks": tks_arr,
         "seats": seats_arr,
         "steps": int(t_clean),
+        "last_opp_play_step": last_opp_play_step,
+        "last_own_play_step": last_own_play_step,
         "executed_plays": exec_in_window,
         "source_plays": due_in_window,
         "omitted_plays": omitted,
         "truncated_giveup": was_truncated,
-        "forms": [f0, f1],
+        "forms": [rf0, rf1],
+        "initial_simulator_seed": int(sim_seed),
+        "runtime_decks": [rd0, rd1],
     }, None
 
 
@@ -689,11 +760,15 @@ def build_live_dataset(
                 seats=replayed["seats"],
             )
 
+            if spec["outcome"] not in ("win", "loss", "draw"):
+                rejected[f"outcome_{spec['outcome']}"] += 1
+                continue
             is_loss = spec["outcome"] == "loss"
-            cohort = "live_loss" if is_loss else "live_win"
+            cohort = "live_loss" if is_loss else ("live_win" if spec["outcome"] == "win" else "live_draw")
             selected_seats = [spec["own_seat"]] if is_loss else [0, 1]
             human_seat = int(1 - int(spec["own_seat"]))
             was_trunc = bool(replayed.get("truncated_giveup"))
+            sim_seed = int(replayed.get("initial_simulator_seed", 1))
 
             replays_meta.append({
                 "canonical_game_signature": sig,
@@ -702,7 +777,10 @@ def build_live_dataset(
                 "own_seat": spec["own_seat"],
                 "human_seat": human_seat,
                 "cohort": cohort,
-                "decks": spec["decks"],
+                "decks": replayed.get("runtime_decks") or spec["decks"],
+                "source_decks": spec["decks"],
+                "source_forms": spec["forms"],
+                "initial_simulator_seed": sim_seed,
                 "steps": replayed["steps"],
                 "executed_plays": replayed["executed_plays"],
                 "source_plays": replayed["source_plays"],
@@ -714,10 +792,22 @@ def build_live_dataset(
                 "cohort": cohort,
                 "selected_seats": selected_seats,
                 "human_seat": human_seat,
+                "seed": sim_seed,
             }
+            # Strictly clamp takeover cutpoints BEFORE any opponent/own surrender tail!
+            last_opp_st = int(replayed.get("last_opp_play_step", int(replayed["steps"]) - 15))
+            last_own_st = int(replayed.get("last_own_play_step", int(replayed["steps"]) - 15))
+            safe_active_cut = min(int(replayed["steps"]) - 12, last_opp_st + 2)
+            if is_loss:
+                safe_active_cut = min(safe_active_cut, last_own_st + 2)
+            if safe_active_cut < 35:
+                rejected["opponent_early_giveup"] += 1
+                (out_dir / rel_path).unlink(missing_ok=True)
+                replays_meta.pop()
+                continue
+            shard_item["max_cut_step"] = int(safe_active_cut)
             if was_trunc:
                 shard_item["truncated_giveup"] = True
-                shard_item["max_cut_step"] = max(35, int(replayed["steps"]) - 4)
             shards_manifest.append(shard_item)
             assignments[sig] = "train"
 

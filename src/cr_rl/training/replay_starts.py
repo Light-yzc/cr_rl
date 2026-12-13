@@ -156,7 +156,7 @@ class ReplayStartPool:
         if not self.roots:
             raise ValueError("ReplayStartPool requires at least one dataset path")
         self.root = self.roots[0]
-        self.min_steps = max(8, int(min_steps))
+        self.min_steps = max(4, int(min_steps))
         self.max_steps = max(self.min_steps, int(max_steps))
         self.min_tail_steps = max(8, int(min_tail_steps))
         self.counter_prob = float(np.clip(counter_prob, 0.0, 1.0))

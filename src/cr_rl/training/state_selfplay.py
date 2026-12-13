@@ -247,12 +247,22 @@ def restore_actor_optimizer(optimizer, state, actor):
             saved_order = trunk_ps + head_ps
         elif len(groups) == 3:
             trunk_ps = [p for n, p in legacy_named if not n.startswith(_ACTOR_HEAD_PREFIXES)]
-            head_ps = [
-                p for n, p in legacy_named
-                if n.startswith(_ACTOR_HEAD_PREFIXES) and not n.startswith(_ACTOR_BRIDGE_PREFIXES)
-            ]
-            bridge_ps = [p for n, p in legacy_named if n.startswith(_ACTOR_BRIDGE_PREFIXES)]
-            saved_order = trunk_ps + head_ps + bridge_ps
+            td_ps = [p for n, p in legacy_named if n.startswith(_ACTOR_TACTICAL_DIRECT_PREFIXES)]
+            if len(td_ps) > 0 and len(groups[2]["params"]) == len(td_ps):
+                # 3-group layout when head_lr_scale == bridge_lr_scale != tactical_direct_lr_scale (e.g. [1.5, 1.5, 2.0])
+                head_with_bridge_ps = [
+                    p for n, p in legacy_named
+                    if n.startswith(_ACTOR_HEAD_PREFIXES) and not n.startswith(_ACTOR_TACTICAL_DIRECT_PREFIXES)
+                ]
+                saved_order = trunk_ps + head_with_bridge_ps + td_ps
+            else:
+                # 3-group layout when head_lr_scale != bridge_lr_scale == tactical_direct_lr_scale
+                head_ps = [
+                    p for n, p in legacy_named
+                    if n.startswith(_ACTOR_HEAD_PREFIXES) and not n.startswith(_ACTOR_BRIDGE_PREFIXES)
+                ]
+                bridge_ps = [p for n, p in legacy_named if n.startswith(_ACTOR_BRIDGE_PREFIXES)]
+                saved_order = trunk_ps + head_ps + bridge_ps
         else:
             trunk_ps = [p for n, p in legacy_named if not n.startswith(_ACTOR_HEAD_PREFIXES)]
             head_ps = [
@@ -716,7 +726,9 @@ def _batched_sample(
 def _compute_decision_coverage(segments: list[dict], schema) -> dict[str, Any]:
     choice_rows = forced_affordable = high_elixir = requests = high_cost = played = play_legal_cnt = 0
     wait_when_play_legal = total_valid = 0
+    phase_1x = phase_2x = phase_3x = 0
     request_cost = 0.0
+    tick_idx = schema.header["tick"][0] if "tick" in schema.header else 0
     elixir_idx = schema.header["elixir"][0]
     reserved_idx = schema.header["elixir_reserved"][0]
     cost_idx = list(schema.header["hand_cost"])
@@ -731,6 +743,10 @@ def _compute_decision_coverage(segments: list[dict], schema) -> dict[str, Any]:
         if not valid.any():
             continue
         raw_rows = seg["raw_obs"][valid]
+        ticks = raw_rows[:, tick_idx]
+        phase_1x += int((ticks < 2400).sum())
+        phase_2x += int(((ticks >= 2400) & (ticks < 4800)).sum())
+        phase_3x += int((ticks >= 4800).sum())
         masks = seg["legal_masks"][valid]
         actions = seg["actions"][valid]
         choice = masks.sum(-1) > 1
@@ -769,6 +785,12 @@ def _compute_decision_coverage(segments: list[dict], schema) -> dict[str, Any]:
         "wait_when_play_legal": (
             float(wait_when_play_legal / play_legal_cnt) if play_legal_cnt else None
         ),
+        "elixir_1x_rows": phase_1x,
+        "elixir_2x_rows": phase_2x,
+        "elixir_3x_rows": phase_3x,
+        "elixir_1x_share": float(phase_1x / total_valid) if total_valid else 0.0,
+        "elixir_2x_share": float(phase_2x / total_valid) if total_valid else 0.0,
+        "elixir_3x_share": float(phase_3x / total_valid) if total_valid else 0.0,
         "scope": "On-policy valid learner transitions",
     }
 
@@ -3064,6 +3086,12 @@ class PersistentStateSelfplay:
                 "counter_cuts": 0,
                 "late_cuts": 0,
                 "live_cuts": 0,
+                "live_loss_cuts": 0,
+                "live_win_cuts": 0,
+                "cut_lt35": 0,
+                "cut_35_150": 0,
+                "cut_150_260": 0,
+                "cut_ge260": 0,
                 "cut_step_sum": 0,
                 "prefix_steps": 0,
                 "prefix_plays": 0,
@@ -3074,11 +3102,19 @@ class PersistentStateSelfplay:
             for e in range(envs):
                 plan = self._lane_replay_plan[e]
                 if plan is not None:
+                    cs = int(plan.cut_step)
+                    coh = str(getattr(plan, "cohort", ""))
                     replay_stats["episodes"] += 1
                     replay_stats["counter_cuts"] += int(plan.is_counter_cut)
                     replay_stats["late_cuts"] += int(getattr(plan, "is_late_cut", False))
-                    replay_stats["live_cuts"] += int(str(getattr(plan, "cohort", "")).startswith("live"))
-                    replay_stats["cut_step_sum"] += int(plan.cut_step)
+                    replay_stats["live_cuts"] += int(coh.startswith("live"))
+                    replay_stats["live_loss_cuts"] += int(coh == "live_loss")
+                    replay_stats["live_win_cuts"] += int(coh == "live_win")
+                    replay_stats["cut_lt35"] += int(cs < 35)
+                    replay_stats["cut_35_150"] += int(35 <= cs < 150)
+                    replay_stats["cut_150_260"] += int(150 <= cs < 260)
+                    replay_stats["cut_ge260"] += int(cs >= 260)
+                    replay_stats["cut_step_sum"] += cs
 
         full_episode = bool(getattr(args, "full_episode_bptt", False))
         active = np.ones(envs, dtype=bool)

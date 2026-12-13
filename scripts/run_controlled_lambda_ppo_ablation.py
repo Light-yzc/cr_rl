@@ -494,6 +494,8 @@ def run_arm(args: argparse.Namespace) -> dict[str, Any]:
         saved["replay_start_sparky_prob"] = float(args.replay_start_sparky_prob)
     if getattr(args, "replay_start_counter_prob", None) is not None:
         saved["replay_start_counter_prob"] = float(args.replay_start_counter_prob)
+    if getattr(args, "replay_start_min_steps", None) is not None:
+        saved["replay_start_min_steps"] = int(args.replay_start_min_steps)
 
     # Optional Phase 3 Auxiliary Expert BC / AWBC single-variable flags (default untouched)
     has_aux_bc = bool(getattr(args, "expert_bc_dataset", None) or getattr(args, "awbc_sessions", None))
@@ -948,6 +950,7 @@ def main() -> None:
     p_arm.add_argument("--replay-start-live-prob", type=float, default=None)
     p_arm.add_argument("--replay-start-sparky-prob", type=float, default=None)
     p_arm.add_argument("--replay-start-counter-prob", type=float, default=None)
+    p_arm.add_argument("--replay-start-min-steps", type=int, default=None)
     p_arm.add_argument("--expert-bc-dataset", type=str, default=None)
     p_arm.add_argument("--expert-bc-plan-b", action="store_true")
     p_arm.add_argument("--expert-bc-interval", type=int, default=None)

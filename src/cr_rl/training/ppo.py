@@ -279,13 +279,13 @@ def factorized_metrics_single_pass(
             slot_idx_exp = chosen_slots[:, None, None].expand(-1, 1, 576)
             nt = new_t4.gather(1, slot_idx_exp).squeeze(1)
             ns = new_card[play_idx, 1:5].gather(1, chosen_slots[:, None])  # [n_play, 1]
-            # Tile entropy on played slot
+            # Tile entropy on played slot (unweighted conditional entropy; sampling play_idx already weights by pi_old(slot|s))
             ent_nt = nt.detach() if detach_entropy else nt
             ent_ns = ns.detach() if detach_entropy else ns
             tv = ent_nt > -1e5
             cond_t = torch.where(tv, ent_nt - ent_ns, torch.zeros_like(ent_nt))
             cond_tp = torch.where(tv, cond_t.exp(), torch.zeros_like(ent_nt))
-            th_play = ent_ns.squeeze(1).exp().detach() * (-(cond_tp * cond_t).sum(-1))
+            th_play = -(cond_tp * cond_t).sum(-1)
             tile_h = tile_h.index_copy(0, play_idx, th_play)
             if ref_norm is not None:
                 rt = ref_norm[play_idx, 1:2305].reshape(-1, 4, 576).gather(1, slot_idx_exp).squeeze(1)
@@ -293,7 +293,7 @@ def factorized_metrics_single_pass(
                 vt = (nt > -1e5) & (rt > -1e5)
                 snt = torch.where(vt, nt, torch.zeros_like(nt))
                 srt = torch.where(vt, rt, torch.zeros_like(rt))
-                tp = torch.where(vt, snt.exp(), torch.zeros_like(snt))
+                tp = torch.where(vt, (snt - ns).exp(), torch.zeros_like(snt))
                 rtk = (tp * (snt - ns - srt + rs)).sum(-1)
                 ref_tile_kl = ref_tile_kl.index_copy(0, play_idx, rtk)
             if anc_norm is not None:
@@ -302,7 +302,7 @@ def factorized_metrics_single_pass(
                 vt = (nt > -1e5) & (at > -1e5)
                 snt = torch.where(vt, nt, torch.zeros_like(nt))
                 sat = torch.where(vt, at, torch.zeros_like(at))
-                tp = torch.where(vt, snt.exp(), torch.zeros_like(snt))
+                tp = torch.where(vt, (snt - ns).exp(), torch.zeros_like(snt))
                 atk = (tp * (snt - ns - sat + as_)).sum(-1)
                 anc_tile_kl = anc_tile_kl.index_copy(0, play_idx, atk)
     else:
@@ -478,12 +478,10 @@ def factorized_metrics_compact(
     has_play = play_idx.numel() > 0
 
     if has_play:
-        chosen_slots = torch.div(actions[play_idx] - 1, 576, rounding_mode="floor")
         chosen_tiles = (actions[play_idx] - 1) % 576
         new_play_tile_lp = new_play_tile_logp.float()
         new_tile_chosen = new_play_tile_lp.gather(-1, chosen_tiles[:, None]).squeeze(-1)
         new_chosen_lp = new_macro_chosen.index_add(0, play_idx, new_tile_chosen)
-        slot_mass = c_probs[play_idx, 1 + chosen_slots]
         t_valid = play_tile_legal.bool()
         safe_t = torch.where(t_valid, new_play_tile_lp, torch.zeros_like(new_play_tile_lp))
         t_probs = torch.where(t_valid, safe_t.exp(), torch.zeros_like(safe_t))
@@ -495,7 +493,7 @@ def factorized_metrics_compact(
         tile_h = new_card_logp.new_zeros(new_card_logp.shape[0])
         if has_play:
             t_ent = -(t_probs * safe_t).sum(dim=-1)
-            tile_h = tile_h.index_copy(0, play_idx, slot_mass * t_ent)
+            tile_h = tile_h.index_copy(0, play_idx, t_ent)
 
     out: dict[str, torch.Tensor] = {
         "new_card": new_card_logp,
@@ -528,7 +526,7 @@ def factorized_metrics_compact(
             t_kl_cond = (
                 torch.where(t_both, t_probs, torch.zeros_like(t_probs)) * (safe_t - ref_t_safe)
             ).sum(dim=-1)
-            ref_tile_kl = ref_tile_kl.index_copy(0, play_idx, slot_mass * t_kl_cond)
+            ref_tile_kl = ref_tile_kl.index_copy(0, play_idx, t_kl_cond)
         out["ref_tile_kl"] = ref_tile_kl
 
     if anchor_compact is not None:
@@ -569,7 +567,7 @@ def factorized_metrics_compact(
             t_kl_a = (
                 torch.where(t_both_a, t_probs, torch.zeros_like(t_probs)) * (safe_t - anc_t_safe)
             ).sum(dim=-1)
-            anc_tile_kl = anc_tile_kl.index_copy(0, play_idx, slot_mass * t_kl_a)
+            anc_tile_kl = anc_tile_kl.index_copy(0, play_idx, t_kl_a)
         out["anc_tile_kl"] = anc_tile_kl
 
     return out

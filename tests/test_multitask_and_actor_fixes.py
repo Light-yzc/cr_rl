@@ -120,3 +120,128 @@ def test_multitask_heads_and_deck_masking():
     out = mh(torch.randn(B, Dt), torch.randn(B, 73))
     assert set(out.keys()) == {"win", "tower", "combat", "elixir"}
     assert all(v.shape == (B,) for v in out.values())
+
+
+def test_play_only_placement_mc_expectation_and_zero_card_grad_leak():
+    """Verify play-only tile_h, ref_tile_kl, and anc_tile_kl have exact MC expectation sum_k pi(k|s) D_k(s)
+    (no p^2 double-weighting by slot_mass) and zero spurious gradient leak into card log-probs."""
+    from cr_rl.training.ppo import factorized_anchor_kl, factorized_entropy, factorized_reverse_kl
+
+    torch.manual_seed(42)
+    legal = torch.zeros(1, 2307, dtype=torch.bool)
+    legal[:, 0] = True
+    legal[:, 1:41] = True          # slot 0 (e.g., low-prob 8% opening Giant!)
+    legal[:, 577:637] = True       # slot 1
+    legal[:, 1153:1193] = True     # slot 2
+    legal[:, 2305] = True
+
+    def _make_one(c_probs_vec, seed):
+        g = torch.Generator().manual_seed(seed)
+        c_leg = torch.tensor([[True, True, True, True, False, True, False]])
+        c_lp = torch.where(c_leg, torch.tensor([c_probs_vec]).clamp_min(1e-12).log(), torch.full((1, 7), -1e9))
+        t_leg = legal[:, 1:2305].reshape(1, 4, 576)
+        t_raw = torch.randn(1, 4, 576, generator=g)
+        t_lp = torch.log_softmax(t_raw.masked_fill(~t_leg, -1e9), dim=-1).masked_fill(~t_leg, -1e9)
+        joint = torch.cat((c_lp[:, :1], (c_lp[:, 1:5, None] + t_lp).flatten(-2), c_lp[:, 5:7]), dim=-1).masked_fill(~legal, -1e9)
+        return c_lp, c_leg, t_lp, t_leg, joint
+
+    # Slot 0 has only 8% probability (like opening Giant), WAIT has 55%!
+    nc, c_leg, nt, t_leg, nj = _make_one([0.55, 0.08, 0.20, 0.12, 0.0, 0.05, 0.0], 11)
+    rc, _, rt, _, rj = _make_one([0.55, 0.08, 0.20, 0.12, 0.0, 0.05, 0.0], 22)
+    ac, _, at, _, aj = _make_one([0.60, 0.04, 0.22, 0.10, 0.0, 0.04, 0.0], 33)
+
+    # Exact dense chain-rule targets: sum_k pi(k|s) * D_k(s)
+    _, dense_th = factorized_entropy(nj)
+    _, dense_rtk = factorized_reverse_kl(nj, rj)
+    _, dense_atk = factorized_anchor_kl(nj, aj, card_forward_weight=0.0)
+
+    # Analytical expectation over all 2307 actions sampled from `nj.exp()`
+    N = 20000
+    probs = torch.where(legal[0], nj[0].exp(), torch.zeros(2307))
+    probs = probs / probs.sum()
+    acts = torch.multinomial(probs, N, replacement=True)
+
+    nc_N = nc.expand(N, -1)
+    c_leg_N = c_leg.expand(N, -1)
+    rc_N = rc.expand(N, -1)
+    ac_N = ac.expand(N, -1)
+    p_idx = torch.nonzero((acts >= 1) & (acts < 2305), as_tuple=False).squeeze(-1)
+    p_slots = torch.div(acts[p_idx] - 1, 576, rounding_mode="floor")
+
+    fm_cmp = factorized_metrics_compact(
+        nc_N, c_leg_N, nt[0, p_slots], t_leg[0, p_slots], acts,
+        ref_compact=(rc_N, rt[0, p_slots]),
+        anchor_compact=(ac_N, at[0, p_slots]),
+        anchor_card_forward_weight=0.0,
+    )
+    fm_sp = factorized_metrics_single_pass(
+        nj.expand(N, -1), rj.expand(N, -1), aj.expand(N, -1),
+        anchor_card_forward_weight=0.0, play_only_actions=acts,
+    )
+    for k in ("tile_h", "ref_tile_kl", "anc_tile_kl"):
+        assert float((fm_cmp[k] - fm_sp[k]).abs().max()) < 1e-5, f"compact vs single_pass mismatch on {k}"
+
+    assert abs(float(fm_cmp["tile_h"].mean()) - float(dense_th[0])) < 0.015
+    assert abs(float(fm_cmp["ref_tile_kl"].mean()) - float(dense_rtk[0])) < 0.015
+    assert abs(float(fm_cmp["anc_tile_kl"].mean()) - float(dense_atk[0])) < 0.015
+
+    # Verify zero gradient leak from anc_tile_kl / ref_tile_kl into card log-probs
+    nc_g = nc.clone().detach().requires_grad_(True)
+    nt_g = nt[0, :1].clone().detach().requires_grad_(True)
+    act_1 = torch.tensor([5], dtype=torch.long)  # slot 0 tile 4 played
+    fm_g = factorized_metrics_compact(
+        nc_g, c_leg, nt_g, t_leg[0, :1], act_1,
+        ref_compact=(rc, rt[0, :1]),
+        anchor_compact=(ac, at[0, :1]),
+    )
+    (fm_g["anc_tile_kl"].sum() + fm_g["ref_tile_kl"].sum() + fm_g["tile_h"].sum()).backward()
+    assert nc_g.grad is None or float(nc_g.grad.abs().max()) == 0.0
+    assert nt_g.grad is not None and float(nt_g.grad.abs().max()) > 0.0
+
+
+def test_restore_actor_optimizer_three_group_td_vs_bridge_exact_moments():
+    """Verify restore_actor_optimizer preserves exact AdamW exp_avg/exp_avg_sq across [1.5, 1.5, 2.0] 3-group checkpoints."""
+    import copy
+    from cr_rl.models.policy import ModelConfig
+    from cr_rl.models.state_policy import StateActorCritic, StateTemporalConfig
+    from cr_rl.training.state_selfplay import _build_actor_param_groups, restore_actor_optimizer
+
+    cfg = ModelConfig(vocab_size=64, entity_dim=32, temporal_dim=64, temporal_layers=2, temporal_heads=4, entity_layers=1, entity_heads=4)
+    tcfg = StateTemporalConfig(width=64, heads=4, kv_heads=2, head_dim=16, pattern=("kda", "gqa"))
+    actor = StateActorCritic(cfg, tcfg)
+
+    # Build 3-group optimizer matching `--joint-bc-lr-scales` ([1.5, 1.5, 2.0]: trunk, head+bridge, tactical_direct)
+    opt_src = torch.optim.AdamW(
+        _build_actor_param_groups(actor, 2.5e-6, head_lr_scale=1.5, bridge_lr_scale=1.5, tactical_direct_lr_scale=2.0),
+        lr=2.5e-6,
+    )
+    # Seed unique deterministic moments on every parameter so any swap is caught immediately!
+    expected_moments = {}
+    for idx, (name, p) in enumerate(actor.named_parameters()):
+        p.grad = torch.full_like(p, float(idx + 1) * 1e-3)
+    opt_src.step()
+    for name, p in actor.named_parameters():
+        st = opt_src.state[p]
+        expected_moments[name] = (st["exp_avg"].clone(), st["exp_avg_sq"].clone())
+    saved_state = copy.deepcopy(opt_src.state_dict())
+    assert len(saved_state["param_groups"]) == 3
+
+    for h_s, b_s, td_s, expected_ng in (
+        (1.5, 1.5, 2.0, 3),  # exact same 3-group resume (Stage 1)
+        (1.0, 1.5, 2.0, 4),  # 3-group -> 4-group migration (head lowered to 1.0, bridge=1.5, td=2.0)
+        (1.0, 1.0, 1.5, 3),  # 3-group -> 3-group lowered head+bridge
+        (1.0, 1.0, 1.0, 1),  # 3-group -> 1-group migration
+    ):
+        actor_dst = copy.deepcopy(actor)
+        opt_dst = torch.optim.AdamW(
+            _build_actor_param_groups(actor_dst, 2.5e-6, head_lr_scale=h_s, bridge_lr_scale=b_s, tactical_direct_lr_scale=td_s),
+            lr=2.5e-6,
+        )
+        assert len(opt_dst.param_groups) == expected_ng
+        restore_actor_optimizer(opt_dst, copy.deepcopy(saved_state), actor_dst)
+        for name, p in actor_dst.named_parameters():
+            exp_m, exp_v = expected_moments[name]
+            got_m = opt_dst.state[p]["exp_avg"]
+            got_v = opt_dst.state[p]["exp_avg_sq"]
+            assert torch.allclose(got_m, exp_m), f"exp_avg mismatch on {name} for scales={(h_s, b_s, td_s)}"
+            assert torch.allclose(got_v, exp_v), f"exp_avg_sq mismatch on {name} for scales={(h_s, b_s, td_s)}"
