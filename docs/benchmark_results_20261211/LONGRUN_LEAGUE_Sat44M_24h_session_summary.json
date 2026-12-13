@@ -1,0 +1,144 @@
+{
+  "experiment": "LONGRUN_LEAGUE_Sat44M",
+  "session_policy": "single_g4_max_24h_lease",
+  "colab_endpoint": "gpu-g4-s-euw4a0-3800475k9c1na",
+  "gpu": "NVIDIA RTX PRO 6000 Blackwell Server Edition (96 GiB)",
+  "lease_start_utc": "2026-12-12T21:33:33Z",
+  "lease_end_utc": "2026-12-13T21:33:43Z",
+  "total_session_hours": 24.0,
+  "active_colab_sessions_remaining": 0,
+  "training_span": {
+    "start_update": 70,
+    "audit_hotfix_update": 390,
+    "lr_anneal_update": 518,
+    "final_completed_update": 582,
+    "final_resumable_checkpoint_update": 580,
+    "net_main_ppo_updates": 512,
+    "post_hotfix_updates": 192,
+    "completed_training_games_total": 670161,
+    "learner_samples_total": 384972301,
+    "exploiters_trained": 12,
+    "exploiters_admitted": 5,
+    "league_pool_size": 36
+  },
+  "final_recovered_checkpoints": {
+    "resumable_ppo": {
+      "file": "milestone_ppo_u000580.safetensors",
+      "update": 580,
+      "size_bytes": 2012890748,
+      "md5": "e6593c2f3740324674253c799a0ae662",
+      "drive_file_id": "1f49WMwbucLDl85D5bGqK1FlS6NFjWluy"
+    },
+    "latest_inference_actor": {
+      "file": "actor_u000580.safetensors",
+      "export_alias": "actor_export.safetensors",
+      "update": 580
+    },
+    "verified_4suite_champion_actor": {
+      "file": "actor_u000518.safetensors",
+      "update": 518,
+      "drive_file_id": "1T9YY4liYtcv-8xlv1fPI5Eqh55CPIat-",
+      "md5": "cc7e04f6235e5e22ce7fbc90164b759c"
+    },
+    "best_val_actor": {
+      "file": "actor_best_val.safetensors",
+      "update": 504
+    },
+    "cycle15_milestone_actor": {
+      "file": "actor_u000550.safetensors",
+      "update": 550,
+      "drive_file_id": "119WpoX8YJq6GhODhMqmiYhzZAhyWaayQ",
+      "md5": "b6366b6a59c9a507e016ed49f916d5a2"
+    }
+  },
+  "u000518_record_eval_highlights": {
+    "mean_dev_delta_vs_u70_pp": 7.55,
+    "val_58g_high_fidelity": 0.9701,
+    "val_58g_overall": 0.9521,
+    "heldout_v1_59g_high_fidelity": 0.9817,
+    "heldout_v1_59g_overall": 0.9551,
+    "blind_v2_dev_64g_overall": 0.9346,
+    "blind_v3_hist_ref_128g_overall": 0.9492,
+    "fixed_pool_4_512g": 0.9971,
+    "self_ladder_vs_u70_96g": 0.8594,
+    "self_ladder_vs_u486_96g": 0.6042
+  },
+  "clean_1x_opening_giant_placement_probe": {
+    "actor_u000070.safetensors": {
+      "p_wait_pct": 40.8,
+      "p_giant_pct": 7.71,
+      "back_row_le4_pct": 58.85,
+      "bridge_row_ge13_pct": 36.76
+    },
+    "actor_u000390.safetensors": {
+      "p_wait_pct": 28.36,
+      "p_giant_pct": 11.16,
+      "back_row_le4_pct": 38.29,
+      "bridge_row_ge13_pct": 58.8
+    },
+    "actor_u000486.safetensors": {
+      "p_wait_pct": 41.99,
+      "p_giant_pct": 7.91,
+      "back_row_le4_pct": 75.46,
+      "bridge_row_ge13_pct": 23.02
+    },
+    "actor_u000518.safetensors": {
+      "p_wait_pct": 40.59,
+      "p_giant_pct": 8.18,
+      "back_row_le4_pct": 70.91,
+      "bridge_row_ge13_pct": 27.64
+    },
+    "actor_u000550.safetensors": {
+      "p_wait_pct": 39.11,
+      "p_giant_pct": 8.43,
+      "back_row_le4_pct": 69.54,
+      "bridge_row_ge13_pct": 28.98
+    },
+    "actor_u000580.safetensors": {
+      "p_wait_pct": 38.97,
+      "p_giant_pct": 8.49,
+      "back_row_le4_pct": 71.65,
+      "bridge_row_ge13_pct": 26.91
+    }
+  },
+  "live_nulls_royale_flywheel": {
+    "release_tag": "live-flywheel-20261213",
+    "batches_ingested": 24,
+    "raw_live_matches": 286,
+    "raw_record": "227W-59L (79.37%)",
+    "verified_non_afk_matches": 275,
+    "cloud_hot_merged_matches": 270,
+    "by_deployed_checkpoint": {
+      "u0262_batch01_03": {
+        "games": 68,
+        "wins": 54,
+        "losses": 14,
+        "win_rate": 0.7941
+      },
+      "u0358_batch04_06": {
+        "games": 29,
+        "wins": 19,
+        "losses": 10,
+        "win_rate": 0.6552
+      },
+      "u0390_batch07": {
+        "games": 37,
+        "wins": 32,
+        "losses": 5,
+        "win_rate": 0.8649
+      },
+      "u0422_batch08_10": {
+        "games": 65,
+        "wins": 52,
+        "losses": 13,
+        "win_rate": 0.8
+      },
+      "u0486_batch11_24": {
+        "games": 87,
+        "wins": 70,
+        "losses": 17,
+        "win_rate": 0.8046
+      }
+    }
+  }
+}
