@@ -46017,6 +46017,528 @@
         "mean_dev_delta_vs_origin": 0.0737,
         "all_healthy": false
       }
+    },
+    {
+      "cycle_idx": 12,
+      "main_u": 486,
+      "main_throughput_and_health": {
+        "updates": 416,
+        "total_wall_seconds": 48222.01,
+        "total_effective_samples": 125223377,
+        "mean_sec_per_update": 115.92,
+        "effective_samples_per_sec": 2596.81,
+        "gpu_minutes_per_1m_samples": 6.42,
+        "gpu_hours_per_1m_samples": 0.107,
+        "peak_vram_gib": 81.76,
+        "phase_breakdown_sec": {
+          "rollout_sec": 64.4122,
+          "critic_eval_sec": 3.9618,
+          "actor_update_sec": 20.0823,
+          "critic_update_sec": 23.305,
+          "rnd_sec": null,
+          "checkpoint_sec": null
+        },
+        "critic_health": {
+          "mean_ev_mc": 0.3734,
+          "mean_slope": 0.9449,
+          "last_card_entropy": 0.20896190594428415,
+          "last_play_frac": 0.0902160827423791,
+          "max_initial_logp_error": 0.098127,
+          "mean_clip_fraction": 0.0001,
+          "last_anchor_kl": 0.08162921732159573,
+          "mean_approx_kl": 0.0
+        },
+        "tactical_coverage": {}
+      },
+      "sampling_audit": {
+        "total_episodes": 217087,
+        "total_exploiter_episodes": 43207,
+        "overall_exploiter_share": 0.199,
+        "exploiter_role_shares": {
+          "main_exploiter": 0.6578,
+          "league_exploiter": 0.3422
+        },
+        "archetype_subpool_shares": {
+          "all_meta": 0.3422,
+          "macro_collector": 0.2247,
+          "heavy_beatdown": 0.1774,
+          "air_assault": 0.153,
+          "control_siege": 0.1027
+        },
+        "max_single_exploiter_subpool_share": 0.3422,
+        "max_archetype_subpool_share": 0.3422,
+        "overall_specialist_compliance_rate": 0.989932,
+        "monopoly_free": true,
+        "per_exploiter": {
+          "opponent_main_exploiter_DYN_LEAGUE_Sat44M_64u_AsyncMainExp_r02_u000006_heavy_beatdown_u000006.safetensors": {
+            "policy_id": 1950000004,
+            "league_role": "main_exploiter",
+            "archetype": "heavy_beatdown",
+            "admitted_update": 6,
+            "ema_score_learner_persp": 0.9005963415055022,
+            "episodes_sampled": 6349,
+            "share_of_all_episodes": 0.0292,
+            "share_of_exploiter_subpool": 0.1469,
+            "specialist_compliance_rate": 0.989762
+          },
+          "opponent_main_exploiter_DYN_LEAGUE_Sat44M_64u_AsyncMainExp_r03_u000022_air_assault_u000022.safetensors": {
+            "policy_id": 1950000005,
+            "league_role": "main_exploiter",
+            "archetype": "air_assault",
+            "admitted_update": 22,
+            "ema_score_learner_persp": 0.9335546508655048,
+            "episodes_sampled": 6107,
+            "share_of_all_episodes": 0.0281,
+            "share_of_exploiter_subpool": 0.1413,
+            "specialist_compliance_rate": 0.994269
+          },
+          "opponent_league_exploiter_DYN_LEAGUE_Sat44M_64u_LeagueExp_c02_reset_u000038.safetensors": {
+            "policy_id": 1950000006,
+            "league_role": "league_exploiter",
+            "archetype": "all_meta",
+            "admitted_update": 38,
+            "ema_score_learner_persp": 0.8204798872994092,
+            "episodes_sampled": 14784,
+            "share_of_all_episodes": 0.0681,
+            "share_of_exploiter_subpool": 0.3422,
+            "specialist_compliance_rate": 1.0
+          },
+          "opponent_main_exploiter_DYN_LEAGUE_Sat44M_64u_MainExp_c03_macro_collector_u000054.safetensors": {
+            "policy_id": 1950000007,
+            "league_role": "main_exploiter",
+            "archetype": "macro_collector",
+            "admitted_update": 54,
+            "ema_score_learner_persp": 0.8681060299037225,
+            "episodes_sampled": 6378,
+            "share_of_all_episodes": 0.0294,
+            "share_of_exploiter_subpool": 0.1476,
+            "specialist_compliance_rate": 0.992788
+          },
+          "opponent_main_exploiter_LONGRUN_LEAGUE_Sat44M_MainExp_c03_control_siege_u000166.safetensors": {
+            "policy_id": 1950000008,
+            "league_role": "main_exploiter",
+            "archetype": "control_siege",
+            "admitted_update": 166,
+            "ema_score_learner_persp": 0.8616436428786753,
+            "episodes_sampled": 4439,
+            "share_of_all_episodes": 0.0204,
+            "share_of_exploiter_subpool": 0.1027,
+            "specialist_compliance_rate": 0.952241
+          },
+          "opponent_main_exploiter_LONGRUN_LEAGUE_Sat44M_MainExp_c07_macro_collector_u000294.safetensors": {
+            "policy_id": 1950000010,
+            "league_role": "main_exploiter",
+            "archetype": "macro_collector",
+            "admitted_update": 294,
+            "ema_score_learner_persp": 0.7902981727659892,
+            "episodes_sampled": 3329,
+            "share_of_all_episodes": 0.0153,
+            "share_of_exploiter_subpool": 0.077,
+            "specialist_compliance_rate": 0.987083
+          },
+          "opponent_main_exploiter_LONGRUN_LEAGUE_Sat44M_MainExp_c11_heavy_beatdown_u000422.safetensors": {
+            "policy_id": 1950000011,
+            "league_role": "main_exploiter",
+            "archetype": "heavy_beatdown",
+            "admitted_update": 422,
+            "ema_score_learner_persp": 0.6001602437592742,
+            "episodes_sampled": 1316,
+            "share_of_all_episodes": 0.0061,
+            "share_of_exploiter_subpool": 0.0305,
+            "specialist_compliance_rate": 0.977204
+          },
+          "opponent_main_exploiter_LONGRUN_LEAGUE_Sat44M_MainExp_c12_air_assault_u000454.safetensors": {
+            "policy_id": 1950000012,
+            "league_role": "main_exploiter",
+            "archetype": "air_assault",
+            "admitted_update": 454,
+            "ema_score_learner_persp": 0.5601167631263657,
+            "episodes_sampled": 505,
+            "share_of_all_episodes": 0.0023,
+            "share_of_exploiter_subpool": 0.0117,
+            "specialist_compliance_rate": 0.992079
+          }
+        }
+      },
+      "exploiters_trained": [
+        {
+          "exploiter_name": "LONGRUN_LEAGUE_Sat44M_MainExp_c13_control_siege",
+          "league_role": "main_exploiter",
+          "archetype": "control_siege",
+          "specialist_decks": [
+            "meta_mortar_spawner_knight_hero",
+            "meta_pekka_marcher_bridgespam",
+            "meta_recruits_cage_flyingmachine",
+            "meta_megaknight_ramrider_ronin",
+            "meta_goblin_demolisher_curse_bush",
+            "bc_0001_f419_princess_3e05ba9c",
+            "bc_0011_f172_princess_3b4baea0",
+            "bc_0013_f166_princess_ecd73ed6",
+            "bc_0014_f164_princess_a4a88ac1",
+            "bc_0015_f159_cannon_a2e31abf"
+          ],
+          "exploiter_param_count": 44300113,
+          "target_main_u": 486,
+          "target_main_param_count": 44300113,
+          "used_difficulty_curriculum": true,
+          "curriculum_init_score_threshold": 0.32,
+          "staged_reset_info": {
+            "staged_reset": true,
+            "source": "best_prior_same_archetype_44m",
+            "source_name": "LONGRUN_LEAGUE_Sat44M_MainExp_c03_control_siege",
+            "source_score_vs_main": 0.3984,
+            "source_checkpoint": "/content/crrl_training/runs/phase8_44m_league_20261211/LONGRUN_LEAGUE_Sat44M/opponents/opponent_main_exploiter_LONGRUN_LEAGUE_Sat44M_MainExp_c03_control_siege_u000166.safetensors",
+            "template_ppo": "/content/crrl_training/runs/phase8_44m_league_20261211/dyn_u70_base_ppo.safetensors"
+          },
+          "rnd_config": {
+            "rnd_adv_ratio": 0.06,
+            "rnd_decay_mode": "step_off",
+            "rnd_active_actor_updates": 4,
+            "rnd_end_ratio": 0.0,
+            "rnd_cross_gen_init": null
+          },
+          "pure_external_attack_metrics": {
+            "specialist_vs_151meta": {
+              "init_score_vs_main": 0.125,
+              "exploiter_score_vs_main": 0.3906,
+              "paired_gain": {
+                "n_pairs": 64,
+                "delta": 0.2656,
+                "ci95": [
+                  0.1836,
+                  0.3516
+                ],
+                "p_positive": 1.0
+              },
+              "pair_scores": [
+                0.5,
+                1.0,
+                0.25,
+                1.0,
+                0.5,
+                0.75,
+                0.5,
+                0.75,
+                0.25,
+                0.5,
+                0.25,
+                0.5,
+                0.0,
+                0.0,
+                0.75,
+                0.25,
+                0.0,
+                0.5,
+                0.0,
+                0.5,
+                0.5,
+                0.0,
+                1.0,
+                0.0,
+                0.25,
+                0.5,
+                1.0,
+                0.5,
+                0.25,
+                1.0,
+                0.25,
+                0.25,
+                0.25,
+                1.0,
+                0.5,
+                0.0,
+                0.0,
+                0.5,
+                0.0,
+                0.5,
+                0.25,
+                0.0,
+                0.25,
+                0.0,
+                0.25,
+                0.5,
+                0.5,
+                1.0,
+                1.0,
+                0.0,
+                0.25,
+                0.75,
+                0.0,
+                0.5,
+                0.5,
+                0.0,
+                0.0,
+                0.75,
+                0.5,
+                0.0,
+                0.5,
+                0.0,
+                0.5,
+                0.0
+              ]
+            },
+            "focal_mirror": {
+              "init_score_vs_main": 0.1328,
+              "exploiter_score_vs_main": 0.4375,
+              "paired_gain": {
+                "n_pairs": 64,
+                "delta": 0.3047,
+                "ci95": [
+                  0.25,
+                  0.3672
+                ],
+                "p_positive": 1.0
+              },
+              "pair_scores": [
+                0.75,
+                0.25,
+                0.75,
+                0.25,
+                0.75,
+                0.5,
+                0.5,
+                0.25,
+                0.25,
+                0.25,
+                0.75,
+                0.5,
+                0.5,
+                0.0,
+                0.25,
+                0.5,
+                0.5,
+                0.5,
+                0.25,
+                0.5,
+                0.25,
+                0.5,
+                0.5,
+                0.75,
+                0.0,
+                0.5,
+                0.5,
+                0.5,
+                0.75,
+                0.5,
+                0.5,
+                0.5,
+                0.0,
+                0.5,
+                0.5,
+                1.0,
+                0.25,
+                0.5,
+                0.5,
+                0.0,
+                0.25,
+                0.5,
+                0.25,
+                0.5,
+                0.5,
+                0.5,
+                0.5,
+                0.5,
+                0.75,
+                0.5,
+                0.5,
+                0.5,
+                0.25,
+                0.0,
+                0.5,
+                0.5,
+                0.25,
+                0.5,
+                0.5,
+                0.5,
+                0.75,
+                0.5,
+                0.25,
+                0.0
+              ]
+            }
+          },
+          "policy_divergence_and_complementarity": {
+            "vs_init": {
+              "card5_jsd_norm": 0.00896,
+              "joint2307_jsd_norm": 0.02028,
+              "joint_top1_disagree_rate": 0.0,
+              "card5_top1_disagree_rate": 0.0108
+            },
+            "vs_target_main": {
+              "card5_jsd_norm": 0.00834,
+              "joint2307_jsd_norm": 0.01631,
+              "joint_top1_disagree_rate": 0.0,
+              "card5_top1_disagree_rate": 0.0378
+            },
+            "min_same_archetype_archive_card5_jsd": 0.00896,
+            "min_same_archetype_signature_l1": 0.01447,
+            "mean_wait_prob_on_ref256": 0.87324,
+            "mean_card_entropy_on_ref256": 0.39303,
+            "archive_comparisons": [
+              {
+                "policy_id": 1950000004,
+                "archetype": "heavy_beatdown",
+                "same_archetype": false,
+                "card5_jsd_norm": 0.04038,
+                "signature_l1": null
+              },
+              {
+                "policy_id": 1950000005,
+                "archetype": "air_assault",
+                "same_archetype": false,
+                "card5_jsd_norm": 0.04904,
+                "signature_l1": null
+              },
+              {
+                "policy_id": 1950000006,
+                "archetype": "all_meta",
+                "same_archetype": false,
+                "card5_jsd_norm": 0.01266,
+                "signature_l1": 0.04807
+              },
+              {
+                "policy_id": 1950000007,
+                "archetype": "macro_collector",
+                "same_archetype": false,
+                "card5_jsd_norm": 0.04185,
+                "signature_l1": 0.0418
+              },
+              {
+                "policy_id": 1950000008,
+                "archetype": "control_siege",
+                "same_archetype": true,
+                "card5_jsd_norm": 0.00896,
+                "signature_l1": 0.01447
+              },
+              {
+                "policy_id": 1950000010,
+                "archetype": "macro_collector",
+                "same_archetype": false,
+                "card5_jsd_norm": 0.04839,
+                "signature_l1": 0.04436
+              },
+              {
+                "policy_id": 1950000011,
+                "archetype": "heavy_beatdown",
+                "same_archetype": false,
+                "card5_jsd_norm": null,
+                "signature_l1": 0.01166
+              },
+              {
+                "policy_id": 1950000012,
+                "archetype": "air_assault",
+                "same_archetype": false,
+                "card5_jsd_norm": null,
+                "signature_l1": 0.01061
+              }
+            ]
+          },
+          "three_criteria_gate": {
+            "criterion_1_absolute_strength": true,
+            "criterion_2_relative_gain": true,
+            "criterion_3_archive_complementarity": true,
+            "admitted": true
+          },
+          "probe": {
+            "empty_8": {
+              "Wizard": 1.0,
+              "DarkPrince": 33.0,
+              "MiniPekka": 24.4,
+              "MinionHorde": 41.6,
+              "Elixir Collector": 93.5,
+              "ZapMachine": 2.7,
+              "Giant": 1.9,
+              "Rage": 1.9
+            },
+            "horde_vs_wiz": 33.3,
+            "vs_wiz": {
+              "Wizard": 0.9,
+              "DarkPrince": 37.1,
+              "MiniPekka": 28.7,
+              "MinionHorde": 33.3
+            },
+            "vs_bal": {
+              "Wizard": 1.2,
+              "DarkPrince": 33.4,
+              "MiniPekka": 25.7,
+              "MinionHorde": 39.7
+            },
+            "wait_5e": 100.0
+          },
+          "throughput_and_tactical_coverage": {
+            "updates": 22,
+            "total_wall_seconds": 2373.8,
+            "total_effective_samples": 5634553,
+            "mean_sec_per_update": 107.9,
+            "effective_samples_per_sec": 2373.65,
+            "gpu_minutes_per_1m_samples": 7.02,
+            "gpu_hours_per_1m_samples": 0.117,
+            "peak_vram_gib": 86.33,
+            "phase_breakdown_sec": {
+              "rollout_sec": 49.5221,
+              "critic_eval_sec": 3.4377,
+              "actor_update_sec": 16.8821,
+              "critic_update_sec": 21.9694,
+              "rnd_sec": null,
+              "checkpoint_sec": null
+            },
+            "critic_health": {
+              "mean_ev_mc": 0.3648,
+              "mean_slope": 0.9727,
+              "last_card_entropy": 0.20773578408120513,
+              "last_play_frac": 0.09197571517911993,
+              "max_initial_logp_error": 0.025436,
+              "mean_clip_fraction": 0.0054,
+              "last_anchor_kl": 0.059242404422357384,
+              "mean_approx_kl": 0.0003
+            },
+            "tactical_coverage": {
+              "unique_zone_formations": 14770.09091,
+              "unique_zone_formations_last": 14495.0,
+              "zone_formation_entropy": 7.01615,
+              "zone_formation_entropy_last": 7.0269,
+              "active_own_zones_mean": 1.43189,
+              "active_own_zones_mean_last": 1.4525,
+              "building_present_rate": 0.24661,
+              "building_present_rate_last": 0.24077,
+              "building_econ_synergy_rate": 0.08421,
+              "building_econ_synergy_rate_last": 0.09209,
+              "buffed_push_synergy_rate": 0.07935,
+              "buffed_push_synergy_rate_last": 0.07922,
+              "center_pull_kite_rate": 0.12996,
+              "center_pull_kite_rate_last": 0.12628,
+              "split_lane_pressure_rate": 0.09245,
+              "split_lane_pressure_rate_last": 0.10449,
+              "rnd_raw_err_mean": 0.06025,
+              "rnd_raw_err_mean_last": 0.03463,
+              "rnd_adv_ratio_achieved": 0.06,
+              "rnd_adv_ratio_achieved_last": 0.0,
+              "rnd_adv_ratio_achieved_all_updates_mean": 0.01636
+            }
+          },
+          "total_cycle_wall_seconds": 2531.55,
+          "admitted_policy_id": 1950000013,
+          "admitted_checkpoint_name": "opponent_main_exploiter_LONGRUN_LEAGUE_Sat44M_MainExp_c13_control_siege_u000486.safetensors"
+        }
+      ],
+      "dynamic_pressure_trigger": {
+        "train_main_exploiter": true,
+        "train_league_exploiter": false,
+        "reason": "main_overcame_existing_pressure_spawning_new_attacker",
+        "selected_archetype": "control_siege",
+        "total_exploiters_in_pool": 8,
+        "competitive_exploiter_count": 2,
+        "near_5050_exploiter_count": 2,
+        "competitive_league_exploiter_count": 0,
+        "min_exploiter_learner_ema": 0.5601,
+        "mean_exploiter_learner_ema": 0.7919,
+        "best_learner_ema_by_archetype": {
+          "heavy_beatdown": 0.6002,
+          "air_assault": 0.5601,
+          "macro_collector": 0.7903,
+          "control_siege": 0.8616
+        }
+      }
     }
   ],
   "origin_dev_scores": {
@@ -46026,20 +46548,20 @@
     "blind_v3_hist_ref_128g": 0.8604
   },
   "six_longrun_entry_gates": {
-    "cycles_completed": 12,
-    "total_exploiters_trained": 10,
-    "total_exploiters_admitted": 4,
-    "throughput_cv": 0.0198,
-    "main_gpu_hours": 75.6637,
+    "cycles_completed": 13,
+    "total_exploiters_trained": 11,
+    "total_exploiters_admitted": 5,
+    "throughput_cv": 0.0269,
+    "main_gpu_hours": 89.0587,
     "exploiter_gpu_hours": 0.0,
-    "total_ppo_gpu_hours": 75.6637,
+    "total_ppo_gpu_hours": 89.0587,
     "exploiter_to_main_gpu_ratio": 0.0,
-    "mean_league_dev_score": 0.9459,
+    "mean_league_dev_score": 0.0,
     "plain_ppo_dev_score": null,
     "gate_1_no_monopoly": true,
     "gate_2_repeated_exploiter_pressure": false,
     "gate_3_no_dev_degradation": true,
-    "gate_4_policy_and_critic_healthy": false,
+    "gate_4_policy_and_critic_healthy": true,
     "gate_5_throughput_and_resume_stable": true,
     "gate_6_dev_non_inferior": true,
     "gate_6_compute_roi_justified": true,
