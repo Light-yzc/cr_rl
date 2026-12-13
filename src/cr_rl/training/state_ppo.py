@@ -2818,7 +2818,7 @@ def _critic_run_items(
             v_pred_tot = (mh_out["win"] + mh_out["tower"])[val_mask].float()
             v_tot_tgt = ch_tgts["win"] + ch_tgts["tower"]
             v_obj = v_obj + 0.5 * (v_pred_tot - v_tot_tgt).square().mean()
-            v_mse = 0.5 * (v_pred_tot - v_ret).square().mean()
+            v_mse = 0.5 * (v_pred_tot - v_tot_tgt).square().mean()
         elif can_dual_hl:
             with _amp_context(device, precision):
                 (values, logits_l, phi_t, v_short), next_c = model.forward_state(

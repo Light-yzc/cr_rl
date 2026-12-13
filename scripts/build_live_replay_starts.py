@@ -32,9 +32,17 @@ if str(ROOT / ".cache/vendor/crforge/python") not in sys.path:
 
 
 def _ensure_java_home() -> None:
-    if os.environ.get("JAVA_HOME") and Path(os.environ["JAVA_HOME"]).exists():
+    cur = os.environ.get("JAVA_HOME", "")
+    if cur and (
+        (Path(cur) / "lib/server/libjvm.dylib").is_file()
+        or (Path(cur) / "bin/server/jvm.dll").is_file()
+        or (Path(cur) / "lib/server/libjvm.so").is_file()
+        or (Path(cur) / "bin/java.exe").is_file()
+        or (Path(cur) / "bin/java").is_file()
+    ):
         return
     candidates = [
+        Path("/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home"),
         Path(r"G:\Android studio\jbr"),
         Path(r"C:\Program Files\Eclipse Adoptium\jdk-21"),
         Path(r"C:\Program Files\Java\jdk-21"),
@@ -301,8 +309,10 @@ def _extract_match_spec(run_dir: Path, adapter, vocab_set: set[str]):
                         ]
                         p_kind = adapter._card_play_kind.get(cname, S.PLAY_TROOP)
                         if p_kind != S.PLAY_TROOP and opp_ents:
-                            bx = int(sum(int(e.get("x", 9000)) for e in opp_ents) / len(opp_ents))
-                            by = int(sum(int(e.get("y", 16000)) for e in opp_ents) / len(opp_ents))
+                            troop_ents = [e for e in opp_ents if int(e.get("kind", -1)) == S.KIND_CHARACTER]
+                            tgt_ents = troop_ents or opp_ents
+                            bx = int(sum(int(e.get("x", 9000)) for e in tgt_ents) / len(tgt_ents))
+                            by = int(sum(int(e.get("y", 16000)) for e in tgt_ents) / len(tgt_ents))
                             col = max(0, min(17, S.to_seat_x(seat, bx) // 1000))
                             row = max(0, min(31, S.to_seat_y(seat, by) // 1000))
                         elif p_kind != S.PLAY_TROOP:
@@ -349,21 +359,22 @@ def detect_active_cutoff_ticks(
     end_tick: int,
     own_seat: int,
 ) -> tuple[int | None, bool, str | None]:
-    """Detect opponent AFK or mid/second-half give-ups and return `(cutoff_tick, truncated, err)`.
+    """Detect opponent AFK or early/mid/late give-ups and return `(cutoff_tick, truncated, err)`.
 
-    - Full AFK (`<4` opponent plays or `<4` own plays): rejected (`None`).
-    - Mid-game disconnect (`>=36s` idle in 1x elixir or `>=22s` idle in 2x+ elixir after combat starts):
-      truncates right after the last play preceding the disconnect (`+48` ticks = `2.4s`).
-    - Second-half give-up (`>=15s` tail idle, or `>=11s` tail idle while own seat played `>=2` more cards):
-      truncates right after the opponent's last real play (`+48` ticks = `2.4s`).
-    - If remaining active contested prefix is `<48s` (`<960` ticks) or `<4` plays per seat: rejected.
+    - Full AFK (`<3` opponent plays or `<3` own plays): rejected (`None`).
+    - Mid-game disconnect (`>=50s` gap in 1x elixir or `>=32s` gap in 2x+ elixir before subsequent plays):
+      truncates right after the last play preceding the disconnect (`+32` ticks = `1.6s`).
+    - Early/second-half give-up (`>=14s` tail idle, or `>=10s` tail idle while own seat played `>=2` more cards):
+      truncates right after the opponent's last real play (`+32` ticks = `1.6s`) so the clean pre-surrender
+      opening/mid-game prefix is salvaged!
+    - If remaining active contested prefix is `<18s` (`<360` ticks) or `<3` plays per seat: rejected.
     """
     opp_seat = 1 - int(own_seat)
     own_p = sorted(plays.get(own_seat, []), key=lambda x: int(x["submit_tick"]))
     opp_p = sorted(plays.get(opp_seat, []), key=lambda x: int(x["submit_tick"]))
-    if len(opp_p) < 4:
+    if len(opp_p) < 3:
         return None, False, "opponent_afk"
-    if len(own_p) < 4:
+    if len(own_p) < 3:
         return None, False, "too_few_own_plays"
 
     first_any = min(int(own_p[0]["submit_tick"]), int(opp_p[0]["submit_tick"]))
@@ -372,34 +383,32 @@ def detect_active_cutoff_ticks(
     cutoff = int(end_tick)
     truncated = False
 
-    # 1) Mid-game disconnect check on opponent (and own seat)
+    # 1) Mid-game disconnect check (only when plays resume after a massive >=22s/18s capped leak)
     for seq in (opp_p, own_p):
         tks = [int(x["submit_tick"]) for x in seq if int(x["submit_tick"]) >= combat_start]
         for a, b in zip(tks, tks[1:]):
-            # 1x elixir fills 0->10 in 28s (560 ticks); >=36s (720 ticks) guarantees >8s capped leak.
-            # 2x elixir (tick>=2400) fills 0->10 in 14s (280 ticks); >=22s (440 ticks) guarantees >8s capped leak.
-            gap_limit = 440 if a >= 2400 else 720
-            if (b - a) >= gap_limit and (a + 48) < cutoff:
-                cutoff = a + 48
+            gap_limit = 640 if a >= 2400 else 1000
+            if (b - a) >= gap_limit and (a + 32) < cutoff:
+                cutoff = a + 32
                 truncated = True
                 break
 
-    # 2) Second-half opponent give-up check within [0, cutoff]
+    # 2) Tail / early opponent give-up check within [0, cutoff]: salvage pre-surrender contested prefix!
     opp_before = [int(x["submit_tick"]) for x in opp_p if int(x["submit_tick"]) <= cutoff]
     own_before = [int(x["submit_tick"]) for x in own_p if int(x["submit_tick"]) <= cutoff]
-    if len(opp_before) < 4 or len(own_before) < 4:
+    if len(opp_before) < 3 or len(own_before) < 3:
         return None, False, "opponent_early_giveup"
 
     last_opp = opp_before[-1]
     tail_idle = cutoff - last_opp
     own_after = sum(1 for t in own_before if t > last_opp + 40)
-    if tail_idle >= 300 or (tail_idle >= 220 and own_after >= 2):
-        cutoff = min(cutoff, last_opp + 48)
+    if tail_idle >= 280 or (tail_idle >= 200 and own_after >= 2):
+        cutoff = min(cutoff, last_opp + 32)
         truncated = True
 
     opp_kept = sum(1 for t in opp_before if t <= cutoff)
     own_kept = sum(1 for t in own_before if t <= cutoff)
-    if cutoff < 960 or opp_kept < 4 or own_kept < 4:
+    if cutoff < 360 or opp_kept < 3 or own_kept < 3:
         return None, False, "opponent_early_giveup"
     return cutoff, truncated, None
 
@@ -413,9 +422,9 @@ def truncate_crforge_afk_steps(
     own_seat: int,
     elix_idx: int,
 ) -> tuple[int | None, bool, str | None]:
-    """Verify simulated CrForge elixir bars and truncate before any post-opening AFK 10-elixir leak."""
+    """Verify simulated CrForge elixir bars, salvage pre-surrender prefixes, and cut off any AFK/surrender tail."""
     T = min(len(obs_s0), len(obs_s1), len(acts_s0), len(acts_s1))
-    if T < 60:
+    if T < 40:
         return None, False, "too_short_in_crforge"
 
     opp_seat = 1 - int(own_seat)
@@ -425,50 +434,110 @@ def truncate_crforge_afk_steps(
 
     opp_steps = np.flatnonzero(acts_opp > 0)
     own_steps = np.flatnonzero(acts_own > 0)
-    if len(opp_steps) < 4 or len(own_steps) < 4:
+    if len(opp_steps) < 3 or len(own_steps) < 3:
         return None, False, "opponent_afk"
 
     first_any = min(int(opp_steps[0]), int(own_steps[0]))
     combat_step = max(first_any + 8, 45)
-    leaking = obs_opp[:, elix_idx] >= 98000  # >=9.8 elixir bars
+    leaking = obs_opp[:, elix_idx] >= 95000  # >=9.5 elixir bars
+    last_opp_all = int(opp_steps[-1])
 
     t_clean = T
     truncated = False
 
-    # 1) Continuous >=20 steps (8.0s) sitting at >=9.8 elixir without playing after combat started
+    # 1) Mid-game true disconnect BEFORE `last_opp_all` (where opponent later came back):
+    #    require >=45 steps (18.0s) continuous >=9.5e leak so normal 6-10s tactical 10-elixir standoffs are NEVER false-positived!
     cur_leak = 0
-    for t in range(combat_step, T):
+    for t in range(combat_step, last_opp_all):
         if acts_opp[t] > 0:
             cur_leak = 0
         elif leaking[t]:
             cur_leak += 1
-            if cur_leak >= 20:
+            if cur_leak >= 45:
                 leak_start = t - cur_leak + 1
-                t_clean = max(combat_step, leak_start + 3)
+                prev_opp = opp_steps[opp_steps < leak_start]
+                cut_pt = (int(prev_opp[-1]) + 4) if len(prev_opp) > 0 else leak_start
+                t_clean = max(40, cut_pt)
                 truncated = True
                 break
         else:
             cur_leak = 0
 
-    # 2) Tail give-up check within [0, t_clean)
+    # 2) Strict tail / early surrender cutoff right after the opponent's last real play within `[0, t_clean)`
     opp_valid = opp_steps[opp_steps < t_clean]
     own_valid = own_steps[own_steps < t_clean]
-    if len(opp_valid) < 4 or len(own_valid) < 4:
+    if len(opp_valid) < 3 or len(own_valid) < 3:
         return None, False, "opponent_early_giveup"
 
     last_opp = int(opp_valid[-1])
     tail_idle = (t_clean - 1) - last_opp
     tail_leak = int(leaking[last_opp + 1 : t_clean].sum()) if (last_opp + 1) < t_clean else 0
     own_after = int((own_valid > last_opp + 3).sum())
-    if tail_leak >= 10 or tail_idle >= 36 or (tail_idle >= 26 and own_after >= 2):
-        t_clean = min(t_clean, last_opp + 5)
+    if tail_leak >= 6 or tail_idle >= 20 or (tail_idle >= 14 and own_after >= 2):
+        t_clean = min(t_clean, last_opp + 4)
         truncated = True
 
     opp_final = int((acts_opp[:t_clean] > 0).sum())
     own_final = int((acts_own[:t_clean] > 0).sum())
-    if t_clean < 75 or opp_final < 4 or own_final < 4:
+    if t_clean < 38 or opp_final < 3 or own_final < 3:
         return None, False, "opponent_early_giveup"
     return int(t_clean), truncated, None
+
+
+def _find_exact_seed_and_reorder(vector, d0, f0, o0, d1, f1, o1, *, max_seeds: int = 512):
+    """Find a simulator seed + deck permutation that deals the exact opening 8-card cycle on unpatched CrForge."""
+    from cr_rl.data.opening_cycle import _native_env_match, native_opening_deals, reorder_for_deal
+
+    try:
+        vector.reset([1], [d0], [d1], [f0], [f1])
+        if vector.fault(0):
+            raise ValueError("reset_fault_with_forms")
+        _, match = _native_env_match(vector)
+    except Exception:
+        f0 = [0] * 8
+        f1 = [0] * 8
+        try:
+            vector.reset([1], [d0], [d1], [f0], [f1])
+            if vector.fault(0):
+                return None
+            _, match = _native_env_match(vector)
+        except Exception:
+            return None
+
+    def _split_kind(seat: int, d: list[str], f: list[int], o: list[int]):
+        side_deck = match.side(seat).deck()
+        kinds = [
+            (1 if c.forceToStartingHand() else (2 if c.omitFromStartingHand() else 0))
+            for c in side_deck
+        ]
+        perm_idx = sorted(range(8), key=lambda i: kinds[i])
+        inv = {old: new for new, old in enumerate(perm_idx)}
+        cd = [d[i] for i in perm_idx]
+        cf = [f[i] for i in perm_idx]
+        co = [inv[i] for i in o]
+        ck = [kinds[i] for i in perm_idx]
+        for h_pos in range(4):
+            if ck[co[h_pos]] == 2:
+                for q_pos in range(4, 8):
+                    if ck[co[q_pos]] != 2:
+                        co[h_pos], co[q_pos] = co[q_pos], co[h_pos]
+                        break
+        return cd, cf, co, ck
+
+    cd0, cf0, co0, ck0 = _split_kind(0, list(d0), list(f0), list(o0))
+    cd1, cf1, co1, ck1 = _split_kind(1, list(d1), list(f1), list(o1))
+    want_k0 = [ck0[i] for i in co0]
+    want_k1 = [ck1[i] for i in co1]
+
+    for seed in range(1, max_seeds + 1):
+        vector.reset([seed], [cd0], [cd1], [cf0], [cf1])
+        deals = native_opening_deals(vector)
+        nat0, nat1 = deals[0]["order"], deals[1]["order"]
+        if [ck0[i] for i in nat0] == want_k0 and [ck1[i] for i in nat1] == want_k1:
+            rd0, rf0 = reorder_for_deal(cd0, cf0, nat0, co0)
+            rd1, rf1 = reorder_for_deal(cd1, cf1, nat1, co1)
+            return int(seed), rd0, rf0, rd1, rf1
+    return None
 
 
 def _replay_in_crforge(vector, spec: dict, *, max_delay_ticks: int = 120):
@@ -479,14 +548,13 @@ def _replay_in_crforge(vector, spec: dict, *, max_delay_ticks: int = 120):
     f0, f1 = list(spec["forms"][0]), list(spec["forms"][1])
     o0, o1 = spec["orders"]
 
-    # Reset lane 0 with exact Evo/Hero forms (falling back to plain if a form is unsupported)
-    try:
-        vector.reset([1], [d0], [d1], [f0], [f1])
-    except Exception:
-        f0 = [0] * 8
-        f1 = [0] * 8
-        vector.reset([1], [d0], [d1], [f0], [f1])
-    vector.set_hand_order(0, o0, o1)
+    deal_fit = _find_exact_seed_and_reorder(vector, d0, f0, o0, d1, f1, o1)
+    if deal_fit is None:
+        return None, "opening_deal_seed_not_found"
+    sim_seed, rd0, rf0, rd1, rf1 = deal_fit
+    vector.reset([sim_seed], [rd0], [rd1], [rf0], [rf1])
+    if hasattr(vector, "set_hand_order"):
+        vector.set_hand_order(0, list(range(8)), list(range(8)))
 
     q0 = deque(spec["plays"][0])
     q1 = deque(spec["plays"][1])
@@ -496,7 +564,7 @@ def _replay_in_crforge(vector, spec: dict, *, max_delay_ticks: int = 120):
 
     hand_idx = list(schema.header["hand_card"])
     pend_idx = list(schema.header["hand_pending"])
-    max_steps = min(750, max(60, spec["end_tick"] // 8 + 4))
+    max_steps = min(750, max(42, spec["end_tick"] // 8 + 4))
 
     obs_s0: list[np.ndarray] = []
     obs_s1: list[np.ndarray] = []
@@ -560,7 +628,7 @@ def _replay_in_crforge(vector, spec: dict, *, max_delay_ticks: int = 120):
     if vector.fault(0):
         return None, "crforge_fault"
     T = len(ticks_list)
-    if T < 60:
+    if T < 40:
         return None, "too_short_in_crforge"
 
     obs0_np = np.stack(obs_s0)
@@ -587,7 +655,7 @@ def _replay_in_crforge(vector, spec: dict, *, max_delay_ticks: int = 120):
     opp_plays = int(((acts1_np if own_s == 0 else acts0_np)[:t_clean] > 0).sum())
     if own_plays < 3:
         return None, "own_afk"
-    if opp_plays < 5:
+    if opp_plays < 3:
         return None, "opponent_afk"
 
     last_tk = ticks_list[t_clean - 1]
@@ -596,7 +664,7 @@ def _replay_in_crforge(vector, spec: dict, *, max_delay_ticks: int = 120):
         1 for seat in (0, 1) for ev in spec["plays"][seat] if int(ev["submit_tick"]) <= last_tk - 24
     )
     exec_ratio = exec_in_window / max(1, due_in_window)
-    if exec_in_window < 8 or exec_ratio < 0.80:
+    if exec_in_window < 6 or exec_ratio < 0.80:
         return None, f"low_exec_ratio:{exec_in_window}/{due_in_window}"
 
     obs_arr = np.concatenate([obs0_np[:t_clean], obs1_np[:t_clean]], axis=0).astype(np.int32)
@@ -606,6 +674,8 @@ def _replay_in_crforge(vector, spec: dict, *, max_delay_ticks: int = 120):
     tks_arr = np.concatenate([tks_sub, tks_sub], axis=0)
     seats_arr = np.concatenate([np.zeros(t_clean, dtype=np.int32), np.ones(t_clean, dtype=np.int32)])
     was_truncated = bool(spec.get("truncated_giveup") or crf_truncated)
+    last_opp_play_step = int(np.flatnonzero((acts1_np if own_s == 0 else acts0_np)[:t_clean] > 0)[-1])
+    last_own_play_step = int(np.flatnonzero((acts0_np if own_s == 0 else acts1_np)[:t_clean] > 0)[-1])
     return {
         "observations": obs_arr,
         "packed_masks": masks_arr,
@@ -613,11 +683,15 @@ def _replay_in_crforge(vector, spec: dict, *, max_delay_ticks: int = 120):
         "ticks": tks_arr,
         "seats": seats_arr,
         "steps": int(t_clean),
+        "last_opp_play_step": last_opp_play_step,
+        "last_own_play_step": last_own_play_step,
         "executed_plays": exec_in_window,
         "source_plays": due_in_window,
         "omitted_plays": omitted,
         "truncated_giveup": was_truncated,
-        "forms": [f0, f1],
+        "forms": [rf0, rf1],
+        "initial_simulator_seed": int(sim_seed),
+        "runtime_decks": [rd0, rd1],
     }, None
 
 
@@ -689,11 +763,15 @@ def build_live_dataset(
                 seats=replayed["seats"],
             )
 
+            if spec["outcome"] not in ("win", "loss", "draw"):
+                rejected[f"outcome_{spec['outcome']}"] += 1
+                continue
             is_loss = spec["outcome"] == "loss"
-            cohort = "live_loss" if is_loss else "live_win"
+            cohort = "live_loss" if is_loss else ("live_win" if spec["outcome"] == "win" else "live_draw")
             selected_seats = [spec["own_seat"]] if is_loss else [0, 1]
             human_seat = int(1 - int(spec["own_seat"]))
             was_trunc = bool(replayed.get("truncated_giveup"))
+            sim_seed = int(replayed.get("initial_simulator_seed", 1))
 
             replays_meta.append({
                 "canonical_game_signature": sig,
@@ -702,7 +780,10 @@ def build_live_dataset(
                 "own_seat": spec["own_seat"],
                 "human_seat": human_seat,
                 "cohort": cohort,
-                "decks": spec["decks"],
+                "decks": replayed.get("runtime_decks") or spec["decks"],
+                "source_decks": spec["decks"],
+                "source_forms": spec["forms"],
+                "initial_simulator_seed": sim_seed,
                 "steps": replayed["steps"],
                 "executed_plays": replayed["executed_plays"],
                 "source_plays": replayed["source_plays"],
@@ -714,10 +795,24 @@ def build_live_dataset(
                 "cohort": cohort,
                 "selected_seats": selected_seats,
                 "human_seat": human_seat,
+                "seed": sim_seed,
             }
+            # Strictly clamp takeover cutpoints BEFORE any opponent/own surrender tail!
+            # Note: ReplayStartPool only replays prefix `0 .. cut_step-1` and hands BOTH seats over to live RL at `cut_step`.
+            last_opp_st = int(replayed.get("last_opp_play_step", int(replayed["steps"]) - 4))
+            last_own_st = int(replayed.get("last_own_play_step", int(replayed["steps"]) - 4))
+            tail_margin = 2 if was_trunc else 12
+            safe_active_cut = min(int(replayed["steps"]) - tail_margin, last_opp_st + 2)
+            if is_loss:
+                safe_active_cut = min(safe_active_cut, last_own_st + 2)
+            if safe_active_cut < 35:
+                rejected["opponent_early_giveup"] += 1
+                (out_dir / rel_path).unlink(missing_ok=True)
+                replays_meta.pop()
+                continue
+            shard_item["max_cut_step"] = int(safe_active_cut)
             if was_trunc:
                 shard_item["truncated_giveup"] = True
-                shard_item["max_cut_step"] = max(35, int(replayed["steps"]) - 4)
             shards_manifest.append(shard_item)
             assignments[sig] = "train"
 

@@ -590,12 +590,12 @@ def run_block(target: int, base_lr_override: float | None = None, seed_offset: i
         play_slot_entropy_coef=0.0,
         hand_card_barrier_coef=0.0,
         hand_card_min_share=0.10,
-        # Closed-Loop Reserve-To-Wait + Realistic 300-600ms Action Delay + True Uniform 151-Deck League
+        # Closed-Loop Reserve-To-Wait + Realistic 400-800ms (1-2 8-tick steps) Action Delay + True Uniform 151-Deck League
         opponent_tile_argmax=False,
         max_initial_logp_error=0.05,
         reserve_to_wait=True,
-        action_delay_min=6,
-        action_delay_max=12,
+        action_delay_min=1,
+        action_delay_max=2,
         allow_reward_migration=True,
         allow_deck_migration=True,
         ppo_only=True,

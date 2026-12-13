@@ -668,7 +668,7 @@ class CriticDualDistributionalHead(nn.Module):
             oh_sp = ((oh_phys[..., 6] + oh_phys[..., 7] + oh_phys[..., 1]).clamp(0.0, 1.5) * (0.4 + 0.6 * oh_phys[..., 14])).sum(dim=-1) / 2.0
             eh_sp = ((eh_phys[..., 6] + eh_phys[..., 7] + eh_phys[..., 1]).clamp(0.0, 1.5) * (0.4 + 0.6 * eh_phys[..., 14])).sum(dim=-1) / 2.0
             oh_dps = ((1.0 - oh_phys[..., 1]) * (oh_phys[..., 14] + 0.5 * oh_phys[..., 12])).max(dim=-1).values
-            eh_dps = ((1.0 - eh_phys[..., 1]) * (oh_phys[..., 14] + 0.5 * eh_phys[..., 12])).max(dim=-1).values
+            eh_dps = ((1.0 - eh_phys[..., 1]) * (eh_phys[..., 14] + 0.5 * eh_phys[..., 12])).max(dim=-1).values
 
             oh_spell = (oh_phys[..., 1] * (1.0 - oh_phys[..., 10]) * oh_phys[..., 14]).max(dim=-1).values
             eh_spell = (eh_phys[..., 1] * (1.0 - eh_phys[..., 10]) * eh_phys[..., 14]).max(dim=-1).values

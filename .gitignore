@@ -16,3 +16,11 @@ wandb/
 
 .venv-v100/
 .tmp_*/
+
+# Never commit model weights, checkpoints, or raw datasets to Git
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+*.onnx
+datasets/**
