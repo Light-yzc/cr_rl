@@ -1,0 +1,105 @@
+{
+  "arm_dir": "/content/crrl_training/runs/phase4_u2080_20261210/LEAGUE_DB_RND02_u2080_Exploiters_RS20_32u",
+  "total_episodes": 16384,
+  "total_exploiter_episodes": 3338,
+  "total_exploiter_share": 0.2037,
+  "overall_specialist_compliance_rate": 0.993709,
+  "per_exploiter": {
+    "opponent_exploiter_E1.safetensors": {
+      "policy_id": 1073744976,
+      "role": "historical",
+      "is_exploiter": true,
+      "specialist_decks_count": 8,
+      "episodes_sampled": 677,
+      "episode_share": 0.0413,
+      "unique_decks_used": 9,
+      "top5_decks": [
+        [
+          "bc_0001_f419_princess_3e05ba9c",
+          97
+        ],
+        [
+          "bc_0016_f156_princess_55f76b0d",
+          91
+        ],
+        [
+          "bc_0002_f347_princess_fc180dfe",
+          89
+        ],
+        [
+          "bc_0007_f181_princess_5d02cf13",
+          89
+        ],
+        [
+          "meta_megaknight_wallbreakers_lp",
+          82
+        ]
+      ],
+      "specialist_compliance_rate": 0.98966
+    },
+    "opponent_exploiter_E2.safetensors": {
+      "policy_id": 1073744977,
+      "role": "historical",
+      "is_exploiter": true,
+      "specialist_decks_count": 8,
+      "episodes_sampled": 1270,
+      "episode_share": 0.0775,
+      "unique_decks_used": 9,
+      "top5_decks": [
+        [
+          "meta_goblin_giant_machine_witch",
+          171
+        ],
+        [
+          "meta_egolem_healer_edrag",
+          168
+        ],
+        [
+          "bc_0030_f118_chef_1d524003",
+          161
+        ],
+        [
+          "bc_0008_f177_princess_9e993a50",
+          158
+        ],
+        [
+          "user_giant_sparky_pump_horde_evo_hero_giant",
+          158
+        ]
+      ],
+      "specialist_compliance_rate": 0.988976
+    },
+    "opponent_exploiter_E3.safetensors": {
+      "policy_id": 1073744978,
+      "role": "historical",
+      "is_exploiter": true,
+      "specialist_decks_count": 151,
+      "episodes_sampled": 1391,
+      "episode_share": 0.0849,
+      "unique_decks_used": 148,
+      "top5_decks": [
+        [
+          "replay_general_opp",
+          674
+        ],
+        [
+          "bc_0114_f35_princess_45615720",
+          10
+        ],
+        [
+          "bc_0067_f66_princess_64cf8e8c",
+          10
+        ],
+        [
+          "bc_0053_f82_princess_1b33eecc",
+          10
+        ],
+        [
+          "bc_0134_f27_princess_71687027",
+          10
+        ]
+      ],
+      "specialist_compliance_rate": 1.0
+    }
+  }
+}

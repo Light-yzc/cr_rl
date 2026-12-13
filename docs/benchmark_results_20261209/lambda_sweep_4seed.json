@@ -1,0 +1,636 @@
+{
+  "u2396": {
+    "label": "u=2396",
+    "seeds": [
+      20261209,
+      20261219,
+      20261229,
+      20261239
+    ],
+    "all_frames": {
+      "lam_0.95": {
+        "Elixir Collector": {
+          "mean": -0.0605,
+          "se": 0.0349,
+          "n_pos": 1,
+          "n": 4
+        },
+        "Rage": {
+          "mean": -0.026,
+          "se": 0.0142,
+          "n_pos": 1,
+          "n": 4
+        },
+        "Giant": {
+          "mean": 0.108,
+          "se": 0.0668,
+          "n_pos": 3,
+          "n": 4
+        },
+        "MinionHorde": {
+          "mean": 0.037,
+          "se": 0.0279,
+          "n_pos": 3,
+          "n": 4
+        },
+        "ZapMachine": {
+          "mean": -0.0218,
+          "se": 0.0181,
+          "n_pos": 1,
+          "n": 4
+        },
+        "Wizard": {
+          "mean": -0.0083,
+          "se": 0.0076,
+          "n_pos": 1,
+          "n": 4
+        },
+        "MiniPekka": {
+          "mean": -0.0225,
+          "se": 0.013,
+          "n_pos": 1,
+          "n": 4
+        },
+        "DarkPrince": {
+          "mean": -0.0057,
+          "se": 0.011,
+          "n_pos": 2,
+          "n": 4
+        },
+        "HordeVsWiz": {
+          "mean": 0.0362,
+          "se": 0.0329,
+          "n_pos": 3,
+          "n": 4
+        },
+        "Wait5e": {
+          "mean": -0.1673,
+          "se": 0.1408,
+          "n_pos": 2,
+          "n": 4
+        }
+      },
+      "lam_0.975": {
+        "Elixir Collector": {
+          "mean": -0.0335,
+          "se": 0.0296,
+          "n_pos": 2,
+          "n": 4
+        },
+        "Rage": {
+          "mean": -0.0148,
+          "se": 0.0125,
+          "n_pos": 2,
+          "n": 4
+        },
+        "Giant": {
+          "mean": 0.057,
+          "se": 0.0592,
+          "n_pos": 2,
+          "n": 4
+        },
+        "MinionHorde": {
+          "mean": 0.022,
+          "se": 0.0231,
+          "n_pos": 2,
+          "n": 4
+        },
+        "ZapMachine": {
+          "mean": -0.009,
+          "se": 0.0177,
+          "n_pos": 2,
+          "n": 4
+        },
+        "Wizard": {
+          "mean": -0.0053,
+          "se": 0.006,
+          "n_pos": 1,
+          "n": 4
+        },
+        "MiniPekka": {
+          "mean": -0.015,
+          "se": 0.0107,
+          "n_pos": 2,
+          "n": 4
+        },
+        "DarkPrince": {
+          "mean": -0.0015,
+          "se": 0.0098,
+          "n_pos": 2,
+          "n": 4
+        },
+        "HordeVsWiz": {
+          "mean": 0.0228,
+          "se": 0.0242,
+          "n_pos": 2,
+          "n": 4
+        },
+        "Wait5e": {
+          "mean": -0.0678,
+          "se": 0.1237,
+          "n_pos": 2,
+          "n": 4
+        }
+      },
+      "lam_0.99": {
+        "Elixir Collector": {
+          "mean": -0.01,
+          "se": 0.0245,
+          "n_pos": 2,
+          "n": 4
+        },
+        "Rage": {
+          "mean": -0.0045,
+          "se": 0.01,
+          "n_pos": 1,
+          "n": 4
+        },
+        "Giant": {
+          "mean": 0.0122,
+          "se": 0.0503,
+          "n_pos": 2,
+          "n": 4
+        },
+        "MinionHorde": {
+          "mean": 0.0052,
+          "se": 0.0188,
+          "n_pos": 2,
+          "n": 4
+        },
+        "ZapMachine": {
+          "mean": 0.0025,
+          "se": 0.0161,
+          "n_pos": 2,
+          "n": 4
+        },
+        "Wizard": {
+          "mean": -0.0033,
+          "se": 0.0048,
+          "n_pos": 1,
+          "n": 4
+        },
+        "MiniPekka": {
+          "mean": -0.0063,
+          "se": 0.0083,
+          "n_pos": 2,
+          "n": 4
+        },
+        "DarkPrince": {
+          "mean": 0.0043,
+          "se": 0.0099,
+          "n_pos": 2,
+          "n": 4
+        },
+        "HordeVsWiz": {
+          "mean": 0.0047,
+          "se": 0.0178,
+          "n_pos": 2,
+          "n": 4
+        },
+        "Wait5e": {
+          "mean": 0.0222,
+          "se": 0.0982,
+          "n_pos": 1,
+          "n": 4
+        }
+      },
+      "lam_0.995": {
+        "Elixir Collector": {
+          "mean": -0.0002,
+          "se": 0.0225,
+          "n_pos": 2,
+          "n": 4
+        },
+        "Rage": {
+          "mean": -0.0,
+          "se": 0.0092,
+          "n_pos": 1,
+          "n": 4
+        },
+        "Giant": {
+          "mean": -0.0075,
+          "se": 0.0461,
+          "n_pos": 2,
+          "n": 4
+        },
+        "MinionHorde": {
+          "mean": -0.005,
+          "se": 0.0174,
+          "n_pos": 2,
+          "n": 4
+        },
+        "ZapMachine": {
+          "mean": 0.0077,
+          "se": 0.0149,
+          "n_pos": 2,
+          "n": 4
+        },
+        "Wizard": {
+          "mean": -0.0013,
+          "se": 0.0041,
+          "n_pos": 2,
+          "n": 4
+        },
+        "MiniPekka": {
+          "mean": -0.0015,
+          "se": 0.0073,
+          "n_pos": 2,
+          "n": 4
+        },
+        "DarkPrince": {
+          "mean": 0.0075,
+          "se": 0.0097,
+          "n_pos": 2,
+          "n": 4
+        },
+        "HordeVsWiz": {
+          "mean": -0.0082,
+          "se": 0.0173,
+          "n_pos": 3,
+          "n": 4
+        },
+        "Wait5e": {
+          "mean": 0.06,
+          "se": 0.0913,
+          "n_pos": 1,
+          "n": 4
+        }
+      },
+      "lam_1.0": {
+        "Elixir Collector": {
+          "mean": 0.0118,
+          "se": 0.0204,
+          "n_pos": 2,
+          "n": 4
+        },
+        "Rage": {
+          "mean": 0.0052,
+          "se": 0.0084,
+          "n_pos": 2,
+          "n": 4
+        },
+        "Giant": {
+          "mean": -0.032,
+          "se": 0.0399,
+          "n_pos": 2,
+          "n": 4
+        },
+        "MinionHorde": {
+          "mean": -0.0213,
+          "se": 0.0153,
+          "n_pos": 1,
+          "n": 4
+        },
+        "ZapMachine": {
+          "mean": 0.0145,
+          "se": 0.0116,
+          "n_pos": 2,
+          "n": 4
+        },
+        "Wizard": {
+          "mean": 0.0017,
+          "se": 0.0037,
+          "n_pos": 2,
+          "n": 4
+        },
+        "MiniPekka": {
+          "mean": 0.0072,
+          "se": 0.0067,
+          "n_pos": 3,
+          "n": 4
+        },
+        "DarkPrince": {
+          "mean": 0.0123,
+          "se": 0.0085,
+          "n_pos": 3,
+          "n": 4
+        },
+        "HordeVsWiz": {
+          "mean": -0.0298,
+          "se": 0.0162,
+          "n_pos": 1,
+          "n": 4
+        },
+        "Wait5e": {
+          "mean": 0.098,
+          "se": 0.0894,
+          "n_pos": 3,
+          "n": 4
+        }
+      }
+    },
+    "play_only": {
+      "lam_0.95_play": {
+        "Elixir Collector": {
+          "mean": -0.0655,
+          "se": 0.004,
+          "n_pos": 0,
+          "n": 4
+        },
+        "Rage": {
+          "mean": -0.0285,
+          "se": 0.0016,
+          "n_pos": 0,
+          "n": 4
+        },
+        "Giant": {
+          "mean": 0.1193,
+          "se": 0.0058,
+          "n_pos": 4,
+          "n": 4
+        },
+        "MinionHorde": {
+          "mean": 0.0617,
+          "se": 0.0059,
+          "n_pos": 4,
+          "n": 4
+        },
+        "ZapMachine": {
+          "mean": -0.0255,
+          "se": 0.0017,
+          "n_pos": 0,
+          "n": 4
+        },
+        "Wizard": {
+          "mean": -0.0093,
+          "se": 0.0023,
+          "n_pos": 0,
+          "n": 4
+        },
+        "MiniPekka": {
+          "mean": -0.0358,
+          "se": 0.0043,
+          "n_pos": 0,
+          "n": 4
+        },
+        "DarkPrince": {
+          "mean": -0.0165,
+          "se": 0.0014,
+          "n_pos": 0,
+          "n": 4
+        },
+        "HordeVsWiz": {
+          "mean": 0.0697,
+          "se": 0.0082,
+          "n_pos": 4,
+          "n": 4
+        },
+        "Wait5e": {
+          "mean": -0.1567,
+          "se": 0.0295,
+          "n_pos": 0,
+          "n": 4
+        }
+      },
+      "lam_0.975_play": {
+        "Elixir Collector": {
+          "mean": -0.03,
+          "se": 0.0069,
+          "n_pos": 0,
+          "n": 4
+        },
+        "Rage": {
+          "mean": -0.0135,
+          "se": 0.003,
+          "n_pos": 0,
+          "n": 4
+        },
+        "Giant": {
+          "mean": 0.0535,
+          "se": 0.0107,
+          "n_pos": 4,
+          "n": 4
+        },
+        "MinionHorde": {
+          "mean": 0.0402,
+          "se": 0.0049,
+          "n_pos": 4,
+          "n": 4
+        },
+        "ZapMachine": {
+          "mean": -0.0103,
+          "se": 0.0017,
+          "n_pos": 0,
+          "n": 4
+        },
+        "Wizard": {
+          "mean": -0.0048,
+          "se": 0.0023,
+          "n_pos": 1,
+          "n": 4
+        },
+        "MiniPekka": {
+          "mean": -0.0215,
+          "se": 0.0035,
+          "n_pos": 0,
+          "n": 4
+        },
+        "DarkPrince": {
+          "mean": -0.0137,
+          "se": 0.0014,
+          "n_pos": 0,
+          "n": 4
+        },
+        "HordeVsWiz": {
+          "mean": 0.0475,
+          "se": 0.0081,
+          "n_pos": 4,
+          "n": 4
+        },
+        "Wait5e": {
+          "mean": -0.0158,
+          "se": 0.0492,
+          "n_pos": 2,
+          "n": 4
+        }
+      },
+      "lam_0.99_play": {
+        "Elixir Collector": {
+          "mean": 0.0025,
+          "se": 0.0086,
+          "n_pos": 2,
+          "n": 4
+        },
+        "Rage": {
+          "mean": 0.0002,
+          "se": 0.0038,
+          "n_pos": 1,
+          "n": 4
+        },
+        "Giant": {
+          "mean": -0.004,
+          "se": 0.0135,
+          "n_pos": 2,
+          "n": 4
+        },
+        "MinionHorde": {
+          "mean": 0.017,
+          "se": 0.0045,
+          "n_pos": 4,
+          "n": 4
+        },
+        "ZapMachine": {
+          "mean": 0.001,
+          "se": 0.0019,
+          "n_pos": 3,
+          "n": 4
+        },
+        "Wizard": {
+          "mean": -0.0025,
+          "se": 0.0018,
+          "n_pos": 1,
+          "n": 4
+        },
+        "MiniPekka": {
+          "mean": -0.008,
+          "se": 0.0017,
+          "n_pos": 0,
+          "n": 4
+        },
+        "DarkPrince": {
+          "mean": -0.0062,
+          "se": 0.0035,
+          "n_pos": 1,
+          "n": 4
+        },
+        "HordeVsWiz": {
+          "mean": 0.023,
+          "se": 0.008,
+          "n_pos": 4,
+          "n": 4
+        },
+        "Wait5e": {
+          "mean": 0.1333,
+          "se": 0.0625,
+          "n_pos": 3,
+          "n": 4
+        }
+      },
+      "lam_0.995_play": {
+        "Elixir Collector": {
+          "mean": 0.02,
+          "se": 0.0088,
+          "n_pos": 4,
+          "n": 4
+        },
+        "Rage": {
+          "mean": 0.008,
+          "se": 0.0041,
+          "n_pos": 4,
+          "n": 4
+        },
+        "Giant": {
+          "mean": -0.0348,
+          "se": 0.0153,
+          "n_pos": 0,
+          "n": 4
+        },
+        "MinionHorde": {
+          "mean": 0.0032,
+          "se": 0.0056,
+          "n_pos": 3,
+          "n": 4
+        },
+        "ZapMachine": {
+          "mean": 0.0067,
+          "se": 0.0035,
+          "n_pos": 3,
+          "n": 4
+        },
+        "Wizard": {
+          "mean": -0.0008,
+          "se": 0.0015,
+          "n_pos": 1,
+          "n": 4
+        },
+        "MiniPekka": {
+          "mean": -0.0008,
+          "se": 0.0017,
+          "n_pos": 1,
+          "n": 4
+        },
+        "DarkPrince": {
+          "mean": -0.0017,
+          "se": 0.0038,
+          "n_pos": 1,
+          "n": 4
+        },
+        "HordeVsWiz": {
+          "mean": 0.0068,
+          "se": 0.009,
+          "n_pos": 3,
+          "n": 4
+        },
+        "Wait5e": {
+          "mean": 0.218,
+          "se": 0.0632,
+          "n_pos": 4,
+          "n": 4
+        }
+      },
+      "lam_1.0_play": {
+        "Elixir Collector": {
+          "mean": 0.0445,
+          "se": 0.0079,
+          "n_pos": 4,
+          "n": 4
+        },
+        "Rage": {
+          "mean": 0.0192,
+          "se": 0.0035,
+          "n_pos": 4,
+          "n": 4
+        },
+        "Giant": {
+          "mean": -0.08,
+          "se": 0.0151,
+          "n_pos": 0,
+          "n": 4
+        },
+        "MinionHorde": {
+          "mean": -0.0187,
+          "se": 0.0046,
+          "n_pos": 0,
+          "n": 4
+        },
+        "ZapMachine": {
+          "mean": 0.0162,
+          "se": 0.0043,
+          "n_pos": 4,
+          "n": 4
+        },
+        "Wizard": {
+          "mean": 0.0032,
+          "se": 0.0015,
+          "n_pos": 3,
+          "n": 4
+        },
+        "MiniPekka": {
+          "mean": 0.0107,
+          "se": 0.0027,
+          "n_pos": 4,
+          "n": 4
+        },
+        "DarkPrince": {
+          "mean": 0.005,
+          "se": 0.0024,
+          "n_pos": 3,
+          "n": 4
+        },
+        "HordeVsWiz": {
+          "mean": -0.0203,
+          "se": 0.0077,
+          "n_pos": 1,
+          "n": 4
+        },
+        "Wait5e": {
+          "mean": 0.3197,
+          "se": 0.0514,
+          "n_pos": 4,
+          "n": 4
+        }
+      }
+    }
+  },
+  "wall_seconds": 797.2
+}

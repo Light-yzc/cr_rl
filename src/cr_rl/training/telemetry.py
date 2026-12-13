@@ -17,7 +17,7 @@ class TrainingTelemetry:
         run.define_metric("charts/optimizer_steps", hidden=True)
         run.define_metric("charts/critic_optimizer_steps", hidden=True)
         run.define_metric("critic/*", step_metric="charts/critic_optimizer_steps")
-        for group in ("policy", "selfplay", "value", "performance", "reward"):
+        for group in ("policy", "selfplay", "value", "performance", "reward", "awbc"):
             run.define_metric(group + "/*", step_metric="charts/learner_samples")
         run.define_metric("ppo/*", step_metric="charts/optimizer_steps")
         # These were accidentally emitted as charts by the first supervisor version.
@@ -34,7 +34,17 @@ class TrainingTelemetry:
             "learner_samples": samples,
         }
         values = {"charts/learner_samples": samples}
-        if phase in ("policy", "targets"):
+        if phase in ('awbc_playbuffer', 'expert_bc'):
+            prefix = 'awbc' if phase == 'awbc_playbuffer' else 'expert_bc'
+            for key,value in event.items():
+                if key not in ('phase','update') and isinstance(value,(int,float)) and math.isfinite(value):
+                    values[f'{prefix}/{key}']=value
+            if phase == 'expert_bc':
+                for group in ('baseline','validation'):
+                    for key,value in event.get(group, {}).items():
+                        if isinstance(value,(int,float)) and math.isfinite(value):
+                            values[f'expert_bc/{group}_{key}'] = value
+        elif phase in ("policy", "targets"):
             group = "policy" if phase == "policy" else "value"
             for key, value in event.items():
                 if key not in ("phase", "update", "learner_samples_total", "time_unix"):
@@ -121,6 +131,10 @@ class TrainingTelemetry:
             values["ppo_update/" + key] = value
         for key, value in summary.get("reward_component_sums", {}).items():
             values[f"reward/{key}_sum"] = value
+        for group in ('army_elixir_diagnostics','army_reward_distribution'):
+            for key,value in summary.get(group,{}).items():
+                if isinstance(value,(int,float)) and math.isfinite(value):
+                    values[f'reward/{group}/{key}']=value
         if "learner_reward_sum" in summary:
             values["reward/training_sum"] = summary["learner_reward_sum"]
         if "learner_raw_reward_sum" in summary:
@@ -178,7 +192,7 @@ def replay_rollout_metrics(path, telemetry):
 
 
 def rollout_value_diagnostics(path):
-    """Reconstruct the original pre-fit GAE targets from immutable rollout data.
+    """Reconstruct separate Actor and Critic targets from immutable rollout data.
 
     This is explained variance of the frozen rollout critic, not a post-fit value
     measurement. Nothing here changes training arrays, rewards or old values.
@@ -188,7 +202,7 @@ def rollout_value_diagnostics(path):
     import numpy as np
     import torch
 
-    from cr_rl.training.advantages import compute_gae
+    from cr_rl.training.advantages import compute_actor_critic_targets
 
     metadata = json.loads(path.with_suffix(path.suffix + ".json").read_text())
     if metadata.get("training_driver") != "persistent-v2":
@@ -205,18 +219,22 @@ def rollout_value_diagnostics(path):
     if not valid.any() or not all(np.isfinite(x).all() for x in (rewards, values, next_values)):
         raise ValueError("No finite valid value targets for diagnostics")
     shape = rewards.shape[0], -1
-    advantages, targets = compute_gae(
+    advantages, targets = compute_actor_critic_targets(
         torch.from_numpy(rewards.reshape(shape)),
         torch.from_numpy(values.reshape(shape)),
         torch.from_numpy(np.repeat(terminal[..., None], 2, axis=-1).reshape(shape)),
         torch.from_numpy(next_values[-1].reshape(-1)),
         gamma=metadata["gamma"],
         gae_lambda=metadata["gae_lambda"],
+        critic_gae_lambda=metadata.get("critic_gae_lambda"),
         next_values=torch.from_numpy(next_values.reshape(shape)),
         episode_ends=torch.from_numpy(np.repeat(ends[..., None], 2, axis=-1).reshape(shape)),
     )
     target = targets.numpy().reshape(rewards.shape)[valid]
     advantage = advantages.numpy().reshape(rewards.shape)[valid]
+    actor_target = advantage + values[valid]
+    critic_lambda = metadata.get("critic_gae_lambda")
+    critic_lambda = metadata["gae_lambda"] if critic_lambda is None else critic_lambda
     variance = float(target.var())
     result = dict(
         return_mean=float(target.mean()),
@@ -227,9 +245,20 @@ def rollout_value_diagnostics(path):
         value_std=float(values[valid].std()),
         target_count=int(valid.sum()),
         explained_variance_defined=variance > 1e-12,
+        actor_gae_lambda=metadata["gae_lambda"],
+        critic_gae_lambda=critic_lambda,
+        actor_return_mean=float(actor_target.mean()),
+        actor_return_std=float(actor_target.std()),
+        critic_target_mse=float(((target - values[valid]) ** 2).mean()),
+        critic_target_bias=float((values[valid] - target).mean()),
     )
     if variance > 1e-12:
         result["explained_variance"] = 1.0 - float((target - values[valid]).var()) / variance
+    actor_variance = float(actor_target.var())
+    if actor_variance > 1e-12:
+        result["actor_explained_variance"] = (
+            1.0 - float((actor_target - values[valid]).var()) / actor_variance
+        )
     return result
 
 

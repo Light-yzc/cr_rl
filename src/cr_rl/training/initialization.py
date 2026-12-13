@@ -9,7 +9,9 @@ from cr_rl.training.persistence import file_sha256
 
 
 def initialize_from_bc(model, checkpoint: Path, config: dict, device: str) -> dict:
-    state = torch.load(checkpoint, map_location=device, weights_only=False)
+    from cr_rl.checkpoint_io import load_checkpoint, resolve_checkpoint_path
+    checkpoint = resolve_checkpoint_path(checkpoint)
+    state = load_checkpoint(checkpoint, map_location=device)
     if state.get("stage") != "bc" or state.get("model_architecture_version") != 2:
         raise ValueError("PPO initialization requires an architecture-v2 BC checkpoint")
     if ModelConfig(**state["config"]) != ModelConfig(**config):

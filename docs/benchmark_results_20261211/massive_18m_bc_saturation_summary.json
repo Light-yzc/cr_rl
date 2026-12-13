@@ -1,0 +1,13 @@
+{
+  "tier": "small_17m",
+  "final_step": 20000,
+  "best_val_loss": 2.93764,
+  "saturated": true,
+  "saturation_reason": "reached_total_steps",
+  "no_improve_vals": 2,
+  "final_lr_scale": 0.25,
+  "cum_episodes_trained": 2935488,
+  "cum_frames_trained": 1441862832,
+  "approx_dataset_epochs": 4.023,
+  "unique_shards_seen": 762
+}

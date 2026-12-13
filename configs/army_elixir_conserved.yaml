@@ -1,0 +1,42 @@
+version: army-elixir-conserved-v2
+backend_commit: 7ee59b39bf1d41d5c01645f01c47ed8c8d3355d6
+data_version: '16.635.3'
+health: alive_0.3_plus_0.7_hp_fraction
+unknown: stat_two_bucket
+allow_variants: true
+universal_direct_units: true
+# Scheme B (beta=0.005, bar_factor=0.90): gentle unit-preservation potential.
+# tank=0.89 and collector=0.89 stay strictly < bar_factor=0.90 (virtually zero deployment tax on
+# Giant / Elixir Collector), while swarm=0.35 strongly discourages blind bridge MinionHorde spam.
+category_factors:
+  tank: 0.89
+  troop: 0.78
+  split_troop: 0.68
+  swarm: 0.35
+  collector: 0.89
+  building: 0.72
+  spawner: 0.60
+  spell_summon: 0.74
+cards:
+  Elixir Collector: collector
+  Giant: tank
+  Golem: tank
+  ElectroGiant: tank
+  GoblinGiant: tank
+  LavaHound: tank
+  RoyalGiant: tank
+  MinionHorde: swarm
+  SkeletonArmy: swarm
+  Bats: swarm
+  Minions: swarm
+  GoblinGang: swarm
+  SpearGoblins: swarm
+  Skeletons: swarm
+fallback:
+  reference_level: 11
+  hp_threshold: 350
+  damage_threshold: 150
+  low: 0.10
+  high: 0.30
+  side_cap: 2.0
+  calibration: conserved_full_roster_v2_20261123

@@ -13,7 +13,8 @@ def override_resume_rates(actor_optimizer, critic_optimizer, actor_lr=None, crit
         before = [float(group["lr"]) for group in optimizer.param_groups]
         if rates[name] is not None:
             for group in optimizer.param_groups:
-                group["lr"] = float(rates[name])
+                scale = float(group.get("lr_scale", 1.0))
+                group["lr"] = float(rates[name]) * scale
         report[name] = dict(
             before=before,
             after=[float(group["lr"]) for group in optimizer.param_groups],

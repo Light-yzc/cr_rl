@@ -1,0 +1,41 @@
+{
+  "Large_184.40M": {
+    "params": 187221921,
+    "rollout_step_frames_per_sec": 2568.7,
+    "bptt_train_frames_per_sec": 1175.5,
+    "rollout_speedup_vs_large": 1.0,
+    "bptt_speedup_vs_large": 1.0
+  },
+  "Medium_41.81M": {
+    "params": 44300113,
+    "rollout_step_frames_per_sec": 2607.3,
+    "bptt_train_frames_per_sec": 1198.7,
+    "rollout_speedup_vs_large": 1.02,
+    "bptt_speedup_vs_large": 1.02
+  },
+  "Small_17.55M": {
+    "params": 18287161,
+    "rollout_step_frames_per_sec": 2891.3,
+    "bptt_train_frames_per_sec": 1443.8,
+    "rollout_speedup_vs_large": 1.13,
+    "bptt_speedup_vs_large": 1.23
+  },
+  "medium_stats": {
+    "tier": "medium_41m",
+    "total_params": 44300113,
+    "entity_params": 4929280,
+    "temporal_params": 31719976,
+    "readout_params": 7650857,
+    "transplanted_tensors": 153,
+    "transplanted_params": 10277388
+  },
+  "small_stats": {
+    "tier": "small_17m",
+    "total_params": 18287161,
+    "entity_params": 1035904,
+    "temporal_params": 12941456,
+    "readout_params": 4309801,
+    "transplanted_tensors": 37,
+    "transplanted_params": 998412
+  }
+}

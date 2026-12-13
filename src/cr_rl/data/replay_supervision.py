@@ -6,6 +6,7 @@ import numpy as np
 
 # Separate from the simulator's native row flags; training already rejects nonzero flags.
 SOURCE_COMMAND_OMITTED = 1 << 16
+# Draining pending commands after the source ends provides history, not WAIT labels.
 GENERATED_WAIT_TAIL = 1 << 17
 
 

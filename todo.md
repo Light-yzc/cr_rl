@@ -1,54 +1,153 @@
 # Agent 交接 TODO
 
-> **11月9日最新口径与复测：** 用户接受模拟器正常提前判胜负也作为可用轨迹终点。
-> 同源100局新复测：**40全源动作成功 + 38正常提前终局 = 78%联合完成**；仍未达90%。
-> 已修复卡牌名与技能单位名不同导致的错误匹配，并严格检查native match_ended/winner，
-> 避免把同冠尚在决胜的默认winner0计作胜利。新增`--require-source-or-terminal`筛选。
-> 剩22局：21槽位已匹配但不可用、1技能来源歧义；其中7局英雄滚筒有已验证命令层缺口，
-> 活着的后生成英雄不在Play.units中，native查找失败，不能说全是单位已死。
-> 本轮100结果见 `artifacts/replay_repair_benchmark_20261109_ability_identity100`，
-> 旧35%/71%为上一版历史；完整源比例和正常终局联合比例始终分开报告。
-> 后续只读过程诊断校正14技能关闭案例：首次不可用时9无活部署单位、4活候选无次数、
-> 1 Goblins技能前置阶段未就绪；之前12/2只描述最终截止帧。不能把14全说为单位已死，
-> 也尚不能将所有状态差异归为模拟器物理；排队和执行延迟也需单独核验。
-> 证据在`artifacts/ability_unit_diagnosis_20261109`，本次没有改代码/完成率。
+> [!IMPORTANT]
+> **必读永久工程红线（2026-12-07 新增）**：任何训练配方调整、Critic/Actor 改动与自动续训前，**必须先阅读并严格遵守** [docs/TRAINING_LESSONS_AND_REDLINES_20261207.md](docs/TRAINING_LESSONS_AND_REDLINES_20261207.md)（完整复盘 `v3`、`v8`、`v9` 三次同类退化事故根因、`fast_elixir` 伪稠密奖励毒化取证，以及“零启发式 Trick、零非守恒兵力奖励、Critic 先行 `EV_mc` 门控、禁止 `anchor_kl=0` 无锚裸跑”六条硬红线）。
 
+## 最新待验证实验（2026-12-03）：`1,264` 卡组纯对称 PPO 长训破局清单（KL 解锁 + 大逻辑 Batch + 迭代岩钉锚点）
 
-> **当前任务覆盖旧训练状态（2026-11-09）：轨迹→模拟器修复。** 用户要求优先跑通修复的人类
-> 事件轨迹，并用独立修复数据训练 BC 后与旧 BC 实测。已实现开局牌序搜索、手牌/队列交换、
-> 最近合法格、4Hz 因果调度和缺费等待、技能来源候选解析、原生指令名配对及延迟执行确认。
-> 修复分支直接保存 pre-action 状态/mask/动作，原生回放不会记录外部换手操作，禁止重新
-> relabel 它来覆盖在线状态。拒绝/未确认动作和人工 WAIT 尾部不进监督。
-> 已有独立 `dataset_kind=repaired` 快照入口和 BC 加载链路；默认 exact 数据不混入修复数据。
-> 当前已无活动 Colab 会话，本轮仅本机 CPU 验证，没有启动新的 GPU 或正式 BC/PPO 训练。
-> 固定 100 局和 BC 读入验证的最终结果见 [本轮修复结果](docs/TRAJ_REPAIR_RESULTS_20261109.md)，
-> 复现与参数见 [修复协议](docs/TRAJ_REPAIR_PROTOCOL_20261109.md)。历史 PPO PID 与中间状态均需
-> 重新核验，不能据此重复启动实例。
+> **前提硬约束（保持当前主方案不变）**：
+> - 维持 **`1,264` 卡组纯对称自博弈大框架**（不搞单向偏科专精，避免克隆对手遗忘变沙包或对固定陪练过拟合钻空子）。
+> - 维持 **100% 纯原生 `StateActorCritic` 架构**（`not hasattr(model, "tactical_gate")`，`CRRL_ALLOW_TF32=0`，FP32 卡牌 ID 与 16-bit 标志位保留，**严禁对 KDA 循环网络做 `ema_decay > 0` / Model Soup 权重空间线性平均**）。
+> - 当前参考基线见 `HANDOFF_20261203_PURE_V7_CONVERGENCE.md`：`v7h_pfsp_u100`（`200/320`, `Panel A = 115/192`, `1200+` 实机 `37.50%`）、`v7l_polish_u112`（`194/320`, 三面板全超 `v6_u200`）及云端待核查的 `v7m_sharp_u112`。
+> - **2026-12-03 新增两份权威技术文档**：
+>   1. 前沿论文与策略改进全景报告：[docs/SELFPLAY_RL_DEEP_RESEARCH_REPORT_20261203.md](docs/SELFPLAY_RL_DEEP_RESEARCH_REPORT_20261203.md)（涵盖 R-NaD、MMD/NashPG、Ataraxos *Nature* 2026、VRPO/Q-boosting *NeurIPS* 2026、Dual-Clip PPO、DAPO Clip-Higher、HL-Gauss、Suphx 信念辅助头、Min-p 及 `v8/v9` 蓝图）。
+>   2. `/swarm` 全代码库 47 项已复现逻辑漏洞总账：[docs/CODEBASE_LOGIC_AUDIT_20261203.md](docs/CODEBASE_LOGIC_AUDIT_20261203.md)（8 Critical / 21 High / 14 Medium / 4 Low，含直接解释实机掉分的客户端致命 Bug 与训练器/MCTS/KTO 硬伤）。
 
-## 11月9日轨迹修复待办（先于下方旧运行任务）
+### 一、已定位的“PPO 长训学不到新策略、松 KL 又怕崩坏”四大代码级根因
 
-- [x] 换牌/坐标/时间修复与技能来源解析落地，保留原始请求和执行记录。
-- [x] 原生确认 submission→run，屏蔽失败/未确认动作与人工 WAIT 尾部监督。
-- [x] 固定100局：牌序19/100，修复35/100；长源33/97，原生成功事件4571/6584。
-- [x] 失败分解：36提前决出、29技能不可用/歧义；不以放弃技能或假造终局后状态凑90%。
-- [x] 完整2局、2910行逐帧bitwise重放；128帧BC输入和CPU tiny 1步反传/保存通过。
-- [x] 全仓284 tests、相关Ruff和diff检查通过。
-- [x] 已生成16局长完整修复轨迹：755/755原生确认、22390合法行，约10MB压缩数据。
-  ready：`artifacts/bc_repaired_complete16_ready_20261109`，含完整SHA/shape/split验收。
-  stable split排除2留出牌组后train10/validation4；采集seed20261102，与fixed100的20261109不同。
-- [ ] 使用上述独立 repaired 数据重训现有121M/122M候选；已有tiny smoke不是正式模型。
-- [ ] 换设备前复制所需artifacts快照/证据；目前仅本机，Git忽略，尚未写Drive。
-- [ ] 新候选对冻结旧BC做固定种子/卡组/换边评估，再决定是否进PPO。
-- [ ] 普通形态卡组单独抽样验收；这次100局全带evo、96带hero，不能外推无英雄卡组。
-- [ ] 若追求用户接受口径的90%+，至少解决剩余22中的12局；优先修英雄滚筒native命令层
-  对后生成单位的查找，保留真正技能不可用/歧义诊断。不要把未执行技能计成成功源事件。
-- [x] 最新同100复测：严格源40/100、正常提前终局额外38、联合78/100；长源37/97、联合75/97。
-- [x] 新增native技能来源deck index匹配与明确终局筛选参数，源seed也写入dataset provenance。
-- [x] 正常终局真实capture两例通过，pending原动作及末尾10行正确mask；本轮309 tests/Ruff通过。
-- [ ] 原生后生成英雄修复点：PlayerCommands.championUnit/playedUnit及Standard1v1Battle.playedUnit
-  仅扫描Play.units，需安全解析holder里真实存在、来源cast/deployIndex可验证的同side非clone
-  英雄；保留AbilityCommand费用/冷却等gates并核验原生回放，不能force spawn或伪造单位。
+1. **头号真凶：`factorized_anchor_kl` 混入 `50% Forward KL`（`src/cr_rl/training/ppo.py:115-118`，默认 `card_forward_weight = 0.5`）**
+   - `Reverse KL` $\text{KL}(\pi \| \pi_{\text{BC}})$ 是**防崩护栏（Mode-Seeking）**：只拦截 $\pi_{\text{BC}}(a) \approx 0$ 的 OOD 脑溢血乱下牌，允许 PPO 把次优动作概率压到 `0%`、把高胜率动作锐化拉满。
+   - `Forward KL` $\text{KL}(\pi_{\text{BC}} \| \pi)$ 是**铺满约束（等价于每帧强行蒸馏 `u0_BC` 交叉熵）**：一旦 PPO 想把 `u0_BC` 的臭棋（如 `~2.4%` 低费空放 `Rage`）压向 `0%`，或推翻 `u0_BC` 的平庸等待/过牌概率，$-\pi_{\text{BC}}(a)\log\pi(a)$ 会产生几十倍反向拉力强行拽回。
+   - **历史原因**：当初加 `0.5 * fwd_card_kl` 是因为早期有 `TF32=1`（logp 误差放大 1000 倍）和 `BF16` 卡牌 ID 截断 Bug，策略容易塌缩成死捏牌或乱扔牌；现在这两个数值 Bug 已经彻底根治，这根拐杖就变成了逼模型永远模仿 `92/192` 水平人类的紧身衣。
+2. **二号真凶：`anchor_kl_deadzone = 0.08` 在当前锚点下对梯度为 `0` 作用（`src/cr_rl/training/state_ppo.py:1024-1026`）**
+   - `v3_u80 / v7l` 距 `u0_BC` 的 chunk 平均 `anchor_kl` 本来就处于 `0.28 ~ 0.32`，在几乎 100% 的 chunk 上 `clamp_min(anchor_kl - 0.08, 0) = anchor_kl - 0.08` 恒大于 0；常数项 `-0.08` 求导为 `0`，因此 KL 拉回梯度丝毫未减。且 deadzone 应作用于**逐帧（per-frame）KL** 而非 chunk 均值。
+3. **三号真凶：`20 : 1` 的帧级拔河失衡（95% 的 `WAIT` 帧只有 KL 拉回、无条件落点策略梯度）**
+   - `2.5 Hz` 对局中约 95% 可选帧采到 `WAIT`（`action = 0`），此时 `state_ppo.py` 中 `new_chosen_lp` 对 `576` 个条件落点格子的策略梯度严格为 `0`；但 `anchor_kl` 却在全部 100% 帧上全分布求导，持续把刚学到的好选牌与好落点拽回 `u0_BC`。
+4. **四号真凶：静态锚点的数学天花板 + `BS = 2048` 过碎**
+   - 只要死绑初始 `u0_BC`，目标函数 $\max_\pi \mathbb{E}[A] - \beta \text{KL}(\pi \| \pi_{\text{BC}})$ 有严格闭式上限 $\pi^* \propto \pi_{\text{BC}} \exp(A/\beta)$——走到 `v3_u80`（`KL ≈ 0.29`）就到了力学平衡点，再训 1000 轮也只是原地打转。
+   - 同时 `actor_effective_batch_size = 2048` 每步只平均 **~4 局比赛**（`1,264` 套卡组的 `0.3%`），单步方向太噪，所以一撤掉 KL 就会被随机游走推崩。
 
+### 二、后续分步实验验证清单（单变量受控对照，统一用 320 局 `evaluate_plan_b_checkpoint.py` + `1200+` 实机检验）
+
+- [ ] **Step 0（基线回收验证）**：拉取并核验 `longrun_plan_b_bc1264_v7m_sharp_u112` 在 `u=124..200` 的 `scores.json` 与 `anchor_kl` 轨迹，验证“`deadzone=0.08 + 0.5 Forward KL + BS=2048` 仍卡在原平台震荡”的诊断预期。
+- [ ] **Step 1（解锁紧身衣：纯 `Reverse KL` + 落点 KL 按真实出牌门控）**：
+  - 在 `ppo.py:factorized_anchor_kl` 支持可配 `card_forward_weight = 0.0`（纯 Reverse KL 防 OOD 乱下牌，允许剪除 `u0_BC` 尾部失误），并验证等待帧不反向冲刷条件落点头的消融收益；补齐单元测试。
+- [ ] **Step 2（稳梯度方向：零显存成本放大逻辑 Batch `actor_effective_batch_size: 2048 -> 16384 / 32768`）**：
+  - 保持 `envs=96, full_episode_bptt=True` 与微批大小不变（显存 `+0 MB`），通过整波梯度累积使每次 AdamW 更新覆盖 `~96–120` 条轨迹（信噪比提升 `3~4x`），配合 `lr = 1.5e-6 ~ 2.0e-6` 对照单步方差与 `Panel A / Holdout` 稳定性。
+- [ ] **Step 3（打开长训天花板：TR-PPO / NashPG 式“攀岩打岩钉”过关硬锚点跃迁）**：
+  - 解耦实战考官与信任域中心：保留 `--bc-anchor = u0_BC` 占 `25%` 实战对局 + PFSP 历史池（靠真实对局胜负防遗忘），将 `--kl-anchor` 指向当前验证通过的纯模型冠军 $\pi_{\text{champ}}$（起点 `KL = 0.0`，配逐帧 `per_frame_deadzone = 0.02`）。
+  - 每 `20` 轮跑 320 局全量门控（`Panel A` 含 `bc_holdout` + `Hero64` + `Blind64`）：仅当综合分创新高且 `bc_holdout` 不退化时执行纯权重硬晋级 $\pi_{\text{champ}} \leftarrow \pi_{\text{new}}$（严禁 EMA 混权重，契合 NashPG 2025 / ICLR 2026 迭代磁镜下降收敛定理）；未过关则回退重采，验证 `200 -> 500+` 轮持续爬坡能力与实机胜率相关性。
+
+### 三、顶刊文献启发候选实验池（2019–2026，按 ROI 优先级排期，有空逐项消融）
+
+- [ ] **[P1] 零和轨迹级 KL 进 GAE 奖励（源自 DeepMind *DeepNash / R-NaD*, Pérolat et al., *Science* 2022 & *MMD*, Sokota et al., *ICLR* 2023）**
+  - **原理**：不只在单帧 Actor Loss 上做近视眼 KL，而是把磁铁锚点的纯 `Reverse KL` 写成每步零和修正奖励送入 Critic/GAE：$r_t^{\text{reg}} = r_t - \eta \log\frac{\pi(a_t|s_t)}{\pi_{\text{mag}}(a_t|s_t)} + \eta \log\frac{\pi_{\text{opp}}(a_t^{\text{opp}}|s_t^{\text{opp}})}{\pi_{\text{mag}}(a_t^{\text{opp}}|s_t^{\text{opp}})}$。
+  - **预期收益**：(1) 让 Critic 提前感知“乱交解牌走入畸形残局后连续挨罚”的远期代价；(2) 第二项正向奖励“抓住并惩罚对手偏离常规的失误/怪招”。（改动点：`src/cr_rl/training/state_ppo.py` / `advantages.py`）
+- [ ] **[P1] PFSP 双曲线采样升级：`f_hard = (1 - p)^2` + `f_var = p(1 - p)`（源自 *AlphaStar*, Vinyals et al., *Nature* 2019 & *Rectified Nash*, *ICML* 2019）**
+  - **原理**：当前 `src/cr_rl/opponents/league.py:196` 采用线性 `(1 - p)^1`，对已攻克弱对手（`p > 0.75`）仍浪费采样，而对极端被克死局（`p < 0.1`）易刷出纯负样本。
+  - **预期收益**：历史防遗忘分支改用平方 `(1 - p)^2` 集中啃短板；进阶涨球分支引入 `p(1 - p)` 专挑胜率 `40%~55%` 势均力敌的“最近发展区”（Advantage 方差最大、策略提升最快）。
+- [ ] **[P1] UPGO 局部好棋提炼 + `WAIT` 帧事件级降权（源自 *AlphaStar* UPGO, *Nature* 2019）**
+  - **原理**：`gamma=0.9995` 长局中，前期赚 3 费的神级滚木若因终局惜败会被普通 GAE 染成负优势压低；UPGO 在自举价值跳升（$r_t + \gamma V(s_{t+1}) > V(s_t)$）处向上截断提炼正向策略梯度，并对连续 `WAIT` 等待段做事件级降权。
+  - **预期收益**：防止 95% 等待帧与终局胜负噪声淹没单帧关键出牌/落点信号。（改动点：`src/cr_rl/training/advantages.py`）
+- [ ] **[P2] 主干/策略头分层学习率 + 阶段切换 Critic 多轮强化校准（源自 OpenAI *PPG*, *ICML* 2021 & *Loss of Plasticity*, *Nature* 2024）**
+  - **原理**：BC 预训练后底层实体/时序特征已成熟，但顶层 Action Head 易饱和僵化；全网小 LR（`8e-7`）推不动策略头，全网大 LR 又冲坏 `1,264` 卡组（含 `holdout`）底层 KDA 表征。
+  - **预期收益**：优化器拆 `param_groups`——底层 Encoder + KDA 时序核用稳健小 LR（如 `5e-7 ~ 8e-7` 保泛化），顶层 `slot_actor` + `placement` 头给 `3~5x` LR（如 `3e-6` 快适应）；且每次磁铁锚点硬切换前先跑 Critic 强化校准，消除过渡期伪优势抖动。
+- [ ] **[P3] 双时间尺度多头价值分解 Critic（源自腾讯王者荣耀《绝悟》*JueWu*, Ye et al., *NeurIPS* 2020）**
+  - **原理**：避免 `v3g` 把中间奖励直接混入单标量导致“攒兵刷分不推塔”，改为独立双 Value Head：**短视野战术头**（$\gamma_{\text{short}} \approx 0.97$，看未来 6~8 秒换血/塔伤止损）+ **长视野胜负头**（$\gamma_{\text{long}} = 0.9995$，纯看皇冠与终局 `±1`），随训练退火短视野权重。
+  - **预期收益**：秒级定责每一波攻防亏赚，彻底打通 `2.5 Hz` 长时程信用分配。
+- [ ] **[P3] 周期性轻量 Main Exploiter“疫苗陪练”（源自 *AlphaStar League*, *Nature* 2019 & *Anytime/A-PSRO*, *ICLR* 2024 / *ICML* 2025）**
+  - **原理**：纯主模型自演化历史池存在“同源家族盲区”（内部都不打某种极限换路莽夫套路，上 `1200+` 天梯遇真人奇袭易吃亏）。定期短训一个只针对当前主模型找茬的 Exploiter，一旦胜率达标即冻结并注入主模型陪练池当“疫苗”，补齐防守盲区。
+
+### 四、全栈代码深度审计新增修复清单（7 项实锤代码级漏洞与策略瓶颈）
+
+- [ ] **1. 【实锤偏差】全局 Advantage 混池归一化 + Critic 盲猜对手强度（`src/cr_rl/training/state_ppo.py:616-630` & `src/cr_rl/models/state_policy.py:851-928`）**
+  - **现状问题**：每轮包含 `25% u0_BC`（胜率 `75%~85%`）与 `75% current/PFSP` 强敌（胜率 `~48%`），但全知 Critic `enemy_priv` 不含对手身份/强度，只能预测混合均值 $V(s_0) \approx +0.15$；随后 `normalize_actor_advantages` 全池混算均值方差，导致虐 `u0_BC` 的平庸操作恒拿正 Advantage 被强化，打强敌的五五开好局反被压负。
+  - **修复方案**：(a) 在 `prepare_state_rollout_targets` 按 `opponent_role`（`anchor` / `historical` / `current`）分桶独立零均值归一化；(b) 可选在训练期向 Critic `enemy_priv` 拼入对手池 `ema_score`（推理期 Actor 完全不碰，保持 100% 纯模型）。
+- [ ] **2. 【实锤 Bug】PFSP `matchup_scores` 在 `1,264` 卡组下“1 局覆盖 500 局全局分”稀疏退化（`src/cr_rl/opponents/league.py:120-129`）**
+  - **现状问题**：160 万种 `(own_deck, enemy_deck)` 组合只要打过 1 局，`key in entry.matchup_scores` 即成立，`row["score"]`（`0.525 / 0.475`）直接覆盖该对手几百局积累的真实全局 `entry.ema_score`，打乱 PFSP 强弱排序。
+  - **修复方案**：改为贝叶斯平滑收缩 $s = \frac{n}{n + 10} s_{\text{pair}} + \frac{10}{n + 10} s_{\text{global}}$，小样本时退回全局 `ema_score`。
+- [ ] **3. 【实锤死锁】短分段续跑“0 新对手入池” + `prune()` 按时间均匀淘汰误踢最强克星（`src/cr_rl/training/state_selfplay.py:3584-3649` & `src/cr_rl/opponents/league.py:175-186`）**
+  - **现状问题**：(a) 开启 `history_validation_min_score=0.54` 后仅在 `update % validation_interval == 0`（20 的整数倍）才检查入池，导致 `100->112`、`112->124` 等非 20 倍数分段全程 **0 新对手入池**，且 48 局验证噪声高达 $\pm 7.2\%$；(b) `OpponentPool.prune()` 未配 diversity manifest 时仅按 `np.linspace` 时间下标留存，完全忽略 `ema_score`，会把最克制 Learner 的强敌快照误踢出池。
+  - **修复方案**：入池检查改为按累计完成局数/样本数触发（解耦 `% 20`）；`prune()` 淘汰时强制保护对 Learner 胜率最低（`ema_score` 最低）的前 $K$ 个历史克星快照。
+- [ ] **4. 【策略盲区】卡组抽取静态盲抽 + 残留硬编码 `swarm_counters` 名单（`src/cr_rl/training/state_selfplay.py:1200-1222` & `4012-4041`）**
+  - **现状问题**：第 `1202-1222` 行硬编码了人工 `swarm_counters` 卡牌名单（仅对单向 `focal_decks` 敌方乘 `3.0x`），违背零人工先验原则；而后台 `_deck_vs_bc` 已实时统计单卡组真实胜率 EMA 却只打日志未参与采样。
+  - **修复方案**：移除硬编码 `swarm_counters`；基于滚动单卡组胜率做**双边对称短板卡组重加权**（如 `80%` 自然天梯分布 + `20%` 低胜率短板卡组加权，双座位对称抽取，零偏置）。
+- [ ] **5. 【残留偏置】`v7l / v7m` 仍开启单向绑死 `learner_seat` 的 `focal_deck_prob`（`src/cr_rl/training/state_selfplay.py:1665-1676` & `scripts/run_g4_v7m_sharp.py:230-231`）**
+  - **现状问题**：`focal_deck_prob = 0.06 / 0.10` 触发时永远把焦点卡组塞给 `learner_seat`，只练打电车、不练坐对面抓电车。
+  - **修复方案**：设为 `0.0` 纯对称，或改为对局级对称（触发焦点局时 `learner_seat` 严格 `50%` 坐焦点卡组、`50%` 坐天敌卡组左右互搏）。
+- [ ] **6. 【过度限速】四道刹车叠满 + 微批 KL 早停精准误杀“好棋突破组” + `AdaptiveActorLearningRate` 禁止分层 LR（`src/cr_rl/training/state_ppo.py:1502-1528` & `src/cr_rl/training/adaptive_kl.py:74-76`）**
+  - **现状问题**：同时叠加 `clip_coef` + 高 `reference_kl_coef`（`v7l` 达 `0.025`）+ `anchor_kl` + `lr=3.5e-7~8e-7`；`stop_for_factorized_kl` 会把发现高 Advantage 新招导致 KL 略高的一整组微批直接 `zero_grad` 丢弃；且 `adaptive_kl.py:74` 写死所有 `param_groups` 必须同 LR，否则抛 `ValueError`。
+  - **修复方案**：切上 `BS=16384` 大逻辑 Batch 后降低冗余 `reference_kl_coef` 并放宽微批丢弃阈值；改造 `AdaptiveActorLearningRate` 支持 `group["lr_scale"]` 比例缩放以解锁主干/动作头分层学习率。
+- [ ] **7. 【现成武器未启用】底层已实现 `critic_gae_lambda` 双时间尺度解耦但训练脚本全传 `None`（`src/cr_rl/training/advantages.py:91-95` & `state_selfplay.py:1125-1126`）**
+  - **现状问题**：Actor 与 Critic 共用 `gae_lambda = 0.98`，3 分钟终局胜负噪声沿长尾冲刷前期局部好操作。
+  - **修复方案（零代码改动，改配置即生效）**：启用现成参数——Actor 设 `gae_lambda = 0.94 ~ 0.95`（聚焦出牌后 `6~8s` 攻防换血定责），Critic 设 `critic_gae_lambda = 0.99`（保持完整终局胜率无偏估计）。
+
+### 五、`/swarm` 全库审计必优先清零的 P0 代码逻辑硬伤（全量 47 项复现台账见 [docs/CODEBASE_LOGIC_AUDIT_20261203.md](docs/CODEBASE_LOGIC_AUDIT_20261203.md)）
+
+- [ ] **[P0-Live] 修复 Null's Royale 实机四大硬伤后零重训重测 `v7h_u100` 真实天梯胜率**：
+  - `C4`（`scripts/run_nulls_policy.py:48-49`）：`CannoneerTower` / `DaggerDuchessTower` 改映射至建筑本体 `Cannoneer` / `DaggerDuchess` 并屏蔽塔顶装饰物精灵（防开局误判双塔阵亡幻觉 2 冠与 74 禁放格误解锁）。
+  - `H18 + M14`（`src/cr_rl/client/live_control.py:66`, `schema_adapter.py:817-845`）：技能确认改按 `deck_idx/slot` 匹配（防英雄变身或死后 15s 永久锁死整局出牌），`H_ABILITY` 填 `GiantHero(543)` 并清零 `_ability_ran_tick`。
+  - `H19 + H20 + C5 + H21`（`schema_adapter.py:584-616, 653-672, 985-989, 1145-1171`, `deploy_mask.py:490`, `action_selection.py:609`）：修齐进化槽真实充能次数、迷雾 `-1` 掩码、`Mirror` 动态费用与法术否决后英雄技能保留。
+- [ ] **[P0-Train] 清零长训环境与数值崩溃源**：
+  - `H14`（`src/cr_rl/envs/crforge.py:335-343`）：`IndependentBattles.reset_env` 在 `towers=None` 时显式复位 `King_PrincessTowers`，杜绝跨局厨师/火炮塔泄漏。
+  - `H3 + H12`（`src/cr_rl/training/ppo.py:22-122`, `src/cr_rl/models/policy.py:338-340`）：`ppo.py` 合法掩码阈值由 `-1e20` 改为 `-1e5` 并补齐 `-inf` 槽位熵 `NaN` 保护；原生 FP16 保持 FP32 解码 12 位 `flags`（防抹除蓄力电车/王子 `F_ALIVE`）。
+  - `C2 + C3 + C8 + H1 + H9`：补齐 `wave_fmem` 缓存重载 `rebind_memory`、异步发布缺 rollout 兼容、`v7` 分段脚本 `latest.json` 恢复、`reference_kl_coef=0` 时参考缓存保持及 `.publication_snapshots` 并发删除保护。
+- [ ] **[P0-Aux] 修复离线 KTO 与 MCTS 前瞻搜索致命失真后再做受控复测**：
+  - `C6 + C7 + H17`（`rl_recording.py:325`, `train_live_offline_kto.py:135, 372, 398`）：修正在 `own_seat == 1` 时敌我塔切反重罚推塔好棋、对数空间 `logsumexp` 替代 `clamp(1e-6)` 及剔除被否决空放法术。
+  - `H6 + H8 + M8 + M10`（`state_selfplay.py:2794`, `test_time_search.py:1372, 2092, 2487`）：MCTS 叶节点补传 `enemy_priv`、删除无 Critic 分支重复第二次潜势累加（`2x` Bug）并透传真实 `towers` 与 `gamma`。
+
+---
+
+> 新只读学习审计见[异常与修复清单](docs/PPO_LEARNING_AUDIT_20261105.md)：38–49轮9/12次KL早停、两遍名义Actor样本呈现仅47.76%提交；Critic完整同版本13局MC EV−.0925；高费请求仅5/1078。奖励/梯度/on-policy不变量通过。未改LR/KL/奖励；Actor自适应LR与回退方案已区分，监控目标lambda及拒绝batch口径需修正。已确认49号147场短测2–2后在线扩到12套，50号149/300已发布、评估20/48；此条覆盖下方较早126场/6套快照。
+
+> 本地迁移仅做规划，见[loc_transfer](loc_transfer/README.md)：14600K、项目16GB RAM/100GB HDD、2×V10016GB。尚未迁移或改双卡/FP16，云端既定训练继续。
+
+> 20:52 CST性能分析已完成，见[分阶段profile](docs/PPO_PROFILE_20261105.md)：当前6卡组32–38轮平均523.43秒，Critic51.92%/采样28.89%/Actor6.97%/Drive7.35%。420秒非阻塞栈与GPU采样已留证；本轮不改训练，后续优先验证强制WAIT快路径、按需推理统计与当前FP32 Critic批量。
+
+<!-- train300-current-start -->
+> **只读策略审计补充：85–92 Actor choice7966/67927=11.7%，无KL早停，联合动作熵可能耦合出牌倾向，reference_KL并非固定BC锚点。重要预算遗漏：正式短测8场之外，87/90/93入池检查另6场，实际非训练评估14场；当前正式48的controller/CPU协议尚未统一扣除此6场，不得继续只报“8/48总评估”。下一次修正须同时处理controller/验收/记账，不伪称已完成。见[策略审计](docs/PPO_STRATEGY_AUDIT_20261106.md)。**
+
+> **最新（2026-11-06）：完整92号62/1000新增训练局、评估8/48；92对stable6短测2–2。用户授权奖励阶段v2已从完整92交接，93采样已推进1921/3072。**
+> 奖励：公主塔HP .15→.05、国王塔HP .20→.05、皇冠.15保持、满费WAIT惩罚 .001→0；终局±1、gamma .9995与其它训练配置保持。
+> 完整92 SHA/Actor/Critic/两Adam/CPU RNG恢复通过，8份历史对手SHA通过；GPU首reset前CUDA原检查保持。首次启动因对手池路径未映射而退出，已修正并保留失败证据，同92恢复，未重打评估。
+> controller32534，kernel3538监督96945；CPU verifier12907继续。首轮新奖励rollout重算监控31934等待93发布，不额外造局。
+> run122m_long1000_sample2x_20261106：2×3072采样、Actor最多2遍/Critic1遍、batch8×8、12卡组、无人工prior；LR/GAE/KL/clip/128历史保持。
+> 从完整84开始新增1000/独立48评估，源counter258→1258；旧300场实验仍288/300、44/48，未冒称完成。
+> 新增20/60/100/200/350/500/650/800/900场各4局短测，最终同模型12局，总48，不自动晋升；下一新增100场对BC。
+> 连接守护与本机临时防休眠继续，平台仍可能回收。详见[奖励阶段](docs/PPO_REWARD_STAGE_V2_20261106.md)、[1000场计划](docs/PPO_LONG1000_20261106.md)、[连接维护](docs/COLAB_LIVENESS_20261106.md)。
+<!-- train300-current-end -->
+
+以下为历史记录；其中旧4遍配置、单一最终48场和旧PID等状态已由上方新方案取代。
+
+> **当前15:00 CST：只扩充训练到至少300场，最终评估48局（每个对手16局），不自动追加。** 原自动优化goal已paused，
+> 不自动开新架构/奖励/HP门控试验。先读[300局计划](docs/TRAINING_GAMES_300_20261105.md)。
+> 原18已训练结束，10256退出；旧编排8712已安全停止，旧192/条件384取消，协议/数据保留。
+> 新Drive122m_choice_train300_20261105，controller34811/release36910，原kernel8027、exec79236；
+> 基线8轮CPU验证30完整局，追加目标270。真实18模型/两个Adam/RNG恢复与原CUDA阈值通过。
+> trainer39195已发布19号：34/300完整局，Actor11/Critic284步、0故障；CPU首轮counter/ID/目标270核验通过。
+> 20轮连续运行；CPU337263已完成，337269最终验真，进度记录器341485只读追加云盘traj。
+> 261回归/Ruff+真实小模型局数恢复验证通过；两座位算一局、有效完整ID去重计数。
+> 固定其余参数，18→19记录一次环境重置，之后单进程连续到累计300局，再48局报告；
+> 最终CPU独立核验后释放，稳定模型仍6。不要重排旧exec2206或恢复旧评估controller。
+> 连接观察20656/train300_connection.jsonl（30小时），旧26328已安全停止。通用代码本地ca56c4f。
+> Drive training_game_progress.json及traj.md由只读记录器按已发布update更新，避免用旧PC文档覆盖新云盘进度。
+> 若后续迁移运行时，恢复counter与目标并显式记录/核验实际模拟器重启边界；当前验真不默许未声明的不连续。
+
+> **历史接续（2026-11-05 13:47 CST）：** 请先读工作区最新[plan.md](plan.md)、
+> [traj.md](traj.md)及[决策帧PPO计划](docs/CHOICE_PPO_RECOVERY_20261105.md)。
+> 本轮为`122m_choice_gen10_8updates_20261105`：L4 `ppo-choice-l4`已授权Drive；
+> 从完整10续8轮到新18，choice-only Actor/独立Critic/分解KL/攒费先验，随后固定192局。
+> CUDA原阈值通过，trainer10256已发布11号，Actor24/Critic192步、3072 learner、0故障；
+> 首轮CPU全状态核验通过；11–15已发布，17322 learner、88/1088优化步、18终局0故障，16采样中。
+> 最终CPU311263等待18号和192局；条件确认384局已事前登记/6项检查通过，CPU322165等待，
+> 同一kernel入口exec2206已排队（不要重排）；须192局+CPU提名才运行，否则skip。
+> 稳定版本仍6；分层先验审计/完整8局MC价值诊断已私有保存，高费与价值校准仍弱，勿按loss晋升。
+> 下方LR/历史池“当前”均为旧记录。
+> 用户明确先完成本轮192局再讨论HP/位置威胁门控；不要提前热改或另起训练。
+> 连接观察已安全换成26328/choice_connection_r2.jsonl（480分钟），旧24624已身份核验后停止；
+> trainer10256/controller8712/guard8963和kernel保持，观察连接超时不得据此重启训练。
+> 不重复启动trainer，不启用subagent；先核对现有assignment、真实PID和Drive状态。
+> 当前代码894857e仅本地；私有计划/轨迹/报告不得公开，旧授权1dddc65已push指定分支。
 
 > 夜间优化接续：当前执行“Actor学习率开发对照→有明确候选才做独立多对手确认→CPU读回
 > 验收→候选审查”。详细的最新优化记录保留在工作区`traj.md`及私有Drive运行目录的
@@ -59,18 +158,6 @@
 > **最新方向：** 用户休息期间按固定评估结果优化模型与策略；每次改动、依据、结果及
 > 晋升/回退决定写入[traj.md](traj.md)。当前目标以此为准，先完成历史池阶段，不随意同时
 > 更改网络、学习率、奖励和卡组。训练中间权重可波动，稳定发布需独立评估门槛。
-
-> **BC 冷启动复核（2026-11-09）：** 最新 `origin/main` 已拉齐到 `1ce1c5d`。
-> 现有 BC 数据是 IL_Replay/Cochon 事件在 crforge 中的开环近似重建，不是官方客户端
-> 内存轨迹。宽泛导入允许单个有效动作的短前缀，虽然适合管线 smoke test，但不应与长、
-> 双座、连续的前缀以相同权重初始化 PPO。具体的 A/B/C 数据质量分层、真实内存轨迹采集
-> 和 PPO 门禁写在 [BC 数据采集计划](docs/BC_DATA_COLLECTION_PLAN_20261109.md)。
-> 当前 PPO 效果不足以证明模型强度；下一次训练应先做质量分层 BC 快照和自然时机/落点评估，
-> 再决定是否重新进入 PPO。
-> 用户指定的 `codex/training-game-budget` 比 main 超前5个提交，最新 `81f9374`。
-> 分支的 shared replay registry 已同步到本地 `build_bc_shards.py`；分支 PPO 的 choice-only、
-> card/tile 分离 KL 和 complete-game budget 仍是待独立 A/B 验证的训练改动，不能与 BC
-> 数据修复混为一个结论。
 
 当前权威更新：第22轮完整结束，CPU已读回校验51份备份文件；累计97,133有效样本，
 本阶段29,432样本、177/1852 Actor/Critic步、27正常终局、0故障。64局固定评估进行中。

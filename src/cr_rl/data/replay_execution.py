@@ -28,6 +28,11 @@ class ExecutionConfig:
     max_omissions: int = 0
     allow_omitted_suffix: bool = False
     skip_unavailable_abilities: bool = False
+    # Legacy recovery serializes a seat until a command is confirmed. New
+    # strict-grid reconstruction allows different legal cards to be pending,
+    # and fails the whole trajectory rather than retrying an old command after
+    # later source commands have already been submitted.
+    serial_native_confirmation: bool = True
     capture_rows: bool = True
     source_end_tick: int | None = None
 
@@ -273,7 +278,8 @@ def execute_repaired_events(
         for seat, queue in enumerate(queues):
             # Await native confirmation before the next source command of this
             # seat; a retry must not overtake a later already-issued command.
-            if native_observer and config.repair_time and inflight[seat]:
+            if (native_observer and config.repair_time and config.serial_native_confirmation
+                    and inflight[seat]):
                 continue
             while queue and queue[0]["source_tick"] <= tick:
                 item = queue[0]
@@ -358,7 +364,8 @@ def execute_repaired_events(
                     item["last_wait_detail"] = details
                     break
                 queue.popleft()
-                if reason == "ability_unavailable_or_ambiguous" and config.skip_unavailable_abilities:
+                if (reason == "ability_unavailable_or_ambiguous" and config.skip_unavailable_abilities
+                        and config.serial_native_confirmation):
                     skipped[reason] += 1
                     ledger.append(
                         {
@@ -509,12 +516,14 @@ def execute_repaired_events(
                         "retried": False,
                     }
                     run_refusals.append(failure)
-                    if config.skip_unavailable_abilities and item["event"]["kind"] != "play_card":
+                    if (config.serial_native_confirmation and config.skip_unavailable_abilities
+                            and item["event"]["kind"] != "play_card"):
                         skipped["native_run_" + str(result["refusal"])] += 1
                         fatal_run_refusal = False
                         continue
                     can_retry = (
-                        config.repair_time
+                        config.serial_native_confirmation
+                        and config.repair_time
                         and result["retryable"]
                         and not polled["match_decided"]
                         and int(info["tick"]) - item["source_tick"] < config.max_delay_ticks
@@ -694,6 +703,7 @@ def execute_repaired_events(
         "early_terminal_before_last_source_event": (bool(vector.dones[0]) or decided)
         and successful_events < len(all_events),
         "native_run_refusals": run_refusals,
+        "serial_native_confirmation": config.serial_native_confirmation,
         "repair_records": ledger,
         "repair_summary": {
             "count": len(repair_records),

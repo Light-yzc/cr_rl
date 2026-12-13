@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import gc
 import hashlib
 import json
 import time
@@ -202,6 +203,20 @@ def train(args) -> None:
         resume_metadata = {
             key: state.get(key) for key in ("backend_commit", "data_version", "content_sha")
         }
+        if state.get("level_profile") is not None:
+            resume_metadata["level_profile"] = state["level_profile"]
+        if (
+            state.get("level_profile") is None
+            and (
+                getattr(args, "level_mixture", None)
+                or getattr(args, "tower_level_mixture", None)
+                or getattr(args, "level_jitter_prob", None) is not None
+            )
+            and not getattr(args, "allow_level_profile_migration", False)
+        ):
+            raise ValueError(
+                "This checkpoint predates level profiles; pass --allow-level-profile-migration for an explicit curriculum migration"
+            )
         if "torch_rng_state" in state:
             torch.set_rng_state(state["torch_rng_state"].cpu())
         if device.startswith("cuda") and state.get("cuda_rng_state") is not None:
@@ -361,7 +376,16 @@ def train(args) -> None:
     model.eval()
 
     started = time.perf_counter()
-    with CrForgeVector(args.envs, min(args.envs, 8), independent=True) as env:
+    with CrForgeVector(
+        args.envs,
+        min(args.envs, 8),
+        independent=True,
+        level_mixture=getattr(args, "level_mixture", None),
+        tower_level_mixture=getattr(args, "tower_level_mixture", None),
+        level_jitter_prob=getattr(args, "level_jitter_prob", None),
+        level_jitter=getattr(args, "level_jitter", 2),
+        level_jitter_seed=args.seed,
+    ) as env:
         if initialization:
             actual = {
                 "backend_commit": env.metadata().get("commit"),
@@ -371,6 +395,10 @@ def train(args) -> None:
                 "decision_ticks": 5,
                 "mask_version": 2,
             }
+            if "tower_level" in initialization:
+                actual["tower_level"] = env.tower_level
+            if "level_profile" in initialization:
+                actual["level_profile"] = env.level_profile
             if any(initialization[key] != value for key, value in actual.items()):
                 raise ValueError(f"BC/PPO simulator mismatch: {initialization} vs {actual}")
         if resume_metadata is not None:
@@ -379,6 +407,8 @@ def train(args) -> None:
                 "data_version": env.vector.data_version,
                 "content_sha": env.vector.content_sha,
             }
+            if "level_profile" in resume_metadata:
+                actual["level_profile"] = env.level_profile
             if resume_metadata != actual:
                 raise ValueError(f"Resume simulator/data mismatch: {resume_metadata} != {actual}")
         # Do not autoreset behind the trainer's back. The final pre-reset observation is
@@ -431,7 +461,7 @@ def train(args) -> None:
         old_values = np.zeros_like(old_log_probs)
         raw_rewards = np.zeros((args.steps, args.envs, 2), np.float32)
         reward_components = {
-            name: np.zeros_like(raw_rewards) for name in ("hp", "crown", "overflow")
+            name: np.zeros_like(raw_rewards) for name in ("hp", "crown", "army", "overflow")
         }
         action_consumed = np.ones((args.steps, args.envs, 2), np.uint8)
         action_refusals = np.full((args.steps, args.envs, 2), -1, np.int32)
@@ -1159,6 +1189,7 @@ def train(args) -> None:
                 "backend_commit": env.metadata().get("commit"),
                 "data_version": env.vector.data_version,
                 "content_sha": env.vector.content_sha,
+                "level_profile": env.level_profile,
                 "resume_semantics": "model_optimizer_rng_restored_simulator_episodes_reset",
                 "training_args": {
                     key: str(value) if isinstance(value, Path) else value
@@ -1182,6 +1213,7 @@ def train(args) -> None:
                     "backend_commit": env.metadata().get("commit"),
                     "data_version": env.vector.data_version,
                     "content_sha": env.vector.content_sha,
+                    "level_profile": env.level_profile,
                 },
                 export_tmp,
             )
@@ -1189,6 +1221,7 @@ def train(args) -> None:
         rollout_path = buffer.save(output / "rollouts" / f"rollout_{update_number + 1:06d}.npz")
         summary = {
             "update": update_number + 1,
+            "level_profile": env.level_profile,
             "device": device,
             "model": args.model,
             "parameters": model.parameter_count(),
@@ -1273,6 +1306,25 @@ def train(args) -> None:
         print(json.dumps(summary, indent=2), flush=True)
 
 
+def restore_league_options(args, saved, argv):
+    """Restore audited league settings unless a CLI option explicitly overrides them."""
+    if not getattr(args, 'resume', None) or not getattr(args, 'v3', False):
+        return
+    previous = saved.get('training_args', {})
+    mixture = saved.get('role_mixture', {})
+    options = saved.get('league_options', {})
+    values = {name: options.get(name, previous.get(name)) for name in (
+        'role_league', 'pool_capacity', 'history_snapshot_interval', 'snapshot_interval')}
+    for role in ('current', 'historical', 'anchor'):
+        name = role + '_opponent_fraction'
+        values[name] = mixture.get(role, previous.get(name))
+    for name, value in values.items():
+        option = '--' + name.replace('_', '-')
+        explicit = any(item == option or item.startswith(option + '=') for item in argv)
+        if not explicit and value is not None:
+            setattr(args, name, value)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Symmetric frozen-opponent self-play PPO trainer")
     parser.add_argument(
@@ -1281,10 +1333,65 @@ def main() -> None:
         default="general",
     )
     parser.add_argument("--envs", type=int, default=4)
+    parser.add_argument("--env-threads", type=int, default=1,
+                        help="v2 simulator lane workers; independent of Torch CPU threads")
+    parser.add_argument(
+        "--level-mixture",
+        type=int,
+        nargs="+",
+        help=(
+            "Optional per-lane global card levels for a fresh curriculum pilot, e.g. 10 11 12. "
+            "The pinned backend applies one level to both seats in each lane; this is not per-card level support."
+        ),
+    )
+    parser.add_argument(
+        "--tower-level-mixture",
+        type=int,
+        nargs="+",
+        help="Optional per-lane global tower levels; one value broadcasts across the card-level schedule.",
+    )
+    parser.add_argument(
+        "--level-jitter-prob",
+        type=float,
+        help="Fraction of lane base levels to perturb; perturbations are reproducible ±level-jitter.",
+    )
+    parser.add_argument(
+        "--level-jitter",
+        type=int,
+        default=2,
+        help="Absolute level perturbation used with --level-jitter-prob (default: 2).",
+    )
+    parser.add_argument(
+        "--allow-level-profile-migration",
+        action="store_true",
+        help="Resume an older single-level checkpoint while explicitly changing the simulator level profile.",
+    )
+    parser.add_argument(
+        "--allow-reward-migration",
+        action="store_true",
+        help="Resume a v3 checkpoint while explicitly changing reward shaping coefficients.",
+    )
+    parser.add_argument("--torch-threads", type=int)
+    parser.add_argument("--torch-interop-threads", type=int)
     parser.add_argument("--v2", action="store_true")
+    parser.add_argument("--v3", action="store_true",
+                        help="Use the explicit-memory architecture-v3 recurrent PPO driver")
     parser.add_argument("--backup-dir", type=Path)
     parser.add_argument("--incremental-backup", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--async-checkpoint", action="store_true",
+                        help="Freeze independent CPU state, then write local checkpoints in the background")
+    parser.add_argument("--async-publication", action="store_true",
+                        help="Publish immutable snapshots while collecting the next update")
+    parser.add_argument("--publication-interval", type=int, default=1,
+                        help="Publish every N updates; local checkpoints remain current")
     parser.add_argument("--cache-reference", action="store_true")
+    parser.add_argument("--deduplicate-training-frames", action="store_true",
+                        help="Encode each repeated raw history frame once per training microbatch")
+    parser.add_argument(
+        "--stream-training-batches",
+        action="store_true",
+        help="Keep prepared history on CPU and transfer only each microbatch to CUDA",
+    )
     parser.add_argument(
         "--incremental-inference", action=argparse.BooleanOptionalAction, default=True
     )
@@ -1302,8 +1409,15 @@ def main() -> None:
     parser.add_argument("--role-league", action="store_true", help="30/50/20 current/PPO/BC league")
     parser.add_argument("--history-snapshot-interval", type=int, default=20_000)
     parser.add_argument("--history-seed-manifest", type=Path)
+    parser.add_argument(
+        "--league-diversity-manifest",
+        type=Path,
+        help="v2 frozen-opponent diversity manifest",
+    )
     parser.add_argument("--frame-encoder-fp32", action="store_true")
     parser.add_argument("--opponent-cache-size", type=int, default=2)
+    parser.add_argument("--training-opponent-cache-size", type=int,
+                        help="Evict excess frozen opponents before PPO to preserve memory")
     parser.add_argument("--steps", type=int, default=1536)
     parser.add_argument("--epochs", type=int, default=2)
     parser.add_argument("--batch-size", type=int, default=4)
@@ -1322,9 +1436,73 @@ def main() -> None:
     parser.add_argument("--learning-rate", type=float, default=2e-5)
     parser.add_argument("--resume-actor-learning-rate", type=float)
     parser.add_argument("--resume-critic-learning-rate", type=float)
+    parser.add_argument(
+        "--adaptive-actor-lr",
+        action="store_true",
+        help="v2: adapt next-update Actor LR within bounds using factorized KL",
+    )
+    parser.add_argument("--adaptive-actor-lr-min", type=float, default=2.5e-6)
+    parser.add_argument(
+        "--adaptive-actor-lr-max",
+        type=float,
+        help="Actor LR ceiling; defaults to the restored or initial Actor LR",
+    )
+    parser.add_argument(
+        "--override-adaptive-actor-lr",
+        action="store_true",
+        help="Allow --adaptive-actor-lr-min/max overrides when resuming a checkpoint",
+    )
     parser.add_argument("--gamma", type=float)
     parser.add_argument("--gae-lambda", type=float)
+    parser.add_argument(
+        "--critic-gae-lambda",
+        type=float,
+        help="v2 Critic TD(lambda) target; defaults to the Actor GAE lambda",
+    )
+    parser.add_argument(
+        "--upgo-coef",
+        type=float,
+        default=None,
+        help="Positive-only UPGO_+ advantage bonus weight for Actor (0.0 disables)",
+    )
     parser.add_argument("--tower-shaping", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument("--reserve-to-wait", action="store_true")
+    parser.add_argument("--ppo-actor-fp32", action="store_true",
+                        help="Match streaming and sequence learner policy arithmetic in FP32")
+    parser.add_argument("--ppo-actor-temporal-fp16", action=argparse.BooleanOptionalAction, default=False,
+                        help="Run Actor StateTemporalCore projections/GQA in FP16 Tensor Cores while keeping Entity/KDA/Placement/Heads in IEEE FP32")
+    parser.add_argument("--play-only-placement", action=argparse.BooleanOptionalAction, default=False,
+                        help="Proto B2b: evaluate PlacementAdapter & tile KL strictly on PLAY frames and chosen slot (8x faster Actor BPTT, -94% VRAM)")
+    parser.add_argument("--turbo-rollout", action=argparse.BooleanOptionalAction, default=False,
+                        help="Proto A2+A3: full-model T=1 CUDA graphs + fused Triton GQA + GPUObservationAdapter + zero-sync wave step")
+    parser.add_argument("--rollout-target-games", type=int, default=0,
+                        help="Unbiased continuous-refill total started games per full-episode update (0 = 1x envs)")
+    parser.add_argument("--gradient-checkpointing", action=argparse.BooleanOptionalAction, default=False)
+    parser.add_argument("--critic-gradient-checkpointing", action=argparse.BooleanOptionalAction, default=None,
+                        help="Override gradient checkpointing independently for the independent Critic (default: follow --gradient-checkpointing)")
+    parser.add_argument("--temporal-checkpoint-mode", choices=("block", "nested"), default="nested",
+                        help="v3: block recomputes temporal layers; nested also recomputes KDA solve chunks for lower memory")
+    parser.add_argument("--cache-state-frames", action="store_true",
+                        help="v3: cache normalized rollout observations on training GPUs for one update")
+    parser.add_argument("--full-episode-bptt", action="store_true",
+                        help="v3: collect whole games under one policy version and backpropagate without temporal truncation")
+    parser.add_argument("--army-reward", type=float, default=None)
+    parser.add_argument('--army-reward-mode',choices=('uniform','elixir_potential'),default=None)
+    parser.add_argument('--army-elixir-beta',type=float,default=None)
+    parser.add_argument('--army-elixir-bar-factor', type=float, default=None)
+    parser.add_argument('--army-elixir-config',type=Path,default=None)
+    parser.add_argument("--focal-decks", default="")
+    parser.add_argument("--focal-deck-prob", type=float, default=0.5)
+    parser.add_argument("--sparky-wait-fraction", type=float, default=0.0,
+                        help="v3: fraction of learner Sparky games eligible for one reserve window")
+    parser.add_argument("--sparky-wait-max-steps", type=int, choices=(1, 2, 3), default=3,
+                        help="v3: maximum 400 ms decisions in a Sparky reserve window")
+    parser.add_argument("--sparky-play-fraction", type=float, default=0.0,
+                        help="v3: disjoint fraction eligible for one forced Sparky card choice")
+    parser.add_argument("--historical-cohort-size", type=int, default=2)
+    parser.add_argument("--history-validation-min-score", type=float,
+                        help="Admit eligible snapshots only on their own complete BC and history validation")
+    parser.add_argument("--historical-cohort-updates", type=int, default=2)
     parser.add_argument("--princess-reward", type=float, default=0.15)
     parser.add_argument("--king-reward", type=float, default=0.20)
     parser.add_argument("--crown-reward", type=float, default=0.15)
@@ -1366,46 +1544,443 @@ def main() -> None:
         help="Complete games needed for warmup; new-run default 4",
     )
     parser.add_argument("--entropy-coef", type=float, default=0.005)
+    parser.add_argument("--card-entropy-coef", type=float)
+    parser.add_argument("--tile-entropy-coef", type=float)
     parser.add_argument("--reference-kl-coef", type=float, default=0.01)
+    parser.add_argument(
+        "--anchor-kl-coef",
+        type=float,
+        default=0.0,
+        help="KL penalty coefficient toward the frozen BC anchor model",
+    )
+    parser.add_argument(
+        "--anchor-kl-deadzone",
+        type=float,
+        default=0.0,
+        help="Hinge deadzone margin for BC anchor KL (0 penalty when chunk anchor_kl <= deadzone)",
+    )
     parser.add_argument("--target-kl", type=float, default=0.02)
+    parser.add_argument("--actor-choice-only", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument("--target-card-kl", type=float)
+    parser.add_argument("--target-tile-kl", type=float)
+    parser.add_argument(
+        "--continue-after-kl-reject",
+        action="store_true",
+        help="v2: skip an over-limit Actor KL group and continue later groups instead of ending the epoch",
+    )
+    parser.add_argument("--max-initial-logp-error", type=float)
+    parser.add_argument("--elixir-wait-bias", type=float)
+    parser.add_argument("--disable-holding-prior", action="store_true",
+                        help="Remove WAIT/slot tactical priors when resuming any checkpoint")
+    parser.add_argument("--elixir-hold-min-cost", type=float)
+    parser.add_argument("--holding-prior-version", type=int, choices=(1, 2))
+    parser.add_argument("--holding-core-cards", nargs="+")
+    parser.add_argument("--core-slot-bias", type=float)
     parser.add_argument("--current-opponent-fraction", type=float)
     parser.add_argument("--historical-pfsp-fraction", type=float)
     parser.add_argument("--forgotten-opponent-fraction", type=float)
+    parser.add_argument("--historical-opponent-fraction", type=float,
+                        help="v3 role-league historical frozen-policy fraction")
+    parser.add_argument("--anchor-opponent-fraction", type=float,
+                        help="v3 role-league fixed BC-anchor fraction")
     parser.add_argument("--max-grad-norm", type=float, default=0.5)
     parser.add_argument("--seed", type=int, default=20261102)
+    parser.add_argument("--keep-checkpoints", type=int, default=2)
+    parser.add_argument("--keep-periodic-checkpoints", type=int, default=2)
+    parser.add_argument("--compact-host-memory", action="store_true",
+                        help="Share immutable rollout arrays and release stale CPU mappings")
+    parser.add_argument("--dual-rollout", action="store_true",
+                        help="Sample learner Actor streams on both CUDA devices")
+    parser.add_argument("--balanced-critic", action="store_true",
+                        help="Use the Actor GPU for Critic data parallel after Actor updates")
+    parser.add_argument("--amp-dtype", choices=("auto", "fp32", "fp16", "bf16"), default="auto")
+    parser.add_argument("--precision", choices=("fp32", "fp16", "bf16"), default=None,
+                        help="v3 PPO autocast precision; V100 uses fp16, Blackwell/Ampere can use bf16")
+    parser.add_argument("--weight-decay", type=float, default=0.0)
+    parser.add_argument("--frame-microbatch", type=int, default=32)
     parser.add_argument("--device", default="auto")
+    parser.add_argument(
+        "--critic-device",
+        help="v2/v3 Critic device; a different CUDA device enables concurrent optimization",
+    )
+    parser.add_argument(
+        "--critic-peer-device",
+        help="v3 optional peer CUDA device (e.g. cuda:2 NVLink) for data-parallel Critic optimization",
+    )
+    parser.add_argument(
+        "--opponent-device",
+        help="v3 optional CUDA device (e.g. cuda:1) to overlap frozen opponent rollout inference",
+    )
+    parser.add_argument(
+        "--critic-effective-batch-size",
+        type=int,
+        help="v3 Critic target eligible samples per optimizer step (defaults to batch-size * grad-accumulation)",
+    )
+    parser.add_argument(
+        "--tbptt-chunk",
+        type=int,
+        default=64,
+        help="v3 truncated BPTT chunk length during Actor/Critic updates",
+    )
+    parser.add_argument(
+        "--rollout-save-interval",
+        type=int,
+        default=0,
+        help="v3: save compressed TrajectoryBuffer .npz rollouts every N updates (0 disables for peak speed)",
+    )
+    parser.add_argument(
+        "--keep-rollouts",
+        type=int,
+        default=2,
+        help="v3: number of recent compressed .npz rollouts to retain when --rollout-save-interval > 0",
+    )
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--init-from-bc", type=Path)
+    parser.add_argument("--bc-anchor", type=Path,
+                        help="v3 fixed BC opponent anchor (defaults to the v3 best.pt)")
+    parser.add_argument("--kl-anchor", type=Path, default=None,
+                        help="Optional separate v3 KL trust-region anchor (e.g. Pareto magnet checkpoint)")
+    parser.add_argument("--ema-decay", type=float, default=0.0,
+                        help="Optional per-update FP32 Polyak-Ruppert EMA decay in (0, 1) for actor weights")
+    parser.add_argument("--opponent-tile-argmax", action=argparse.BooleanOptionalAction, default=False,
+                        help="Step frozen rollout opponents with factorized_sample (tile_mode='argmax') for exact eval parity")
     parser.add_argument("--decks", type=Path)
     parser.add_argument(
         "--expand-decks", type=Path, help="Explicit append-only v2 resume curriculum"
     )
     parser.add_argument("--out", type=Path, default=Path("artifacts/selfplay"))
     parser.add_argument("--updates", type=int, default=1)
+    parser.add_argument(
+        "--min-training-games",
+        type=int,
+        help="v2: stop at a checkpoint after this many complete games in the saved counter scope",
+    )
     parser.add_argument("--progress-jsonl", type=Path)
+    parser.add_argument("--checkpoint-interval", type=int, default=10,
+                        help="v3: save the single latest checkpoint every N updates")
+    parser.add_argument("--checkpoint-first-update", action="store_true",
+                        help="v3: also save the first update of this process")
+    parser.add_argument("--critic-fp16-resume-scale-cap", type=float,
+                        help="v3: cap restored Critic loss scale for a fresh FP16 comparison")
+    parser.add_argument("--validation-interval", type=int, default=5600,
+                        help="v3: run fixed validation every N updates (0 disables; default 5600)")
+    parser.add_argument("--validation-pairs", type=int, default=5,
+                        help="v3: paired games per validation opponent (5 gives 10 games)")
+    parser.add_argument("--validation-argmax-lanes", type=int, default=0,
+                        help="Batch validation across this many lanes (0 keeps single-stream evaluator)")
+    parser.add_argument("--validation-action-mode", choices=("factorized_sample", "sample", "argmax"),
+                        default="factorized_sample",
+                        help="Action selection mode for batched periodic validation (factorized_sample = A1)")
+    parser.add_argument("--validation-decks", type=Path,
+                        help="v3: fixed deck manifest for sparse validation")
+    parser.add_argument("--validation-history", type=Path, default=None,
+                        help="v3: fixed historical champion actor checkpoint for vs_history validation")
+    parser.add_argument(
+        "--tensorboard-dir", type=Path,
+        help="Write v3 PPO scalars to TensorBoard event files in this directory",
+    )
+    parser.add_argument('--awbc-sessions', type=Path, help='Optional finalized real-game replay source')
+    parser.add_argument('--awbc-interval', type=int, default=50)
+    parser.add_argument('--awbc-min-new-games', type=int, default=12)
+    parser.add_argument('--awbc-batch-games', type=int, default=24)
+    parser.add_argument('--awbc-max-reuse', type=int, default=2)
+    parser.add_argument('--awbc-epochs', type=int, default=2)
+    parser.add_argument('--awbc-value-epochs', type=int, default=20)
+    parser.add_argument('--awbc-learning-rate', type=float, default=1e-6)
+    parser.add_argument('--awbc-max-kl', type=float, default=.01)
+    parser.add_argument('--require-awbc-smoke', action='store_true',
+                        help='Fail unless AWBC actually optimizes Actor, then a subsequent PPO update succeeds')
+    parser.add_argument('--no-backup-hash', action='store_true',
+                        help='Async immutable snapshot copy with size-only completion checks')
+    parser.add_argument('--expert-bc-dataset', type=Path)
+    parser.add_argument('--ppo-only', action='store_true',
+                        help='Skip BC and AWBC options saved in a resumed checkpoint')
+    parser.add_argument('--expert-bc-plan-b', action='store_true',
+                        help='Run weighted specialist BC with held-out and PPO health gates')
+    parser.add_argument('--expert-bc-experimental', action='store_true')
+    parser.add_argument('--expert-bc-interval', type=int, default=100)
+    parser.add_argument('--expert-bc-sequences', type=int, default=8)
+    parser.add_argument('--expert-bc-learning-rate', type=float, default=1e-6)
+    parser.add_argument('--expert-bc-max-kl', type=float, default=.01)
+    parser.add_argument('--macro-search', action='store_true',
+                        help='Run universal 4x4 two-card sequence rollout search and gated distillation')
+    parser.add_argument('--macro-search-interval', type=int, default=10)
+    parser.add_argument('--macro-search-offset', type=int, default=0,
+                        help='Update residue for macro search, to stagger it from other phases')
+    parser.add_argument('--macro-search-candidates', type=int, default=2)
+    parser.add_argument('--macro-search-win-margin', type=float, default=0.30)
+    parser.add_argument('--macro-search-max-buffer', type=int, default=128)
+    parser.add_argument('--macro-search-batch-episodes', type=int, default=8)
+    parser.add_argument('--macro-search-learning-rate', type=float, default=1e-6)
+    parser.add_argument('--macro-search-max-kl', type=float, default=0.005)
+    parser.add_argument('--lookahead-distill', action='store_true',
+                        help='Run online Critic-bootstrapped lookahead search and gated readout distillation')
+    parser.add_argument('--lookahead-distill-interval', type=int, default=3)
+    parser.add_argument('--lookahead-distill-offset', type=int, default=1)
+    parser.add_argument('--lookahead-distill-games', type=int, default=3)
+    parser.add_argument('--lookahead-distill-historical', action='store_true',
+                        help='Play real search games against PFSP-selected frozen historical policies and distill wins.')
+    parser.add_argument('--lookahead-distill-parallel-games', type=int, default=12)
+    parser.add_argument('--lookahead-distill-parallel-searches', type=int, default=4)
+    parser.add_argument('--lookahead-distill-threads', type=int, default=0)
+    parser.add_argument('--lookahead-distill-max-buffer', type=int, default=192)
+    parser.add_argument('--lookahead-distill-candidates', type=int, default=4)
+    parser.add_argument('--lookahead-distill-rollouts', type=int, default=3)
+    parser.add_argument('--lookahead-distill-horizon', type=int, default=10)
+    parser.add_argument('--lookahead-distill-trigger-elixir', type=float, default=6.0)
+    parser.add_argument('--lookahead-distill-max-searches', type=int, default=16)
+    parser.add_argument('--lookahead-distill-batch-episodes', type=int, default=4)
+    parser.add_argument('--lookahead-distill-min-episodes', type=int, default=None)
+    parser.add_argument('--lookahead-distill-steps', type=int, default=1)
+    parser.add_argument('--lookahead-distill-margin', type=float, default=0.008)
+    parser.add_argument('--lookahead-distill-learning-rate', type=float, default=1e-6)
+    parser.add_argument('--lookahead-distill-max-kl', type=float, default=0.005)
+    parser.add_argument('--lookahead-distill-temporal-blocks', type=int, default=None)
+    parser.add_argument(
+        '--lookahead-distill-placement',
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help='Unfreeze spatial placement head during lookahead distillation (disable to lock tile precision)',
+    )
+    parser.add_argument(
+        '--lookahead-distill-generalist',
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help='Pure model-prior AlphaZero search across all 1,264 decks (no specialist heuristics, frozen wait_actor)',
+    )
+    parser.add_argument(
+        '--tower-troop-mixture',
+        type=str,
+        default=None,
+        help='Optional weighted tower spawn group mixture, e.g. King_PrincessTowers:0.55,King_KnifeTowers:0.15,King_CannonTowers:0.15,King_ChefTowers:0.15',
+    )
+    parser.add_argument(
+        '--replay-start-dataset',
+        type=Path,
+        default=None,
+        help='Frozen dual-seat human BC snapshot (crrl-bc-shards-v1) for prefix-warmup mid-game RL takeover',
+    )
+    parser.add_argument(
+        '--replay-start-prob',
+        type=float,
+        default=0.0,
+        help='Fraction of training episodes initialized from human replay prefixes (0 disables)',
+    )
+    parser.add_argument('--replay-start-min-steps', type=int, default=35)
+    parser.add_argument('--replay-start-max-steps', type=int, default=560)
+    parser.add_argument('--replay-start-counter-prob', type=float, default=0.60)
+    parser.add_argument('--replay-start-sparky-prob', type=float, default=0.60)
+    parser.add_argument('--replay-start-late-prob', type=float, default=0.55)
+    parser.add_argument('--replay-start-late-min-steps', type=int, default=260)
+    parser.add_argument('--replay-start-live-prob', type=float, default=0.35)
+    parser.add_argument('--action-delay-min', type=int, default=0,
+                        help='Minimum simulated server actuation delay in 8-tick steps (e.g. 2 = 0.8s)')
+    parser.add_argument('--action-delay-max', type=int, default=0,
+                        help='Maximum simulated server actuation delay in 8-tick steps (e.g. 4 = 1.6s)')
     args = parser.parse_args()
+    if (args.critic_fp16_resume_scale_cap is not None and
+            not (np.isfinite(args.critic_fp16_resume_scale_cap) and args.critic_fp16_resume_scale_cap>=1)):
+        parser.error("Critic FP16 resume scale cap must be finite and at least 1")
+    if args.army_reward_mode=='elixir_potential' and not args.v3:
+        parser.error('Elixir army shaping is supported only by persistent v3 PPO')
+    if (args.expert_bc_interval < 1 or args.expert_bc_sequences < 1
+            or not np.isfinite(args.expert_bc_learning_rate) or args.expert_bc_learning_rate <= 0
+            or not np.isfinite(args.expert_bc_max_kl) or args.expert_bc_max_kl <= 0):
+        parser.error('Invalid auxiliary BC settings')
+    if args.expert_bc_dataset and not args.v3:
+        parser.error('Auxiliary BC requires architecture-v3 PPO')
+    if (args.macro_search_interval < 1 or args.macro_search_candidates < 1
+            or not 0 <= args.macro_search_offset < args.macro_search_interval
+            or not np.isfinite(args.macro_search_win_margin) or args.macro_search_win_margin < 0
+            or not np.isfinite(args.macro_search_learning_rate) or not (0 < args.macro_search_learning_rate <= 1e-5)
+            or not np.isfinite(args.macro_search_max_kl) or not (0 < args.macro_search_max_kl <= 0.005)):
+        parser.error('Invalid macro-search settings')
+    if args.macro_search and not args.v3:
+        parser.error('--macro-search requires architecture-v3 PPO')
+    if (args.lookahead_distill_interval < 1 or args.lookahead_distill_games < 1 or args.lookahead_distill_horizon < 2
+            or args.lookahead_distill_parallel_games < 1 or args.lookahead_distill_parallel_searches < 1
+            or args.lookahead_distill_candidates < 2 or args.lookahead_distill_rollouts < 1
+            or args.lookahead_distill_max_searches < 1 or args.lookahead_distill_batch_episodes < 1
+            or (args.lookahead_distill_min_episodes is not None and args.lookahead_distill_min_episodes < 1)
+            or args.lookahead_distill_steps < 1
+            or not 0 <= args.lookahead_distill_offset < args.lookahead_distill_interval
+            or not np.isfinite(args.lookahead_distill_trigger_elixir) or not (1.0 <= args.lookahead_distill_trigger_elixir <= 10.0)
+            or not np.isfinite(args.lookahead_distill_margin) or args.lookahead_distill_margin < 0
+            or not np.isfinite(args.lookahead_distill_learning_rate) or not (0 < args.lookahead_distill_learning_rate <= 3e-5)
+            or not np.isfinite(args.lookahead_distill_max_kl) or not (0 < args.lookahead_distill_max_kl <= 0.02)
+            or (args.lookahead_distill_temporal_blocks is not None and args.lookahead_distill_temporal_blocks < 0)):
+        parser.error('Invalid lookahead-distill settings')
+    if args.lookahead_distill and not args.v3:
+        parser.error('--lookahead-distill requires architecture-v3 PPO')
+    if (min(args.awbc_interval,args.awbc_min_new_games,args.awbc_max_reuse,
+            args.awbc_epochs,args.awbc_value_epochs)<1 or args.awbc_batch_games<12
+            or args.awbc_min_new_games>args.awbc_batch_games-2
+            or not np.isfinite(args.awbc_learning_rate) or args.awbc_learning_rate<=0
+            or not np.isfinite(args.awbc_max_kl) or args.awbc_max_kl<=0):
+        parser.error('Invalid AWBC playbuffer settings')
+    if not 0 <= args.focal_deck_prob <= 1 or args.historical_cohort_updates < 1:
+        parser.error("Invalid focal probability or historical cohort interval")
+    if args.history_validation_min_score is not None and (
+        not 0 <= args.history_validation_min_score <= 1 or args.validation_interval < 1 or args.validation_pairs < 1
+    ):
+        parser.error("Gated history admission requires a score in [0,1] and periodic paired validation")
+    if (not 0 <= args.sparky_wait_fraction <= 1 or not 0 <= args.sparky_play_fraction <= 1
+            or args.sparky_wait_fraction + args.sparky_play_fraction > 1):
+        parser.error("Sparky curriculum fractions must be nonnegative and sum to at most one")
+    if (args.sparky_wait_fraction or args.sparky_play_fraction) and args.rollout_save_interval:
+        parser.error("Sparky curriculum is incompatible with on-policy rollout export")
+    if args.league_diversity_manifest is not None and not args.league_diversity_manifest.is_file():
+        parser.error("League diversity manifest must be an existing file")
+    if not np.isfinite(args.adaptive_actor_lr_min) or args.adaptive_actor_lr_min <= 0:
+        parser.error("Adaptive Actor LR minimum must be finite and positive")
+    if args.adaptive_actor_lr_max is not None and (
+        not np.isfinite(args.adaptive_actor_lr_max)
+        or args.adaptive_actor_lr_max < args.adaptive_actor_lr_min
+    ):
+        parser.error("Adaptive Actor LR maximum must be finite and at least the minimum")
+    if args.training_opponent_cache_size is not None and args.training_opponent_cache_size < 1:
+        parser.error("Training opponent cache size must be positive")
+    if args.validation_interval < 0 or args.validation_pairs < 1:
+        parser.error("Validation interval must be nonnegative and validation pairs must be positive")
+    if not 0 <= args.validation_argmax_lanes <= 32:
+        parser.error("Validation argmax lanes must be between 0 and 32")
+    if args.validation_decks is not None and not args.validation_decks.is_file():
+        parser.error("Validation deck manifest must be an existing file")
+    if args.env_threads < 1:
+        parser.error("Environment threads must be positive")
+    for name in ("level_mixture", "tower_level_mixture"):
+        values = getattr(args, name)
+        if values is not None and any(value < 1 or value > 15 for value in values):
+            parser.error(f"{name.replace('_', ' ')} values must be in [1, 15]")
+    if args.tower_level_mixture is not None and args.level_mixture is not None and len(
+        args.tower_level_mixture
+    ) not in (1, len(args.level_mixture)):
+        parser.error("--tower-level-mixture must contain one value or match --level-mixture length")
+    if args.level_jitter_prob is not None and (
+        not np.isfinite(args.level_jitter_prob) or not 0 <= args.level_jitter_prob <= 1
+    ):
+        parser.error("--level-jitter-prob must be finite and in [0, 1]")
+    if args.level_jitter < 1 or args.level_jitter > 14:
+        parser.error("--level-jitter must be in [1, 14]")
+    for name in ("torch_threads", "torch_interop_threads"):
+        value = getattr(args, name)
+        if value is not None and value < 1:
+            parser.error("Torch CPU thread counts must be positive")
+    if args.torch_threads is not None:
+        torch.set_num_threads(args.torch_threads)
+    if args.torch_interop_threads is not None:
+        torch.set_num_interop_threads(args.torch_interop_threads)
+    import os
+    os.environ["CRRL_AMP_DTYPE"] = args.amp_dtype
     reference = args.resume or args.init_from_bc
     saved = (
         torch.load(reference, map_location="cpu", weights_only=False, mmap=True)
         if reference
         else {}
     )
-    args.v2 |= saved.get("config", {}).get("representation_version", 1) == 2
+    args.v3 |= saved.get("model_architecture_version") == 3
+    args.v2 |= (not args.v3) and saved.get("config", {}).get("representation_version", 1) == 2
+    if not args.v2 and not args.v3 and (
+        args.critic_device
+        or args.critic_peer_device
+        or args.opponent_device
+        or args.amp_dtype == "fp16"
+    ):
+        parser.error("Separate devices and FP16 AMP require --v2 or --v3")
+    if not args.v3 and (
+        args.critic_peer_device
+        or args.opponent_device
+        or args.critic_effective_batch_size is not None
+        or args.rollout_save_interval != 0
+        or args.sparky_wait_fraction
+        or args.sparky_play_fraction
+    ):
+        parser.error("Peer critic, opponent device offload, and v3 rollout options require --v3")
+    if args.v3:
+        args.precision = args.precision or (
+            args.amp_dtype if args.amp_dtype in ("fp16", "bf16")
+            else ("fp16" if args.amp_dtype == "auto" else "fp32")
+        )
+        if args.decks is None:
+            args.decks = Path("configs/decks_ppo46.yaml")
+        if (
+            args.weight_decay < 0
+            or args.frame_microbatch < 1
+            or args.tbptt_chunk < 1
+            or args.rollout_save_interval < 0
+            or args.keep_rollouts < 0
+        ):
+            parser.error("Invalid v3 weight_decay, frame_microbatch, tbptt_chunk, or rollout interval")
     previous = saved.get("training_args", {})
+    if args.army_reward_mode is None:
+        args.army_reward_mode=saved.get('reward_config',{}).get('army_reward_mode','uniform')
+    if args.army_reward is None:
+        args.army_reward=(saved.get('reward_config',{}).get('army_potential_weight',0.)
+                          if args.army_reward_mode=='uniform' else 0.)
+    if args.army_elixir_beta is None:
+        args.army_elixir_beta=saved.get('reward_config',{}).get('army_elixir_beta',.004)
+    if args.army_elixir_bar_factor is None:
+        args.army_elixir_bar_factor = (
+            saved.get('reward_config', {}).get('army_elixir_bar_factor', 0.)
+            if args.army_reward_mode == 'elixir_potential'
+            else 0.0
+        )
+    if args.army_elixir_config is None:
+        args.army_elixir_config=Path(previous.get('army_elixir_config') or 'configs/army_elixir_values.yaml')
+    if args.resume:
+        import sys
+        from cr_rl.training.awbc_playbuffer import restore_options
+        if not (args.ppo_only or args.expert_bc_plan_b):
+            restore_options(args,previous,sys.argv[1:])
+        restore_league_options(args,saved,sys.argv[1:])
+    if args.pool_capacity < 2 or min(args.history_snapshot_interval,args.snapshot_interval) < 1:
+        parser.error('Invalid resumed league capacity or snapshot interval')
+    if args.require_awbc_smoke and (
+            not args.v3 or not args.awbc_sessions or args.awbc_interval != 1 or args.updates < 2):
+        parser.error('--require-awbc-smoke requires v3, --awbc-sessions, --awbc-interval 1 and at least 2 updates')
+    if args.awbc_sessions and not args.v3:
+        parser.error('--awbc-sessions requires architecture-v3 PPO')
+    if args.ppo_only and (args.expert_bc_dataset or args.awbc_sessions or args.macro_search or args.lookahead_distill):
+        parser.error('--ppo-only cannot be combined with BC, AWBC, macro-search, or lookahead-distill')
+    if args.expert_bc_plan_b and (not args.expert_bc_dataset or args.awbc_sessions or args.ppo_only):
+        parser.error('--expert-bc-plan-b requires its expert dataset and an exclusive auxiliary phase')
+    v2_or_v3 = bool(args.v2 or args.v3)
     defaults = {
-        "gamma": saved.get("gamma", previous.get("gamma", 0.9995 if args.v2 else 0.999)),
+        "gamma": saved.get("gamma", previous.get("gamma", 0.9995 if v2_or_v3 else 0.999)),
         "gae_lambda": saved.get(
-            "gae_lambda", previous.get("gae_lambda", 0.98 if args.v2 else 0.95)
+            "gae_lambda", previous.get("gae_lambda", 0.98 if v2_or_v3 else 0.95)
         ),
-        "tower_shaping": saved.get("reward_config", {}).get("enabled", args.v2),
-        "overflow_penalty": saved.get("reward_config", {}).get("overflow", 0.001 if args.v2 else 0),
-        "current_opponent_fraction": 0.5 if args.v2 else 0.35,
-        "historical_pfsp_fraction": 0.3 if args.v2 else 0.5,
-        "forgotten_opponent_fraction": 0.2 if args.v2 else 0.15,
+        "critic_gae_lambda": saved.get("critic_gae_lambda", previous.get("critic_gae_lambda")),
+        "upgo_coef": saved.get("upgo_coef", previous.get("upgo_coef", 0.0)),
+        "actor_choice_only": saved.get("actor_update_config", {}).get("choice_only", args.v3),
+        "target_card_kl": saved.get("actor_update_config", {}).get("target_card_kl"),
+        "target_tile_kl": saved.get("actor_update_config", {}).get("target_tile_kl"),
+        "max_initial_logp_error": saved.get("actor_update_config", {}).get(
+            "max_initial_logp_error"
+        ),
+        "min_training_games": saved.get("min_training_games"),
+        "tower_shaping": saved.get("reward_config", {}).get("enabled", v2_or_v3),
+        "overflow_penalty": saved.get("reward_config", {}).get("overflow", 0.001 if v2_or_v3 else 0),
+        "current_opponent_fraction": (
+            0.5
+            if args.v2
+            else ((0.30 if args.role_league else 1.0) if args.v3 else 0.35)
+        ),
+        "historical_pfsp_fraction": (
+            0.3 if args.v2 else ((0.50 if args.role_league else 0.0) if args.v3 else 0.5)
+        ),
+        "forgotten_opponent_fraction": (
+            0.2 if args.v2 else ((0.20 if args.role_league else 0.0) if args.v3 else 0.15)
+        ),
     }
     for name, value in defaults.items():
         if getattr(args, name) is None:
             setattr(args, name, value)
+    if args.v3:
+        if args.historical_opponent_fraction is None:
+            args.historical_opponent_fraction = 0.50 if args.role_league else 0.0
+        if args.anchor_opponent_fraction is None:
+            args.anchor_opponent_fraction = 0.20 if args.role_league else 0.0
     del saved
     if (
         min(
@@ -1422,7 +1997,7 @@ def main() -> None:
         parser.error(
             "updates, grad-accumulation, steps, envs, epochs and batch-size must be positive"
         )
-    if not args.v2 and any(
+    if not v2_or_v3 and any(
         value is not None
         for value in (
             args.actor_batch_size,
@@ -1430,12 +2005,18 @@ def main() -> None:
             args.actor_effective_batch_size,
         )
     ):
-        parser.error("Separate Actor/Critic batch overrides currently require --v2")
+        parser.error("Separate Actor/Critic batch overrides currently require --v2 or --v3")
+    if args.min_training_games is not None and (not v2_or_v3 or args.min_training_games < 1):
+        parser.error("--min-training-games requires v2 or v3 and a positive completed-game target")
     if any(
         v is not None for v in (args.resume_actor_learning_rate, args.resume_critic_learning_rate)
-    ) and (not args.resume or not args.v2):
-        parser.error("Explicit resume LR transitions require a v2 checkpoint resume")
-    critic_effective = args.batch_size * args.grad_accumulation
+    ) and (not args.resume or not v2_or_v3):
+        parser.error("Explicit resume LR transitions require a v2 or v3 checkpoint resume")
+    critic_effective = (
+        args.batch_size * args.grad_accumulation
+        if args.critic_effective_batch_size is None
+        else args.critic_effective_batch_size
+    )
     actor_effective = (
         critic_effective
         if args.actor_effective_batch_size is None
@@ -1445,8 +2026,9 @@ def main() -> None:
     critic_microbatch = (
         args.batch_size if args.critic_batch_size is None else args.critic_batch_size
     )
-    if min(actor_effective, actor_microbatch, critic_microbatch) < 1 or (
-        actor_effective % actor_microbatch or critic_effective % critic_microbatch
+    if min(critic_effective, actor_effective, actor_microbatch, critic_microbatch) < 1 or (
+        not args.v3
+        and (actor_effective % actor_microbatch or critic_effective % critic_microbatch)
     ):
         parser.error("Actor/Critic microbatches must divide their effective batch")
     if any(
@@ -1456,22 +2038,97 @@ def main() -> None:
         parser.error("Warmup rounds and games must be positive")
     if args.learning_rate <= 0 or args.critic_learning_rate <= 0 or args.target_kl <= 0:
         parser.error("Learning rates and target KL must be positive")
+    entropy_pair = (args.card_entropy_coef, args.tile_entropy_coef)
+    if any(c is not None for c in entropy_pair) and (
+        not v2_or_v3
+        or any(c is None or not np.isfinite(c) for c in entropy_pair)
+        or args.card_entropy_coef < 0
+        or (not args.v3 and args.tile_entropy_coef < 0)
+    ):
+        parser.error(
+            "Split entropy requires v2 or v3, nonnegative card entropy, and finite tile entropy (nonnegative for v2)"
+        )
+    if (args.target_card_kl is None) != (args.target_tile_kl is None):
+        parser.error("Provide both card and tile KL limits")
+    if any(
+        v is not None and (not np.isfinite(v) or v <= 0)
+        for v in (args.target_card_kl, args.target_tile_kl, args.max_initial_logp_error)
+    ):
+        parser.error("Actor KL and initial log-prob limits must be finite and positive")
+    if not np.isfinite(args.anchor_kl_coef) or args.anchor_kl_coef < 0:
+        parser.error("--anchor-kl-coef must be finite and nonnegative")
+    if not np.isfinite(args.anchor_kl_deadzone) or args.anchor_kl_deadzone < 0:
+        parser.error("--anchor-kl-deadzone must be finite and nonnegative")
+    if not v2_or_v3 and (
+        args.actor_choice_only
+        or args.target_card_kl is not None
+        or args.max_initial_logp_error is not None
+    ):
+        parser.error("Choice sampling and split KL require v2 or v3")
+    if args.adaptive_actor_lr and (not v2_or_v3 or args.target_card_kl is None):
+        parser.error("Adaptive Actor LR requires v2 or v3 and both Card/Tile KL limits")
+    if args.league_diversity_manifest is not None and not v2_or_v3:
+        parser.error("League diversity manifest requires v2 or v3")
+    if args.elixir_wait_bias is not None and (
+        not args.v2 or not np.isfinite(args.elixir_wait_bias) or args.elixir_wait_bias < 0
+    ):
+        parser.error("Elixir WAIT bias requires v2 and a finite nonnegative value")
+    if args.elixir_hold_min_cost is not None and (
+        not args.v2
+        or not np.isfinite(args.elixir_hold_min_cost)
+        or not 0 < args.elixir_hold_min_cost <= 10
+    ):
+        parser.error("Elixir hold minimum cost must be in (0, 10]")
     fractions = (
-        args.current_opponent_fraction,
-        args.historical_pfsp_fraction,
-        args.forgotten_opponent_fraction,
+        (
+            args.current_opponent_fraction,
+            args.historical_opponent_fraction,
+            args.anchor_opponent_fraction,
+        )
+        if args.v3
+        else (
+            args.current_opponent_fraction,
+            args.historical_pfsp_fraction,
+            args.forgotten_opponent_fraction,
+        )
     )
     if min(fractions) < 0 or not np.isclose(sum(fractions), 1):
         parser.error("Opponent fractions must be nonnegative and sum to one")
     if not 0 < args.gamma <= 1 or not 0 <= args.gae_lambda <= 1:
         parser.error("Invalid gamma/lambda")
+    if args.critic_gae_lambda is not None and (
+        not v2_or_v3
+        or not np.isfinite(args.critic_gae_lambda)
+        or not 0 <= args.critic_gae_lambda <= 1
+    ):
+        parser.error("Independent Critic GAE lambda requires v2 or v3 and a finite value in [0, 1]")
     if args.resume and args.init_from_bc:
         parser.error("Choose --resume or --init-from-bc")
-    if args.expand_decks and (not args.resume or not args.v2):
-        parser.error("--expand-decks requires a v2 checkpoint resume")
-    if args.forced_wait_fastpath and not args.v2:
-        parser.error("--forced-wait-fastpath requires v2")
+    if args.expand_decks and (not (args.resume or args.init_from_bc) or not v2_or_v3):
+        parser.error("--expand-decks requires a v2 or v3 checkpoint resume or --init-from-bc")
+    if args.forced_wait_fastpath and not v2_or_v3:
+        parser.error("--forced-wait-fastpath requires v2 or v3")
+    if args.v3:
+        import os
+        if int(os.environ.get("WORLD_SIZE", "1")) > 1:
+            import torch.distributed as dist
+            if not dist.is_initialized():
+                dist.init_process_group(backend="nccl")
+            local_rank = int(os.environ.get("LOCAL_RANK", "0"))
+            if args.device == "cuda":
+                args.device = f"cuda:{local_rank}"
+        from cr_rl.training.state_ppo import NonRetryableTrainingError
+        from cr_rl.training.state_selfplay import run
+
+        try:
+            run(args)
+        except (NonRetryableTrainingError, ValueError, KeyError, AssertionError):
+            import traceback
+            traceback.print_exc()
+            raise SystemExit(42)
+        return
     if args.v2:
+        gc.collect()
         from cr_rl.training.selfplay_v2 import run
 
         run(args)

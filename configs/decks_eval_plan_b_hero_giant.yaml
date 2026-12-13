@@ -1,0 +1,42 @@
+version: 2
+decks:
+  user_giant_sparky_pump_horde_plain:
+  - ZapMachine
+  - Elixir Collector
+  - Wizard
+  - Rage
+  - Giant
+  - DarkPrince
+  - MiniPekka
+  - MinionHorde
+  user_giant_sparky_pump_horde_hero_giant:
+  - ZapMachine
+  - Elixir Collector
+  - Wizard
+  - Rage
+  - Giant
+  - DarkPrince
+  - MiniPekka
+  - MinionHorde
+slots:
+  user_giant_sparky_pump_horde_plain:
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  user_giant_sparky_pump_horde_hero_giant:
+  - 0
+  - 0
+  - 1
+  - 0
+  - 2
+  - 0
+  - 0
+  - 1
+towers:
+  user_giant_sparky_pump_horde_plain: King_PrincessTowers
+  user_giant_sparky_pump_horde_hero_giant: King_PrincessTowers

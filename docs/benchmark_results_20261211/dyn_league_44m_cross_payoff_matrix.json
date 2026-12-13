@@ -1,0 +1,524 @@
+{
+  "n_pairs": 48,
+  "policies": [
+    "Saturated_18M_BC",
+    "Epoch1_44M_BC",
+    "Saturated_44M_BC_u6",
+    "DYN_LEAGUE_44M_u22",
+    "DYN_LEAGUE_44M_u38",
+    "DYN_LEAGUE_44M_u54",
+    "DYN_LEAGUE_44M_u70",
+    "Exp_main_exploiter_heavy_beatdown_pid1950000004",
+    "Exp_main_exploiter_air_assault_pid1950000005",
+    "Exp_league_exploiter_all_meta_pid1950000006",
+    "Exp_main_exploiter_macro_collector_pid1950000007"
+  ],
+  "matrix": {
+    "Saturated_18M_BC": {
+      "Saturated_18M_BC": {
+        "score_rate": 0.5,
+        "games": 0
+      },
+      "Epoch1_44M_BC": {
+        "score_rate": 0.4219,
+        "games": 96
+      },
+      "Saturated_44M_BC_u6": {
+        "score_rate": 0.5052,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u22": {
+        "score_rate": 0.3073,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u38": {
+        "score_rate": 0.2865,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u54": {
+        "score_rate": 0.2708,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u70": {
+        "score_rate": 0.3177,
+        "games": 96
+      },
+      "Exp_main_exploiter_heavy_beatdown_pid1950000004": {
+        "score_rate": 0.4271,
+        "games": 96
+      },
+      "Exp_main_exploiter_air_assault_pid1950000005": {
+        "score_rate": 0.474,
+        "games": 96
+      },
+      "Exp_league_exploiter_all_meta_pid1950000006": {
+        "score_rate": 0.3281,
+        "games": 96
+      },
+      "Exp_main_exploiter_macro_collector_pid1950000007": {
+        "score_rate": 0.4323,
+        "games": 96
+      }
+    },
+    "Epoch1_44M_BC": {
+      "Saturated_18M_BC": {
+        "score_rate": 0.5781,
+        "games": 96
+      },
+      "Epoch1_44M_BC": {
+        "score_rate": 0.5,
+        "games": 0
+      },
+      "Saturated_44M_BC_u6": {
+        "score_rate": 0.5208,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u22": {
+        "score_rate": 0.4479,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u38": {
+        "score_rate": 0.375,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u54": {
+        "score_rate": 0.3854,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u70": {
+        "score_rate": 0.3854,
+        "games": 96
+      },
+      "Exp_main_exploiter_heavy_beatdown_pid1950000004": {
+        "score_rate": 0.4688,
+        "games": 96
+      },
+      "Exp_main_exploiter_air_assault_pid1950000005": {
+        "score_rate": 0.6302,
+        "games": 96
+      },
+      "Exp_league_exploiter_all_meta_pid1950000006": {
+        "score_rate": 0.3594,
+        "games": 96
+      },
+      "Exp_main_exploiter_macro_collector_pid1950000007": {
+        "score_rate": 0.5104,
+        "games": 96
+      }
+    },
+    "Saturated_44M_BC_u6": {
+      "Saturated_18M_BC": {
+        "score_rate": 0.4948,
+        "games": 96
+      },
+      "Epoch1_44M_BC": {
+        "score_rate": 0.4792,
+        "games": 96
+      },
+      "Saturated_44M_BC_u6": {
+        "score_rate": 0.5,
+        "games": 0
+      },
+      "DYN_LEAGUE_44M_u22": {
+        "score_rate": 0.5104,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u38": {
+        "score_rate": 0.3438,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u54": {
+        "score_rate": 0.3281,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u70": {
+        "score_rate": 0.401,
+        "games": 96
+      },
+      "Exp_main_exploiter_heavy_beatdown_pid1950000004": {
+        "score_rate": 0.5417,
+        "games": 96
+      },
+      "Exp_main_exploiter_air_assault_pid1950000005": {
+        "score_rate": 0.5,
+        "games": 96
+      },
+      "Exp_league_exploiter_all_meta_pid1950000006": {
+        "score_rate": 0.3177,
+        "games": 96
+      },
+      "Exp_main_exploiter_macro_collector_pid1950000007": {
+        "score_rate": 0.5469,
+        "games": 96
+      }
+    },
+    "DYN_LEAGUE_44M_u22": {
+      "Saturated_18M_BC": {
+        "score_rate": 0.6927,
+        "games": 96
+      },
+      "Epoch1_44M_BC": {
+        "score_rate": 0.5521,
+        "games": 96
+      },
+      "Saturated_44M_BC_u6": {
+        "score_rate": 0.4896,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u22": {
+        "score_rate": 0.5,
+        "games": 0
+      },
+      "DYN_LEAGUE_44M_u38": {
+        "score_rate": 0.3854,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u54": {
+        "score_rate": 0.4427,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u70": {
+        "score_rate": 0.4219,
+        "games": 96
+      },
+      "Exp_main_exploiter_heavy_beatdown_pid1950000004": {
+        "score_rate": 0.5521,
+        "games": 96
+      },
+      "Exp_main_exploiter_air_assault_pid1950000005": {
+        "score_rate": 0.5312,
+        "games": 96
+      },
+      "Exp_league_exploiter_all_meta_pid1950000006": {
+        "score_rate": 0.474,
+        "games": 96
+      },
+      "Exp_main_exploiter_macro_collector_pid1950000007": {
+        "score_rate": 0.5365,
+        "games": 96
+      }
+    },
+    "DYN_LEAGUE_44M_u38": {
+      "Saturated_18M_BC": {
+        "score_rate": 0.7135,
+        "games": 96
+      },
+      "Epoch1_44M_BC": {
+        "score_rate": 0.625,
+        "games": 96
+      },
+      "Saturated_44M_BC_u6": {
+        "score_rate": 0.6562,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u22": {
+        "score_rate": 0.6146,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u38": {
+        "score_rate": 0.5,
+        "games": 0
+      },
+      "DYN_LEAGUE_44M_u54": {
+        "score_rate": 0.474,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u70": {
+        "score_rate": 0.401,
+        "games": 96
+      },
+      "Exp_main_exploiter_heavy_beatdown_pid1950000004": {
+        "score_rate": 0.5833,
+        "games": 96
+      },
+      "Exp_main_exploiter_air_assault_pid1950000005": {
+        "score_rate": 0.6771,
+        "games": 96
+      },
+      "Exp_league_exploiter_all_meta_pid1950000006": {
+        "score_rate": 0.4844,
+        "games": 96
+      },
+      "Exp_main_exploiter_macro_collector_pid1950000007": {
+        "score_rate": 0.6198,
+        "games": 96
+      }
+    },
+    "DYN_LEAGUE_44M_u54": {
+      "Saturated_18M_BC": {
+        "score_rate": 0.7292,
+        "games": 96
+      },
+      "Epoch1_44M_BC": {
+        "score_rate": 0.6146,
+        "games": 96
+      },
+      "Saturated_44M_BC_u6": {
+        "score_rate": 0.6719,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u22": {
+        "score_rate": 0.5573,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u38": {
+        "score_rate": 0.526,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u54": {
+        "score_rate": 0.5,
+        "games": 0
+      },
+      "DYN_LEAGUE_44M_u70": {
+        "score_rate": 0.526,
+        "games": 96
+      },
+      "Exp_main_exploiter_heavy_beatdown_pid1950000004": {
+        "score_rate": 0.6302,
+        "games": 96
+      },
+      "Exp_main_exploiter_air_assault_pid1950000005": {
+        "score_rate": 0.7083,
+        "games": 96
+      },
+      "Exp_league_exploiter_all_meta_pid1950000006": {
+        "score_rate": 0.4479,
+        "games": 96
+      },
+      "Exp_main_exploiter_macro_collector_pid1950000007": {
+        "score_rate": 0.6771,
+        "games": 96
+      }
+    },
+    "DYN_LEAGUE_44M_u70": {
+      "Saturated_18M_BC": {
+        "score_rate": 0.6823,
+        "games": 96
+      },
+      "Epoch1_44M_BC": {
+        "score_rate": 0.6146,
+        "games": 96
+      },
+      "Saturated_44M_BC_u6": {
+        "score_rate": 0.599,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u22": {
+        "score_rate": 0.5781,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u38": {
+        "score_rate": 0.599,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u54": {
+        "score_rate": 0.474,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u70": {
+        "score_rate": 0.5,
+        "games": 0
+      },
+      "Exp_main_exploiter_heavy_beatdown_pid1950000004": {
+        "score_rate": 0.6823,
+        "games": 96
+      },
+      "Exp_main_exploiter_air_assault_pid1950000005": {
+        "score_rate": 0.7188,
+        "games": 96
+      },
+      "Exp_league_exploiter_all_meta_pid1950000006": {
+        "score_rate": 0.5469,
+        "games": 96
+      },
+      "Exp_main_exploiter_macro_collector_pid1950000007": {
+        "score_rate": 0.6146,
+        "games": 96
+      }
+    },
+    "Exp_main_exploiter_heavy_beatdown_pid1950000004": {
+      "Saturated_18M_BC": {
+        "score_rate": 0.6667,
+        "games": 96
+      },
+      "Epoch1_44M_BC": {
+        "score_rate": 0.5938,
+        "games": 96
+      },
+      "Saturated_44M_BC_u6": {
+        "score_rate": 0.6458,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u22": {
+        "score_rate": 0.5156,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u38": {
+        "score_rate": 0.4219,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u54": {
+        "score_rate": 0.4792,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u70": {
+        "score_rate": 0.3438,
+        "games": 96
+      },
+      "Exp_main_exploiter_heavy_beatdown_pid1950000004": {
+        "score_rate": 0.5,
+        "games": 0
+      },
+      "Exp_main_exploiter_air_assault_pid1950000005": {
+        "score_rate": 0.6771,
+        "games": 96
+      },
+      "Exp_league_exploiter_all_meta_pid1950000006": {
+        "score_rate": 0.4583,
+        "games": 96
+      },
+      "Exp_main_exploiter_macro_collector_pid1950000007": {
+        "score_rate": 0.6042,
+        "games": 96
+      }
+    },
+    "Exp_main_exploiter_air_assault_pid1950000005": {
+      "Saturated_18M_BC": {
+        "score_rate": 0.5417,
+        "games": 96
+      },
+      "Epoch1_44M_BC": {
+        "score_rate": 0.4167,
+        "games": 96
+      },
+      "Saturated_44M_BC_u6": {
+        "score_rate": 0.5312,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u22": {
+        "score_rate": 0.375,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u38": {
+        "score_rate": 0.3229,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u54": {
+        "score_rate": 0.3646,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u70": {
+        "score_rate": 0.3177,
+        "games": 96
+      },
+      "Exp_main_exploiter_heavy_beatdown_pid1950000004": {
+        "score_rate": 0.4167,
+        "games": 96
+      },
+      "Exp_main_exploiter_air_assault_pid1950000005": {
+        "score_rate": 0.5,
+        "games": 0
+      },
+      "Exp_league_exploiter_all_meta_pid1950000006": {
+        "score_rate": 0.3854,
+        "games": 96
+      },
+      "Exp_main_exploiter_macro_collector_pid1950000007": {
+        "score_rate": 0.5573,
+        "games": 96
+      }
+    },
+    "Exp_league_exploiter_all_meta_pid1950000006": {
+      "Saturated_18M_BC": {
+        "score_rate": 0.6719,
+        "games": 96
+      },
+      "Epoch1_44M_BC": {
+        "score_rate": 0.6406,
+        "games": 96
+      },
+      "Saturated_44M_BC_u6": {
+        "score_rate": 0.6823,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u22": {
+        "score_rate": 0.526,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u38": {
+        "score_rate": 0.5156,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u54": {
+        "score_rate": 0.5521,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u70": {
+        "score_rate": 0.4531,
+        "games": 96
+      },
+      "Exp_main_exploiter_heavy_beatdown_pid1950000004": {
+        "score_rate": 0.599,
+        "games": 96
+      },
+      "Exp_main_exploiter_air_assault_pid1950000005": {
+        "score_rate": 0.6719,
+        "games": 96
+      },
+      "Exp_league_exploiter_all_meta_pid1950000006": {
+        "score_rate": 0.5,
+        "games": 0
+      },
+      "Exp_main_exploiter_macro_collector_pid1950000007": {
+        "score_rate": 0.6875,
+        "games": 96
+      }
+    },
+    "Exp_main_exploiter_macro_collector_pid1950000007": {
+      "Saturated_18M_BC": {
+        "score_rate": 0.6667,
+        "games": 96
+      },
+      "Epoch1_44M_BC": {
+        "score_rate": 0.6771,
+        "games": 96
+      },
+      "Saturated_44M_BC_u6": {
+        "score_rate": 0.599,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u22": {
+        "score_rate": 0.5677,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u38": {
+        "score_rate": 0.4896,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u54": {
+        "score_rate": 0.5312,
+        "games": 96
+      },
+      "DYN_LEAGUE_44M_u70": {
+        "score_rate": 0.3854,
+        "games": 96
+      },
+      "Exp_main_exploiter_heavy_beatdown_pid1950000004": {
+        "score_rate": 0.5156,
+        "games": 96
+      },
+      "Exp_main_exploiter_air_assault_pid1950000005": {
+        "score_rate": 0.5729,
+        "games": 96
+      },
+      "Exp_league_exploiter_all_meta_pid1950000006": {
+        "score_rate": 0.4479,
+        "games": 96
+      },
+      "Exp_main_exploiter_macro_collector_pid1950000007": {
+        "score_rate": 0.5,
+        "games": 0
+      }
+    }
+  }
+}

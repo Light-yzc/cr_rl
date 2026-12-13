@@ -21,7 +21,8 @@ def export_calibrated_bc(checkpoint, bias, calibration_report, destination):
     report = json.loads(calibration_report.read_text(encoding="utf-8"))
     if report.get("provenance", {}).get("checkpoint_sha256") != source_sha:
         raise ValueError("Calibration report belongs to a different checkpoint")
-    source = torch.load(checkpoint, map_location="cpu", weights_only=False, mmap=True)
+    from cr_rl.checkpoint_io import load_checkpoint, save_safetensors_checkpoint
+    source = load_checkpoint(checkpoint, map_location="cpu", mmap=True)
     if source.get("stage") != "bc" or source.get("model_architecture_version") != 2:
         raise ValueError("Expected an architecture-v2 BC checkpoint")
     if source.get("calibration", {}).get("baked_into_weights"):
@@ -51,7 +52,7 @@ def export_calibrated_bc(checkpoint, bias, calibration_report, destination):
     }
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_name(destination.name + ".writing")
-    torch.save(exported, temporary)
+    save_safetensors_checkpoint(exported, temporary, fsync=True)
     temporary.replace(destination)
     result = {"checkpoint_sha256": file_sha256(destination), **exported["calibration"]}
     atomic_json(destination.with_suffix(".calibration.json"), result)

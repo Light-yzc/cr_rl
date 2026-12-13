@@ -1,0 +1,1148 @@
+{
+  "remote_root": "gdrive:cr_rl_ppo/experiments/phase4_u2080_20261210",
+  "verified_at_utc": "2026-12-11T02:40:00Z",
+  "total_files": 228,
+  "total_bytes": 142919758786,
+  "files": [
+    {
+      "path": "Align_humanbc_vs_u2080_4u/actor_u001004.safetensors",
+      "size": 749578588,
+      "md5": "e8e740f3d103bf4d121e29481b68336a"
+    },
+    {
+      "path": "Align_humanbc_vs_u2080_4u/arm_config.json",
+      "size": 551,
+      "md5": "9957d2fdd6ffa84703297bc22e5707eb"
+    },
+    {
+      "path": "Align_humanbc_vs_u2080_4u/opponent_pool.json",
+      "size": 40509987,
+      "md5": "7079e6231cb02d7164979be3f064a897"
+    },
+    {
+      "path": "Align_humanbc_vs_u2080_4u/ppo_u001004.safetensors",
+      "size": 2237659376,
+      "md5": "dac3998e60a775896bb4f6871fc9f1bc"
+    },
+    {
+      "path": "Align_humanbc_vs_u2080_4u/progress.jsonl",
+      "size": 711175,
+      "md5": "5f4069c3ed6877abc4c5259849a0a0fc"
+    },
+    {
+      "path": "Align_u2080_vs_armb_4u/actor_u002084.safetensors",
+      "size": 749578588,
+      "md5": "0dbad85bf427fed9838b7767b4bd439f"
+    },
+    {
+      "path": "Align_u2080_vs_armb_4u/arm_config.json",
+      "size": 553,
+      "md5": "01b6d53d5d9e8f340b0304cf6ab602d5"
+    },
+    {
+      "path": "Align_u2080_vs_armb_4u/opponent_pool.json",
+      "size": 40512539,
+      "md5": "753aa73ca6681910d69fb3e8b2c0f400"
+    },
+    {
+      "path": "Align_u2080_vs_armb_4u/ppo_u002084.safetensors",
+      "size": 2237659384,
+      "md5": "bf15e5ff6795117a8a7a69e3389bd4fa"
+    },
+    {
+      "path": "Align_u2080_vs_armb_4u/progress.jsonl",
+      "size": 711323,
+      "md5": "ca0ae52d1261964fa570cb76d0434f35"
+    },
+    {
+      "path": "DISTILL_Medium42M_from_u2080/actor_export.safetensors",
+      "size": 177858308,
+      "md5": "e890124f8667e284f8f4bf9aaa6a8c7c"
+    },
+    {
+      "path": "DISTILL_Medium42M_from_u2080/distill_summary.json",
+      "size": 11158,
+      "md5": "3b49fef5420059b519e9efc0f04b0577"
+    },
+    {
+      "path": "DISTILL_Medium42M_from_u2080/ppo_medium_41m_e4_grafted_u2084.safetensors",
+      "size": 1843766948,
+      "md5": "d94d685750d0eed4a2ce74f36ddfa39e"
+    },
+    {
+      "path": "DISTILL_Small18M_FastCycle_Exploiter/actor_export.safetensors",
+      "size": 73500572,
+      "md5": "b55732a052c584c4984134cd2c6a5b0d"
+    },
+    {
+      "path": "DISTILL_Small18M_FastCycle_Exploiter/distill_summary.json",
+      "size": 6247,
+      "md5": "6d29aa654eb08bb1f8b2619b28160a1b"
+    },
+    {
+      "path": "DISTILL_Small18M_FastCycle_Exploiter/ppo_small_17m_e4_grafted_u2084.safetensors",
+      "size": 1635054948,
+      "md5": "94c70f8e826bcc51c557b782a1ed828e"
+    },
+    {
+      "path": "E1_HumanBC_vs_ArmB_FastCycle/actor_u001032.safetensors",
+      "size": 749578588,
+      "md5": "b8bf9b447e605c789bdf63ddedb4b55b"
+    },
+    {
+      "path": "E1_HumanBC_vs_ArmB_FastCycle/arm_config.json",
+      "size": 559,
+      "md5": "cf00645256f7dbe7f86c2ce9a45699b3"
+    },
+    {
+      "path": "E1_HumanBC_vs_ArmB_FastCycle/arm_summary.json",
+      "size": 36220,
+      "md5": "20490de8b06c7c2af04013a678fcb7d4"
+    },
+    {
+      "path": "E1_HumanBC_vs_ArmB_FastCycle/checkpoints/actor_001020.safetensors",
+      "size": 749578588,
+      "md5": "eee7add356af74ff0c155c61089ba580"
+    },
+    {
+      "path": "E1_HumanBC_vs_ArmB_FastCycle/checkpoints/actor_001028.safetensors",
+      "size": 749578588,
+      "md5": "25d61aab893f1857f5f316c76e001c94"
+    },
+    {
+      "path": "E1_HumanBC_vs_ArmB_FastCycle/checkpoints/update_001020.safetensors",
+      "size": 3717820516,
+      "md5": "ffb0d00657bef084437325fa370c536e"
+    },
+    {
+      "path": "E1_HumanBC_vs_ArmB_FastCycle/drive_manifest.json",
+      "size": 4987,
+      "md5": "e111b5526238150ba82db5b84a6c7392"
+    },
+    {
+      "path": "E1_HumanBC_vs_ArmB_FastCycle/opponent_pool.json",
+      "size": 40501821,
+      "md5": "d615b469199ec26f177184a1d8587f4f"
+    },
+    {
+      "path": "E1_HumanBC_vs_ArmB_FastCycle/ppo_u001032.safetensors",
+      "size": 3717906540,
+      "md5": "4a7eab8eed4cab1afc82e256ff75f01a"
+    },
+    {
+      "path": "E1_HumanBC_vs_ArmB_FastCycle/progress.jsonl",
+      "size": 5172876,
+      "md5": "98abd093a155931f15c89b53ac3b901d"
+    },
+    {
+      "path": "E2_u2080_vs_ArmB_HeavyAir/actor_u002108.safetensors",
+      "size": 749578588,
+      "md5": "98d88a3b1e1b42c6e595b83aa7fab0f7"
+    },
+    {
+      "path": "E2_u2080_vs_ArmB_HeavyAir/arm_config.json",
+      "size": 555,
+      "md5": "4ca6515f7301814be876c90de1a31350"
+    },
+    {
+      "path": "E2_u2080_vs_ArmB_HeavyAir/arm_summary.json",
+      "size": 32152,
+      "md5": "1bbfb63c97433d04843312daf712487b"
+    },
+    {
+      "path": "E2_u2080_vs_ArmB_HeavyAir/checkpoints/actor_002092.safetensors",
+      "size": 749578588,
+      "md5": "463b8090de3b56e6a35373134969daf1"
+    },
+    {
+      "path": "E2_u2080_vs_ArmB_HeavyAir/checkpoints/actor_002100.safetensors",
+      "size": 749578588,
+      "md5": "8da60d7fc05a645880962e8c7948ffb1"
+    },
+    {
+      "path": "E2_u2080_vs_ArmB_HeavyAir/checkpoints/update_002100.safetensors",
+      "size": 3717820540,
+      "md5": "f5c3ada3304249f723dbdb037c7aa3db"
+    },
+    {
+      "path": "E2_u2080_vs_ArmB_HeavyAir/drive_manifest.json",
+      "size": 4933,
+      "md5": "684e074e80f477684b7e0e6c136bc8e7"
+    },
+    {
+      "path": "E2_u2080_vs_ArmB_HeavyAir/opponent_pool.json",
+      "size": 40514698,
+      "md5": "7a7a47764c04a9f2425b4b50e5919ef5"
+    },
+    {
+      "path": "E2_u2080_vs_ArmB_HeavyAir/ppo_u002108.safetensors",
+      "size": 3717877876,
+      "md5": "8bb3f6de887d2b0b5f7717b5579627b2"
+    },
+    {
+      "path": "E2_u2080_vs_ArmB_HeavyAir/progress.jsonl",
+      "size": 4150147,
+      "md5": "ced54eb1fb5d5d0409ceb7991c796d18"
+    },
+    {
+      "path": "E3_HumanBC_vs_u2080_AllMeta/actor_u001028.safetensors",
+      "size": 749578588,
+      "md5": "3a61b397b3f3159cdedabaecb0948044"
+    },
+    {
+      "path": "E3_HumanBC_vs_u2080_AllMeta/arm_config.json",
+      "size": 553,
+      "md5": "a174fc9ade898b57ef0ea5d775a61708"
+    },
+    {
+      "path": "E3_HumanBC_vs_u2080_AllMeta/arm_summary.json",
+      "size": 32091,
+      "md5": "174dec14ad617c18383e39032df220eb"
+    },
+    {
+      "path": "E3_HumanBC_vs_u2080_AllMeta/checkpoints/actor_001012.safetensors",
+      "size": 749578588,
+      "md5": "2f5a232495e047f16602c105b26fccfc"
+    },
+    {
+      "path": "E3_HumanBC_vs_u2080_AllMeta/checkpoints/actor_001020.safetensors",
+      "size": 749578588,
+      "md5": "a0d57909c93fbbdde14727f51d4b8aad"
+    },
+    {
+      "path": "E3_HumanBC_vs_u2080_AllMeta/checkpoints/update_001020.safetensors",
+      "size": 3717820300,
+      "md5": "32a8f2a679c286bfc83502433c0cebb8"
+    },
+    {
+      "path": "E3_HumanBC_vs_u2080_AllMeta/drive_manifest.json",
+      "size": 4969,
+      "md5": "3d6e3118e32340f2f1ee8f35d33800ca"
+    },
+    {
+      "path": "E3_HumanBC_vs_u2080_AllMeta/opponent_pool.json",
+      "size": 40630640,
+      "md5": "f91247d383b9b8f0633602b6c70b81de"
+    },
+    {
+      "path": "E3_HumanBC_vs_u2080_AllMeta/ppo_u001028.safetensors",
+      "size": 3717877652,
+      "md5": "663c4e51970838f3492c0a358bed99bb"
+    },
+    {
+      "path": "E3_HumanBC_vs_u2080_AllMeta/progress.jsonl",
+      "size": 4270524,
+      "md5": "85041ef387a1104c13442225ced90705"
+    },
+    {
+      "path": "EXPLOITER_Gen2_Small18M_FastCycle/actor_u002096.safetensors",
+      "size": 73521036,
+      "md5": "b58f40f1789979263794438c32ee1e87"
+    },
+    {
+      "path": "EXPLOITER_Gen2_Small18M_FastCycle/arm_config.json",
+      "size": 621,
+      "md5": "741a3b903cf00204a7f57c04f9c10058"
+    },
+    {
+      "path": "EXPLOITER_Gen2_Small18M_FastCycle/checkpoints/actor_002092.safetensors",
+      "size": 73521036,
+      "md5": "2b9d94d3241c8c1b19ea444582f8c29f"
+    },
+    {
+      "path": "EXPLOITER_Gen2_Small18M_FastCycle/opponent_pool.json",
+      "size": 40502390,
+      "md5": "42d09b1f0ba5ea02ecc17bba602bd8a2"
+    },
+    {
+      "path": "EXPLOITER_Gen2_Small18M_FastCycle/ppo_u002096.safetensors",
+      "size": 1703149964,
+      "md5": "8624f36cf590b3cb2971d561ff856a14"
+    },
+    {
+      "path": "EXPLOITER_Gen2_Small18M_FastCycle/progress.jsonl",
+      "size": 2511159,
+      "md5": "4322b64c2a55ff3667a3f9cf8b734b4e"
+    },
+    {
+      "path": "HC1_u2080_20RS_40Eq_35P1_05P2/actor_u002094.safetensors",
+      "size": 749578588,
+      "md5": "64ad3f48a1772a8a73d284b2cb75af13"
+    },
+    {
+      "path": "HC1_u2080_20RS_40Eq_35P1_05P2/actor_u002096.safetensors",
+      "size": 749578588,
+      "md5": "e98147ea5334c62503888b26d54b8143"
+    },
+    {
+      "path": "HC1_u2080_20RS_40Eq_35P1_05P2/actor_u002098.safetensors",
+      "size": 749578588,
+      "md5": "0ca9fd050ebb85e876c25afb0f22fa59"
+    },
+    {
+      "path": "HC1_u2080_20RS_40Eq_35P1_05P2/arm_config.json",
+      "size": 556,
+      "md5": "e21db2d38e93ffd93ecac64d3e72c860"
+    },
+    {
+      "path": "HC1_u2080_20RS_40Eq_35P1_05P2/arm_summary.json",
+      "size": 21475,
+      "md5": "20abc35eae009c21ede41b5f5a77c9a9"
+    },
+    {
+      "path": "HC1_u2080_20RS_40Eq_35P1_05P2/checkpoints/actor_002092.safetensors",
+      "size": 749578588,
+      "md5": "eff52d38222df42683067d9ca5d0bb93"
+    },
+    {
+      "path": "HC1_u2080_20RS_40Eq_35P1_05P2/drive_manifest.json",
+      "size": 4959,
+      "md5": "76fbe3352e3932f8a84e805976f65eac"
+    },
+    {
+      "path": "HC1_u2080_20RS_40Eq_35P1_05P2/opponent_pool.json",
+      "size": 40834722,
+      "md5": "c882676bd0edec6a26b4aa7758456997"
+    },
+    {
+      "path": "HC1_u2080_20RS_40Eq_35P1_05P2/ppo_u002098.safetensors",
+      "size": 3717806236,
+      "md5": "3eebd68ebce0ade0535fcbd3d2ea031a"
+    },
+    {
+      "path": "HC1_u2080_20RS_40Eq_35P1_05P2/progress.jsonl",
+      "size": 2537753,
+      "md5": "e63569c64ce88258742f8fe1a6be183c"
+    },
+    {
+      "path": "HC1_u2080_20RS_40Eq_35P1_05P2_full_eval.json",
+      "size": 52639,
+      "md5": "f07ce136fcabb383a266dd9947feec3c"
+    },
+    {
+      "path": "HC1_u2080_20RS_40Eq_35P1_05P2_tier2_blind_holdout_v2.json",
+      "size": 147497,
+      "md5": "48e9f6bb973b43e35468461a3e378b81"
+    },
+    {
+      "path": "HC1_u2080_20RS_40Eq_35P1_05P2_tier2_heldout.json",
+      "size": 121933,
+      "md5": "6bf9bcedca23738605a47f0c447b27bc"
+    },
+    {
+      "path": "HC1_u2080_20RS_40Eq_35P1_05P2_tier2_validation.json",
+      "size": 127828,
+      "md5": "f3c1ba2888ac37a7f61e0f60a132b753"
+    },
+    {
+      "path": "LEAGUE_DB_RND02_u2080_Exploiters_RS20_32u/actor_u002096.safetensors",
+      "size": 749578588,
+      "md5": "113a4e123df256b24206d7f64b942275"
+    },
+    {
+      "path": "LEAGUE_DB_RND02_u2080_Exploiters_RS20_32u/actor_u002100.safetensors",
+      "size": 749578588,
+      "md5": "cd7c4bc41ff982e3acf60d69fa564583"
+    },
+    {
+      "path": "LEAGUE_DB_RND02_u2080_Exploiters_RS20_32u/actor_u002104.safetensors",
+      "size": 749578588,
+      "md5": "6bb3608c953cb02910559c2f5caa31df"
+    },
+    {
+      "path": "LEAGUE_DB_RND02_u2080_Exploiters_RS20_32u/actor_u002108.safetensors",
+      "size": 749578588,
+      "md5": "e8592152428d61879bd3b3e26912cc26"
+    },
+    {
+      "path": "LEAGUE_DB_RND02_u2080_Exploiters_RS20_32u/actor_u002112.safetensors",
+      "size": 749578588,
+      "md5": "2f63500316dba1ae037b2bbb0647a985"
+    },
+    {
+      "path": "LEAGUE_DB_RND02_u2080_Exploiters_RS20_32u/actor_u002116.safetensors",
+      "size": 749578588,
+      "md5": "34ab07fe47171ba6974d88c50f26334e"
+    },
+    {
+      "path": "LEAGUE_DB_RND02_u2080_Exploiters_RS20_32u/arm_config.json",
+      "size": 568,
+      "md5": "c3f51033fda5dc4106e24891a6682d91"
+    },
+    {
+      "path": "LEAGUE_DB_RND02_u2080_Exploiters_RS20_32u/arm_summary.json",
+      "size": 45336,
+      "md5": "9df1ef8ba6a139f8f95d70e849e29c57"
+    },
+    {
+      "path": "LEAGUE_DB_RND02_u2080_Exploiters_RS20_32u/checkpoints/actor_002092.safetensors",
+      "size": 749578588,
+      "md5": "3f11eacf68e191beeed1baa4726cf57f"
+    },
+    {
+      "path": "LEAGUE_DB_RND02_u2080_Exploiters_RS20_32u/checkpoints/actor_002100.safetensors",
+      "size": 749578588,
+      "md5": "cd7c4bc41ff982e3acf60d69fa564583"
+    },
+    {
+      "path": "LEAGUE_DB_RND02_u2080_Exploiters_RS20_32u/checkpoints/actor_002108.safetensors",
+      "size": 749578588,
+      "md5": "e8592152428d61879bd3b3e26912cc26"
+    },
+    {
+      "path": "LEAGUE_DB_RND02_u2080_Exploiters_RS20_32u/checkpoints/update_002100.safetensors",
+      "size": 3717820700,
+      "md5": "80653b58f9a2d37931647a878da5d1c4"
+    },
+    {
+      "path": "LEAGUE_DB_RND02_u2080_Exploiters_RS20_32u/drive_manifest.json",
+      "size": 9339,
+      "md5": "c603c0a248611def407a2e8860eed8e3"
+    },
+    {
+      "path": "LEAGUE_DB_RND02_u2080_Exploiters_RS20_32u/opponent_pool.json",
+      "size": 41394577,
+      "md5": "85edc1b5e17062eafcb7bad7e8133528"
+    },
+    {
+      "path": "LEAGUE_DB_RND02_u2080_Exploiters_RS20_32u/ppo_u002116.safetensors",
+      "size": 3717935396,
+      "md5": "b898e46f1ca72cf2e9c36ced127344f9"
+    },
+    {
+      "path": "LEAGUE_DB_RND02_u2080_Exploiters_RS20_32u/progress.jsonl",
+      "size": 6975084,
+      "md5": "c6d4d389ec51c717d7e66ec8a88f80d3"
+    },
+    {
+      "path": "LEAGUE_DB_RND02_u2080_Exploiters_RS20_32u/tactical_rnd_state.pt",
+      "size": 11055541,
+      "md5": "978aee67daca986d3d869beb70de325d"
+    },
+    {
+      "path": "LEAGUE_DB_RND02_u2080_Exploiters_RS20_32u_full_eval.json",
+      "size": 58140,
+      "md5": "34418d59a1d64f3a79818076146d9d0f"
+    },
+    {
+      "path": "LEAGUE_DB_RND02_u2080_Exploiters_RS20_32u_sampling_audit.json",
+      "size": 2466,
+      "md5": "8c8fe297f8311128a13276d08da733cb"
+    },
+    {
+      "path": "LEAGUE_DB_RND02_u2080_Exploiters_RS20_32u_tier2_blind_holdout_v2.json",
+      "size": 147708,
+      "md5": "cad4d4cb32d56895cbadf86c2dd285c7"
+    },
+    {
+      "path": "LEAGUE_DB_RND02_u2080_Exploiters_RS20_32u_tier2_heldout.json",
+      "size": 122103,
+      "md5": "59a9689a9b9c1721e3e4842b6b9d4ed8"
+    },
+    {
+      "path": "LEAGUE_DB_RND02_u2080_Exploiters_RS20_32u_tier2_validation.json",
+      "size": 128003,
+      "md5": "c0b03c5a571d08829e9f9e8e6e733dae"
+    },
+    {
+      "path": "LEAGUE_DB_u2080_Exploiters_RS20_32u/actor_u002096.safetensors",
+      "size": 749578588,
+      "md5": "9c53ed53cfefc6d30ab2a7dd72725091"
+    },
+    {
+      "path": "LEAGUE_DB_u2080_Exploiters_RS20_32u/actor_u002100.safetensors",
+      "size": 749578588,
+      "md5": "4399d8016de97c44264b1a36d7013f60"
+    },
+    {
+      "path": "LEAGUE_DB_u2080_Exploiters_RS20_32u/actor_u002104.safetensors",
+      "size": 749578588,
+      "md5": "eaba04a9c80ada704e5001db683069a1"
+    },
+    {
+      "path": "LEAGUE_DB_u2080_Exploiters_RS20_32u/actor_u002108.safetensors",
+      "size": 749578588,
+      "md5": "3d495be7fae095b34838bea961169334"
+    },
+    {
+      "path": "LEAGUE_DB_u2080_Exploiters_RS20_32u/actor_u002112.safetensors",
+      "size": 749578588,
+      "md5": "570e470299bd76447840d4ad290a5d5f"
+    },
+    {
+      "path": "LEAGUE_DB_u2080_Exploiters_RS20_32u/actor_u002116.safetensors",
+      "size": 749578588,
+      "md5": "1f0b6e7fbc1cc67ec5d80e1f245bdccf"
+    },
+    {
+      "path": "LEAGUE_DB_u2080_Exploiters_RS20_32u/arm_config.json",
+      "size": 562,
+      "md5": "f623075053fa2428cabcc3de9c452700"
+    },
+    {
+      "path": "LEAGUE_DB_u2080_Exploiters_RS20_32u/arm_summary.json",
+      "size": 40712,
+      "md5": "d599731b3bf4209d0b99285a72aa2a6a"
+    },
+    {
+      "path": "LEAGUE_DB_u2080_Exploiters_RS20_32u/checkpoints/actor_002092.safetensors",
+      "size": 749578588,
+      "md5": "fc7579a4528dec4d4ee5d17635a2442f"
+    },
+    {
+      "path": "LEAGUE_DB_u2080_Exploiters_RS20_32u/checkpoints/actor_002100.safetensors",
+      "size": 749578588,
+      "md5": "4399d8016de97c44264b1a36d7013f60"
+    },
+    {
+      "path": "LEAGUE_DB_u2080_Exploiters_RS20_32u/checkpoints/actor_002108.safetensors",
+      "size": 749578588,
+      "md5": "3d495be7fae095b34838bea961169334"
+    },
+    {
+      "path": "LEAGUE_DB_u2080_Exploiters_RS20_32u/checkpoints/update_002100.safetensors",
+      "size": 3717820612,
+      "md5": "f4172a4610e8021c558a56f1dce9e225"
+    },
+    {
+      "path": "LEAGUE_DB_u2080_Exploiters_RS20_32u/drive_manifest.json",
+      "size": 8585,
+      "md5": "87544338371dd0fe21eb1a3cc54ce03b"
+    },
+    {
+      "path": "LEAGUE_DB_u2080_Exploiters_RS20_32u/opponent_pool.json",
+      "size": 41362800,
+      "md5": "afc19d493809f5587476fa394605f50b"
+    },
+    {
+      "path": "LEAGUE_DB_u2080_Exploiters_RS20_32u/opponent_pool_after_EXPLOITER_Gen2_Small18M_FastCycle.json",
+      "size": 41363607,
+      "md5": "cffa239fc6feab9d47f572c72cb618ac"
+    },
+    {
+      "path": "LEAGUE_DB_u2080_Exploiters_RS20_32u/ppo_u002116.safetensors",
+      "size": 3717935300,
+      "md5": "415a812797c9e02f50977702b6b897c2"
+    },
+    {
+      "path": "LEAGUE_DB_u2080_Exploiters_RS20_32u/progress.jsonl",
+      "size": 6962478,
+      "md5": "c58eebf7dd545f2ebf437d5dc4884432"
+    },
+    {
+      "path": "LEAGUE_DB_u2080_Exploiters_RS20_32u_full_eval.json",
+      "size": 57717,
+      "md5": "31fa66f874d076ddbd6ef1642c5aeefc"
+    },
+    {
+      "path": "LEAGUE_DB_u2080_Exploiters_RS20_32u_sampling_audit.json",
+      "size": 2448,
+      "md5": "ffa6d9a4ad253ef5454b9a20034ca326"
+    },
+    {
+      "path": "LEAGUE_DB_u2080_Exploiters_RS20_32u_tier2_blind_holdout_v2.json",
+      "size": 147583,
+      "md5": "cb4bff635b8e398386ae963563e9d59f"
+    },
+    {
+      "path": "LEAGUE_DB_u2080_Exploiters_RS20_32u_tier2_heldout.json",
+      "size": 122023,
+      "md5": "52c18e5e0a26b5b5f6ac084c40533e2f"
+    },
+    {
+      "path": "LEAGUE_DB_u2080_Exploiters_RS20_32u_tier2_validation.json",
+      "size": 127917,
+      "md5": "058389ca4f8ef99dca8801400d433f15"
+    },
+    {
+      "path": "LEAGUE_u2080_Exploiters_RS20_32u/actor_u002096.safetensors",
+      "size": 749578588,
+      "md5": "767d9fc0438ed1cbbce00ed6fa3a00a9"
+    },
+    {
+      "path": "LEAGUE_u2080_Exploiters_RS20_32u/actor_u002100.safetensors",
+      "size": 749578588,
+      "md5": "5237391145468385fcf56d4236d71663"
+    },
+    {
+      "path": "LEAGUE_u2080_Exploiters_RS20_32u/actor_u002104.safetensors",
+      "size": 749578588,
+      "md5": "a2cb4a5d3f483c265a8a1641a69ebaba"
+    },
+    {
+      "path": "LEAGUE_u2080_Exploiters_RS20_32u/actor_u002108.safetensors",
+      "size": 749578588,
+      "md5": "79d638c8512302c74dbd8661caeec507"
+    },
+    {
+      "path": "LEAGUE_u2080_Exploiters_RS20_32u/actor_u002112.safetensors",
+      "size": 749578588,
+      "md5": "b16dd86d5baad740e670971e107d909b"
+    },
+    {
+      "path": "LEAGUE_u2080_Exploiters_RS20_32u/actor_u002116.safetensors",
+      "size": 749578588,
+      "md5": "1fc70e5cc469d6b94dd305e26c628b41"
+    },
+    {
+      "path": "LEAGUE_u2080_Exploiters_RS20_32u/arm_config.json",
+      "size": 559,
+      "md5": "e055bd086d5d04addb2514b4e3f6020d"
+    },
+    {
+      "path": "LEAGUE_u2080_Exploiters_RS20_32u/arm_summary.json",
+      "size": 40742,
+      "md5": "645b8796c92decae91c9cc40b863c515"
+    },
+    {
+      "path": "LEAGUE_u2080_Exploiters_RS20_32u/checkpoints/actor_002092.safetensors",
+      "size": 749578588,
+      "md5": "8ec4cb1b77dfe7038ad82f4bc444b8d7"
+    },
+    {
+      "path": "LEAGUE_u2080_Exploiters_RS20_32u/checkpoints/actor_002100.safetensors",
+      "size": 749578588,
+      "md5": "5237391145468385fcf56d4236d71663"
+    },
+    {
+      "path": "LEAGUE_u2080_Exploiters_RS20_32u/checkpoints/actor_002108.safetensors",
+      "size": 749578588,
+      "md5": "79d638c8512302c74dbd8661caeec507"
+    },
+    {
+      "path": "LEAGUE_u2080_Exploiters_RS20_32u/checkpoints/update_002100.safetensors",
+      "size": 3717820524,
+      "md5": "5eba4b69fd71ce424359ad5fff59fb55"
+    },
+    {
+      "path": "LEAGUE_u2080_Exploiters_RS20_32u/drive_manifest.json",
+      "size": 8495,
+      "md5": "a36e2b9b525728a14586fcc0a0594689"
+    },
+    {
+      "path": "LEAGUE_u2080_Exploiters_RS20_32u/opponent_pool.json",
+      "size": 41419391,
+      "md5": "91674c29bf3499555e42e3737177387a"
+    },
+    {
+      "path": "LEAGUE_u2080_Exploiters_RS20_32u/ppo_u002116.safetensors",
+      "size": 3717935236,
+      "md5": "8aeaa34d8ee135fe86a157d52174a517"
+    },
+    {
+      "path": "LEAGUE_u2080_Exploiters_RS20_32u/progress.jsonl",
+      "size": 6833377,
+      "md5": "a6f406392cd6ba89f2dc35d5ffadb9ff"
+    },
+    {
+      "path": "LEAGUE_u2080_Exploiters_RS20_32u_full_eval.json",
+      "size": 57532,
+      "md5": "bb6046393c8e636a5e75d0ccc934bd46"
+    },
+    {
+      "path": "LEAGUE_u2080_Exploiters_RS20_32u_tier2_blind_holdout_v2.json",
+      "size": 147544,
+      "md5": "650817fea829b6d1c524d39f64e597db"
+    },
+    {
+      "path": "LEAGUE_u2080_Exploiters_RS20_32u_tier2_heldout.json",
+      "size": 121981,
+      "md5": "ed99fcf6326d353c0c69f41e82a7f7fb"
+    },
+    {
+      "path": "LEAGUE_u2080_Exploiters_RS20_32u_tier2_validation.json",
+      "size": 127854,
+      "md5": "c67dd59df2a252d22da581f78d875292"
+    },
+    {
+      "path": "LHC1_u2080_Exploiters_Handicap_32u/arm_config.json",
+      "size": 561,
+      "md5": "17f1a11e143b4d882b56252f048d7c0f"
+    },
+    {
+      "path": "LHC1_u2080_Exploiters_Handicap_32u/progress.jsonl",
+      "size": 1747878,
+      "md5": "45385a8a1669f96f7625f4162b45bd6f"
+    },
+    {
+      "path": "MED42M_u2080_RS20_24u/actor_u002084.safetensors",
+      "size": 177858308,
+      "md5": "e890124f8667e284f8f4bf9aaa6a8c7c"
+    },
+    {
+      "path": "MED42M_u2080_RS20_24u/actor_u002096.safetensors",
+      "size": 177883452,
+      "md5": "9beac4074c69aaa56b9714de286fd20d"
+    },
+    {
+      "path": "MED42M_u2080_RS20_24u/actor_u002100.safetensors",
+      "size": 177883452,
+      "md5": "6bbe913db2a91a59c5344c04c84d3e1d"
+    },
+    {
+      "path": "MED42M_u2080_RS20_24u/actor_u002104.safetensors",
+      "size": 177883452,
+      "md5": "f6ebea4e49c95c5e258cd0d345e4cf29"
+    },
+    {
+      "path": "MED42M_u2080_RS20_24u/actor_u002108.safetensors",
+      "size": 177883452,
+      "md5": "173f7f361145f85c1572028b458ebec1"
+    },
+    {
+      "path": "MED42M_u2080_RS20_24u/arm_config.json",
+      "size": 548,
+      "md5": "94c517c7347c7f202eb054f51a293240"
+    },
+    {
+      "path": "MED42M_u2080_RS20_24u/arm_summary.json",
+      "size": 32028,
+      "md5": "ded90c4f2a6ca758801f48e765d6b42b"
+    },
+    {
+      "path": "MED42M_u2080_RS20_24u/checkpoints/actor_002092.safetensors",
+      "size": 177883452,
+      "md5": "0abaf8489b92287f70326fee8ebed2fd"
+    },
+    {
+      "path": "MED42M_u2080_RS20_24u/checkpoints/actor_002100.safetensors",
+      "size": 177883452,
+      "md5": "6bbe913db2a91a59c5344c04c84d3e1d"
+    },
+    {
+      "path": "MED42M_u2080_RS20_24u/checkpoints/update_002100.safetensors",
+      "size": 2008967988,
+      "md5": "d13f67ccbe767b843f5aa944a3ff2dd3"
+    },
+    {
+      "path": "MED42M_u2080_RS20_24u/drive_manifest.json",
+      "size": 7050,
+      "md5": "34086419a21ab13294a529531fdc7d0a"
+    },
+    {
+      "path": "MED42M_u2080_RS20_24u/opponent_pool.json",
+      "size": 41191723,
+      "md5": "f16ab52158328bb41d38443a8cde86c9"
+    },
+    {
+      "path": "MED42M_u2080_RS20_24u/ppo_u002108.safetensors",
+      "size": 2009025340,
+      "md5": "c9901ccddf12bde064c5cf0062e27304"
+    },
+    {
+      "path": "MED42M_u2080_RS20_24u/progress.jsonl",
+      "size": 5872918,
+      "md5": "27a2161cdd9f8cb823cd5159a9dbdb63"
+    },
+    {
+      "path": "MED42M_u2080_RS20_24u_full_eval.json",
+      "size": 96828,
+      "md5": "efe1242f7e4c035d6fe88df3ca87c3d2"
+    },
+    {
+      "path": "MED42M_u2080_RS20_24u_tier2_blind_holdout_v2.json",
+      "size": 247489,
+      "md5": "109924db0fc1da39db092123877d6cd8"
+    },
+    {
+      "path": "MED42M_u2080_RS20_24u_tier2_heldout.json",
+      "size": 204873,
+      "md5": "cc56fc354e76bc57a8dc29d67d4f63d6"
+    },
+    {
+      "path": "MED42M_u2080_RS20_24u_tier2_validation.json",
+      "size": 214667,
+      "md5": "4aac5268c3a0de71f28fceab5c6ca3c5"
+    },
+    {
+      "path": "RND_u2080_RS20_02pct/_owner_vm.json",
+      "size": 111,
+      "md5": "a36118ba67dcd949a55bae038293ceed"
+    },
+    {
+      "path": "RND_u2080_RS20_02pct/actor_u002096.safetensors",
+      "size": 749578588,
+      "md5": "64aa316850036d7baa8465ae2606411a"
+    },
+    {
+      "path": "RND_u2080_RS20_02pct/actor_u002100.safetensors",
+      "size": 749578588,
+      "md5": "98959d130792ddda5011a18459d374e5"
+    },
+    {
+      "path": "RND_u2080_RS20_02pct/actor_u002104.safetensors",
+      "size": 749578588,
+      "md5": "bb3517ad6b3ff5b4479659048377f330"
+    },
+    {
+      "path": "RND_u2080_RS20_02pct/actor_u002108.safetensors",
+      "size": 749578588,
+      "md5": "e8472ce413c6b72e0357f4e0e6fce699"
+    },
+    {
+      "path": "RND_u2080_RS20_02pct/actor_u002112.safetensors",
+      "size": 749578588,
+      "md5": "b1d57eec3c6e092dfa765804c33763b3"
+    },
+    {
+      "path": "RND_u2080_RS20_02pct/actor_u002116.safetensors",
+      "size": 749578588,
+      "md5": "465719d835eac435260430c4819a7c25"
+    },
+    {
+      "path": "RND_u2080_RS20_02pct/arm_config.json",
+      "size": 547,
+      "md5": "823da474186d92c39d3a0c62d42f78cd"
+    },
+    {
+      "path": "RND_u2080_RS20_02pct/arm_summary.json",
+      "size": 45246,
+      "md5": "03f814d01da026b6ef95af5d9df0f411"
+    },
+    {
+      "path": "RND_u2080_RS20_02pct/checkpoints/actor_002092.safetensors",
+      "size": 749578588,
+      "md5": "9cac0a6a1710d7926222969774fd989f"
+    },
+    {
+      "path": "RND_u2080_RS20_02pct/checkpoints/actor_002100.safetensors",
+      "size": 749578588,
+      "md5": "98959d130792ddda5011a18459d374e5"
+    },
+    {
+      "path": "RND_u2080_RS20_02pct/checkpoints/actor_002108.safetensors",
+      "size": 749578588,
+      "md5": "e8472ce413c6b72e0357f4e0e6fce699"
+    },
+    {
+      "path": "RND_u2080_RS20_02pct/checkpoints/update_002100.safetensors",
+      "size": 3717820564,
+      "md5": "4a15fdb88c836e03f99a7e994d82c42b"
+    },
+    {
+      "path": "RND_u2080_RS20_02pct/drive_manifest.json",
+      "size": 8667,
+      "md5": "6d05ac96ccc7595e5cd5b1e59f6f55f7"
+    },
+    {
+      "path": "RND_u2080_RS20_02pct/opponent_pool.json",
+      "size": 41327405,
+      "md5": "d9c9e98c126ccf4c0d2c057c4c1926de"
+    },
+    {
+      "path": "RND_u2080_RS20_02pct/ppo_u002116.safetensors",
+      "size": 3717935244,
+      "md5": "9a6136b5fe6760b0cdba975d5c4975c0"
+    },
+    {
+      "path": "RND_u2080_RS20_02pct/progress.jsonl",
+      "size": 5812356,
+      "md5": "af5c71d2af0c48513617fc93116bce14"
+    },
+    {
+      "path": "RND_u2080_RS20_02pct/tactical_rnd_state.pt",
+      "size": 11055541,
+      "md5": "2f2393440e1d115c2faeda2dbfcfd9f2"
+    },
+    {
+      "path": "RND_u2080_RS20_02pct_full_eval.json",
+      "size": 56713,
+      "md5": "dd69bc4305321b87200af36285db7adf"
+    },
+    {
+      "path": "RND_u2080_RS20_02pct_tier2_blind_holdout_v2.json",
+      "size": 147362,
+      "md5": "bd652c4c292a62e06b24ae6112ad294d"
+    },
+    {
+      "path": "RND_u2080_RS20_02pct_tier2_heldout.json",
+      "size": 121764,
+      "md5": "04db13c42fbc3f0eae359475a8458f53"
+    },
+    {
+      "path": "RND_u2080_RS20_02pct_tier2_validation.json",
+      "size": 127704,
+      "md5": "131a1e844be0b1a194957971495bde90"
+    },
+    {
+      "path": "RND_u2080_RS20_05pct/_owner_vm.json",
+      "size": 111,
+      "md5": "ddfe4092b439c5e0cf455a8efbb0ec5f"
+    },
+    {
+      "path": "RND_u2080_RS20_05pct/actor_u002096.safetensors",
+      "size": 749578588,
+      "md5": "5579edfed9c5c910e0bae8a45a41799a"
+    },
+    {
+      "path": "RND_u2080_RS20_05pct/actor_u002100.safetensors",
+      "size": 749578588,
+      "md5": "206c9938ba2ef3800336ad0c4be7ffaf"
+    },
+    {
+      "path": "RND_u2080_RS20_05pct/actor_u002104.safetensors",
+      "size": 749578588,
+      "md5": "a28b0abbbdbe2e935cc0308ccc4b1d81"
+    },
+    {
+      "path": "RND_u2080_RS20_05pct/actor_u002108.safetensors",
+      "size": 749578588,
+      "md5": "e27450b976646c49b5f1fc6d2bb0b5ae"
+    },
+    {
+      "path": "RND_u2080_RS20_05pct/actor_u002112.safetensors",
+      "size": 749578588,
+      "md5": "3769ebc12abcb918dd459306b70a93e9"
+    },
+    {
+      "path": "RND_u2080_RS20_05pct/actor_u002116.safetensors",
+      "size": 749578588,
+      "md5": "bac239888a34dd8005e68186d7a62402"
+    },
+    {
+      "path": "RND_u2080_RS20_05pct/arm_config.json",
+      "size": 547,
+      "md5": "87d98c34ca211ed6cc8e51cc66ac5196"
+    },
+    {
+      "path": "RND_u2080_RS20_05pct/arm_summary.json",
+      "size": 45272,
+      "md5": "c39203d0a6c162c5eca5620412285624"
+    },
+    {
+      "path": "RND_u2080_RS20_05pct/checkpoints/actor_002092.safetensors",
+      "size": 749578588,
+      "md5": "4ebde7b7853d74b9100e01048220c5b0"
+    },
+    {
+      "path": "RND_u2080_RS20_05pct/checkpoints/actor_002100.safetensors",
+      "size": 749578588,
+      "md5": "206c9938ba2ef3800336ad0c4be7ffaf"
+    },
+    {
+      "path": "RND_u2080_RS20_05pct/checkpoints/actor_002108.safetensors",
+      "size": 749578588,
+      "md5": "e27450b976646c49b5f1fc6d2bb0b5ae"
+    },
+    {
+      "path": "RND_u2080_RS20_05pct/checkpoints/update_002100.safetensors",
+      "size": 3717820556,
+      "md5": "a8a31664631bde80e0aabf5ee300472d"
+    },
+    {
+      "path": "RND_u2080_RS20_05pct/drive_manifest.json",
+      "size": 8667,
+      "md5": "e911a35c6fca48df8da13becceb271d0"
+    },
+    {
+      "path": "RND_u2080_RS20_05pct/opponent_pool.json",
+      "size": 41404009,
+      "md5": "d0dc7cd3548ddad4a252191281bfec98"
+    },
+    {
+      "path": "RND_u2080_RS20_05pct/ppo_u002116.safetensors",
+      "size": 3717935236,
+      "md5": "9b54636288ef6ef9fbf9e0a5b48f0455"
+    },
+    {
+      "path": "RND_u2080_RS20_05pct/progress.jsonl",
+      "size": 6171270,
+      "md5": "734d643b56df5d5ca40968aac72def0d"
+    },
+    {
+      "path": "RND_u2080_RS20_05pct/tactical_rnd_state.pt",
+      "size": 11055541,
+      "md5": "645d5308daf489ce281a86f778d6f7ae"
+    },
+    {
+      "path": "RND_u2080_RS20_05pct_full_eval.json",
+      "size": 56679,
+      "md5": "e9b055a5dd6006ba88a47260d3b2bcca"
+    },
+    {
+      "path": "RND_u2080_RS20_05pct_tier2_blind_holdout_v2.json",
+      "size": 147364,
+      "md5": "2ac8b86238d1a6fa135b02427e4a7e61"
+    },
+    {
+      "path": "RND_u2080_RS20_05pct_tier2_heldout.json",
+      "size": 121779,
+      "md5": "ea7b58e2928a81825b44c20d40741ac1"
+    },
+    {
+      "path": "RND_u2080_RS20_05pct_tier2_validation.json",
+      "size": 127682,
+      "md5": "4be57d6464f884d427edb2ee9fc519d0"
+    },
+    {
+      "path": "RND_u2080_RS20_10pct/_owner_vm.json",
+      "size": 111,
+      "md5": "42493759d3a34c7b3966659e0a317cbe"
+    },
+    {
+      "path": "RND_u2080_RS20_10pct/actor_u002096.safetensors",
+      "size": 749578588,
+      "md5": "a018e55ac1fb0fc946d0fef87dfc5ad1"
+    },
+    {
+      "path": "RND_u2080_RS20_10pct/actor_u002100.safetensors",
+      "size": 749578588,
+      "md5": "5344bc30295d6cc3ebe4981389042692"
+    },
+    {
+      "path": "RND_u2080_RS20_10pct/actor_u002104.safetensors",
+      "size": 749578588,
+      "md5": "0a628daf4fb4cf2533e1d056c4f1f073"
+    },
+    {
+      "path": "RND_u2080_RS20_10pct/actor_u002108.safetensors",
+      "size": 749578588,
+      "md5": "02341b865d7bdd2e573f4cba12918f3b"
+    },
+    {
+      "path": "RND_u2080_RS20_10pct/actor_u002112.safetensors",
+      "size": 749578588,
+      "md5": "aca05281bea4c62dced43e235455c91e"
+    },
+    {
+      "path": "RND_u2080_RS20_10pct/actor_u002116.safetensors",
+      "size": 749578588,
+      "md5": "f7eb61e1bc9450018b014ce7f8a7d9f3"
+    },
+    {
+      "path": "RND_u2080_RS20_10pct/arm_config.json",
+      "size": 547,
+      "md5": "fda44acb2f4f524a461765b866c076f3"
+    },
+    {
+      "path": "RND_u2080_RS20_10pct/arm_summary.json",
+      "size": 45231,
+      "md5": "ab01bd2c129ca64c69c7939e51c40a43"
+    },
+    {
+      "path": "RND_u2080_RS20_10pct/checkpoints/actor_002092.safetensors",
+      "size": 749578588,
+      "md5": "63bb2b1ab5b289be4d29a5bdddd374d8"
+    },
+    {
+      "path": "RND_u2080_RS20_10pct/checkpoints/actor_002100.safetensors",
+      "size": 749578588,
+      "md5": "5344bc30295d6cc3ebe4981389042692"
+    },
+    {
+      "path": "RND_u2080_RS20_10pct/checkpoints/actor_002108.safetensors",
+      "size": 749578588,
+      "md5": "02341b865d7bdd2e573f4cba12918f3b"
+    },
+    {
+      "path": "RND_u2080_RS20_10pct/checkpoints/update_002100.safetensors",
+      "size": 3717820580,
+      "md5": "ed7789af22afffd8dfb6bba44c0d9924"
+    },
+    {
+      "path": "RND_u2080_RS20_10pct/drive_manifest.json",
+      "size": 8667,
+      "md5": "4f1b32ca1d571e0dad278fb940268005"
+    },
+    {
+      "path": "RND_u2080_RS20_10pct/opponent_pool.json",
+      "size": 41333488,
+      "md5": "4b94c42a3863f2beaba8a34439de12ac"
+    },
+    {
+      "path": "RND_u2080_RS20_10pct/ppo_u002116.safetensors",
+      "size": 3717935268,
+      "md5": "5b10b45474d85a0a3892d87066d2957b"
+    },
+    {
+      "path": "RND_u2080_RS20_10pct/progress.jsonl",
+      "size": 6973690,
+      "md5": "edb2606b37fd57c0e9cea6afa6efe49d"
+    },
+    {
+      "path": "RND_u2080_RS20_10pct/tactical_rnd_state.pt",
+      "size": 11055541,
+      "md5": "1b964b661f70fc2e2d34a939d216d998"
+    },
+    {
+      "path": "RND_u2080_RS20_10pct_full_eval.json",
+      "size": 56668,
+      "md5": "77efd0b590824d63b77700bbd4540f03"
+    },
+    {
+      "path": "RND_u2080_RS20_10pct_tier2_blind_holdout_v2.json",
+      "size": 147355,
+      "md5": "4c4a0e4ec4e4b0f176365d1b57ea0de5"
+    },
+    {
+      "path": "RND_u2080_RS20_10pct_tier2_heldout.json",
+      "size": 121780,
+      "md5": "f1c6e60bbf780962353d9dfbb78a5ae3"
+    },
+    {
+      "path": "RND_u2080_RS20_10pct_tier2_validation.json",
+      "size": 127676,
+      "md5": "25928666230cd13393125ba98a2f19c4"
+    },
+    {
+      "path": "auto_exploiter_gate_EXPLOITER_Gen2_Small18M_FastCycle.json",
+      "size": 1486,
+      "md5": "b83821f91bd4cd0eaf2a152c01782119"
+    },
+    {
+      "path": "drive_manifest.json",
+      "size": 13183,
+      "md5": "aaccc3e0e544dc2d99138850d2e8c420"
+    },
+    {
+      "path": "final_blind_v3_batch_g4_1.json",
+      "size": 2171208,
+      "md5": "10c23602856613ff05d24b423c3f57d3"
+    },
+    {
+      "path": "final_blind_v3_batch_g4_2.json",
+      "size": 878794,
+      "md5": "bf5293277de59df481443b1a0d23ec78"
+    },
+    {
+      "path": "human_blind_holdout_v3_8tick.tar.gz",
+      "size": 31204328,
+      "md5": "898dc863e16a32a6ebe65a5f497e4941"
+    },
+    {
+      "path": "humanbc_vs_u2080_critic_alignment_audit.json",
+      "size": 350,
+      "md5": "dcea7f6100cf56dde4ce2a0dbd933c0a"
+    },
+    {
+      "path": "phase4_exploiter_payoff_league_db_audit.json",
+      "size": 8225,
+      "md5": "0394322f882fca295eb7c52db08c4bac"
+    },
+    {
+      "path": "phase4_exploiter_payoff_matrix.json",
+      "size": 31976,
+      "md5": "1db25792ef433f6896c4692cbcf9d0e7"
+    },
+    {
+      "path": "phase5_actor_tier_throughput_g4.json",
+      "size": 1102,
+      "md5": "57f1f6bbc89fce9e78403cb3b9df69f2"
+    },
+    {
+      "path": "ppo_humanbc_vs_u2080_e4_aligned_u1004.safetensors",
+      "size": 2237654600,
+      "md5": "0524c23889e17731963311672097c60e"
+    },
+    {
+      "path": "ppo_u2080_vs_armb_e4_aligned_u2084.safetensors",
+      "size": 2237654608,
+      "md5": "8bb3d40ecdd8137d30a08c9e87391982"
+    },
+    {
+      "path": "u2080_vs_armb_critic_alignment_audit.json",
+      "size": 342,
+      "md5": "41a224ed76e80a723f66a400d5a33983"
+    }
+  ]
+}

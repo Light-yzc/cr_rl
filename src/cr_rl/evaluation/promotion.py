@@ -16,7 +16,8 @@ def verify_promotion(path):
     digest = file_sha256(checkpoint)
     if digest != report["checkpoint_sha256"]:
         raise ValueError("Promoted checkpoint hash changed")
-    state = torch.load(checkpoint, map_location="cpu", weights_only=False, mmap=True)
+    from cr_rl.checkpoint_io import load_checkpoint
+    state = load_checkpoint(checkpoint, map_location="cpu", mmap=True)
     if state.get("stage") != "bc" or state.get("model_architecture_version") != 2:
         raise ValueError("PPO promotion requires architecture-v2 BC weights")
     if not state.get("calibration", {}).get("baked_into_weights"):

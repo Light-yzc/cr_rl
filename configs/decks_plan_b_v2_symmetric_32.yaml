@@ -1,0 +1,615 @@
+version: 2
+pool_purpose: plan_b_v2_symmetric_32_uniform_ladder
+description: 32 explicit real-ladder symmetric deck+Evo/Hero+tower configs (1/32 uniform
+  per seat, zero auto-plain expansion).
+decks:
+  user_giant_sparky_pump_horde_hero_giant:
+  - ZapMachine
+  - Elixir Collector
+  - Wizard
+  - Rage
+  - Giant
+  - DarkPrince
+  - MiniPekka
+  - MinionHorde
+  giant_sparky_pump_evo_hero:
+  - ZapMachine
+  - Elixir Collector
+  - Wizard
+  - Rage
+  - Giant
+  - DarkPrince
+  - MiniPekka
+  - MinionHorde
+  giant_double_prince_chef:
+  - Giant
+  - Prince
+  - DarkPrince
+  - MegaMinion
+  - Bomber
+  - Zap
+  - Lightning
+  - Rage
+  gobgiant_sparky_rage_eh:
+  - GoblinGiant
+  - ZapMachine
+  - MiniPekka
+  - DarkPrince
+  - ElectroWizard
+  - Rage
+  - Zap
+  - Bats
+  gobgiant_machine_witch_eh:
+  - GoblinGiant
+  - GoblinMachine
+  - Witch
+  - MiniPekka
+  - Rage
+  - Zap
+  - Bats
+  - SpearGoblins
+  golem_ronin_furnace_ebarbs_chef:
+  - Golem
+  - AngryBarbarians
+  - FirespiritHut
+  - MiniPekka
+  - Ronin
+  - Minions
+  - Fireball
+  - Rage
+  golem_nightwitch_edrag_pump:
+  - Golem
+  - DarkWitch
+  - ElectroDragon
+  - Elixir Collector
+  - Tornado
+  - BarbLog
+  - RageBarbarian
+  - Bomber
+  egiant_bowler_tornado_eh:
+  - ElectroGiant
+  - Bowler
+  - BabyDragon
+  - Knight
+  - Tornado
+  - Lightning
+  - BarbLog
+  - GoblinHut
+  egolem_healer_edrag_eh:
+  - ElixirGolem
+  - BattleHealer
+  - ElectroDragon
+  - Rage
+  - Tornado
+  - BarbLog
+  - DarkWitch
+  - SkeletonDragons
+  lavaloon_idrag_barbs_eh:
+  - LavaHound
+  - Balloon
+  - Barbarians
+  - InfernoDragon
+  - MegaMinion
+  - Zap
+  - Fireball
+  - Tombstone
+  lumberloon_freeze_ronin_chef:
+  - RageBarbarian
+  - Balloon
+  - Freeze
+  - InfernoDragon
+  - Bowler
+  - Tornado
+  - BarbLog
+  - Ronin
+  pekka_bridgespam_ewiz_eh:
+  - Pekka
+  - BattleRam
+  - Ghost
+  - ElectroWizard
+  - EliteArcher
+  - Assassin
+  - Zap
+  - Fireball
+  mk_ramrider_ronin_eh:
+  - MegaKnight
+  - RamRider
+  - Ronin
+  - ElectroWizard
+  - Assassin
+  - Poison
+  - Zap
+  - Bats
+  mk_wallbreakers_arrows_eh:
+  - MegaKnight
+  - Wallbreakers
+  - Miner
+  - LittlePrince
+  - GoblinGang
+  - SpearGoblins
+  - Bats
+  - Arrows
+  giantskel_lumberjack_ewiz_eh:
+  - GiantSkeleton
+  - RageBarbarian
+  - BattleRam
+  - ElectroWizard
+  - Assassin
+  - Heal
+  - FirespiritHut
+  - Arrows
+  hog_26_musk_cannon_eh:
+  - HogRider
+  - Musketeer
+  - Cannon
+  - IceGolemite
+  - Skeletons
+  - IceSpirits
+  - Fireball
+  - Log
+  hog_eq_firecracker_eh:
+  - HogRider
+  - Firecracker
+  - MightyMiner
+  - Cannon
+  - Skeletons
+  - ElectroSpirit
+  - Earthquake
+  - Log
+  hog_exenado_valk_rocket_eh:
+  - HogRider
+  - AxeMan
+  - Valkyrie
+  - Tornado
+  - Goblins
+  - IceSpirits
+  - Rocket
+  - Log
+  logbait_classic_inferno_eh:
+  - GoblinBarrel
+  - Princess
+  - Knight
+  - InfernoTower
+  - GoblinGang
+  - IceSpirits
+  - Rocket
+  - Log
+  bait_valk_skarmy_wb_cannon_eh:
+  - GoblinBarrel
+  - Valkyrie
+  - SkeletonArmy
+  - Wallbreakers
+  - Princess
+  - BlowdartGoblin
+  - Cannon
+  - Log
+  bait_skellybarrel_wb_musk_eh:
+  - SkeletonBalloon
+  - Wallbreakers
+  - Musketeer
+  - Cannon
+  - SkeletonArmy
+  - BlowdartGoblin
+  - DartBarrell
+  - Log
+  bait_princess_dart_arrows_valk_eh:
+  - GoblinBarrel
+  - Princess
+  - BlowdartGoblin
+  - Valkyrie
+  - SkeletonArmy
+  - Wallbreakers
+  - Cannon
+  - Arrows
+  rg_fisherman_hunter_ghost_eh:
+  - RoyalGiant
+  - Hunter
+  - Fisherman
+  - Ghost
+  - ElectroSpirit
+  - Skeletons
+  - Lightning
+  - BarbLog
+  splashyard_icewiz_valk_poison_eh:
+  - Graveyard
+  - Valkyrie
+  - IceWizard
+  - BabyDragon
+  - Tombstone
+  - Tornado
+  - Poison
+  - BarbLog
+  graveyard_furnace_gobhut_valk_eh:
+  - Graveyard
+  - FirespiritHut
+  - GoblinHut
+  - Valkyrie
+  - Berserker
+  - IceSpirits
+  - Poison
+  - BarbLog
+  drill_poison_tesla_snowball_eh:
+  - GoblinDrill
+  - Tesla
+  - Snowball
+  - Bomber
+  - Berserker
+  - IceSpirits
+  - Poison
+  - RoyalDelivery
+  miner_poison_wb_knight_eh:
+  - Miner
+  - Wallbreakers
+  - Knight
+  - BombTower
+  - Bats
+  - SpearGoblins
+  - Poison
+  - Log
+  xbow_30_tesla_archers_eh:
+  - Xbow
+  - Tesla
+  - Archer
+  - Knight
+  - Skeletons
+  - ElectroSpirit
+  - Fireball
+  - Log
+  mortar_skellybarrel_bait_eh:
+  - Mortar
+  - SkeletonBalloon
+  - BlowdartGoblin
+  - Rascals
+  - Minions
+  - Skeletons
+  - Fireball
+  - BarbLog
+  mortar_horde_furnace_knight_eh:
+  - Mortar
+  - FirespiritHut
+  - GoblinHut
+  - Knight
+  - MinionHorde
+  - SpearGoblins
+  - Poison
+  - Log
+  recruits_hogs_cage_fm_eh:
+  - RoyalRecruits
+  - RoyalHogs
+  - GoblinCage
+  - DartBarrell
+  - MiniSparkys
+  - ElectroSpirit
+  - Fireball
+  - BarbLog
+  three_musk_pump_ebarbs_eh:
+  - ThreeMusketeers
+  - Elixir Collector
+  - AngryBarbarians
+  - Knight
+  - Archer
+  - Heal
+  - Rage
+  - BarbLog
+slots:
+  user_giant_sparky_pump_horde_hero_giant:
+  - 0
+  - 0
+  - 1
+  - 0
+  - 2
+  - 0
+  - 0
+  - 1
+  giant_sparky_pump_evo_hero:
+  - 0
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 2
+  - 1
+  giant_double_prince_chef:
+  - 0
+  - 0
+  - 2
+  - 0
+  - 1
+  - 1
+  - 0
+  - 0
+  gobgiant_sparky_rage_eh:
+  - 1
+  - 0
+  - 2
+  - 0
+  - 0
+  - 0
+  - 1
+  - 0
+  gobgiant_machine_witch_eh:
+  - 1
+  - 0
+  - 1
+  - 2
+  - 0
+  - 0
+  - 0
+  - 0
+  golem_ronin_furnace_ebarbs_chef:
+  - 0
+  - 1
+  - 1
+  - 2
+  - 0
+  - 0
+  - 0
+  - 0
+  golem_nightwitch_edrag_pump:
+  - 0
+  - 0
+  - 1
+  - 0
+  - 0
+  - 2
+  - 0
+  - 1
+  egiant_bowler_tornado_eh:
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  egolem_healer_edrag_eh:
+  - 0
+  - 0
+  - 1
+  - 0
+  - 0
+  - 2
+  - 0
+  - 0
+  lavaloon_idrag_barbs_eh:
+  - 0
+  - 2
+  - 1
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  lumberloon_freeze_ronin_chef:
+  - 1
+  - 0
+  - 0
+  - 1
+  - 2
+  - 0
+  - 0
+  - 0
+  pekka_bridgespam_ewiz_eh:
+  - 1
+  - 1
+  - 0
+  - 2
+  - 0
+  - 0
+  - 0
+  - 0
+  mk_ramrider_ronin_eh:
+  - 1
+  - 0
+  - 0
+  - 2
+  - 0
+  - 0
+  - 0
+  - 1
+  mk_wallbreakers_arrows_eh:
+  - 1
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  giantskel_lumberjack_ewiz_eh:
+  - 0
+  - 1
+  - 1
+  - 2
+  - 0
+  - 0
+  - 0
+  - 0
+  hog_26_musk_cannon_eh:
+  - 0
+  - 2
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  hog_eq_firecracker_eh:
+  - 0
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  hog_exenado_valk_rocket_eh:
+  - 0
+  - 1
+  - 2
+  - 0
+  - 0
+  - 1
+  - 0
+  - 0
+  logbait_classic_inferno_eh:
+  - 1
+  - 0
+  - 2
+  - 0
+  - 0
+  - 1
+  - 0
+  - 0
+  bait_valk_skarmy_wb_cannon_eh:
+  - 0
+  - 2
+  - 1
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  bait_skellybarrel_wb_musk_eh:
+  - 1
+  - 1
+  - 2
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  bait_princess_dart_arrows_valk_eh:
+  - 0
+  - 0
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  rg_fisherman_hunter_ghost_eh:
+  - 1
+  - 0
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 2
+  splashyard_icewiz_valk_poison_eh:
+  - 0
+  - 0
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  graveyard_furnace_gobhut_valk_eh:
+  - 0
+  - 1
+  - 0
+  - 2
+  - 0
+  - 1
+  - 0
+  - 0
+  drill_poison_tesla_snowball_eh:
+  - 1
+  - 1
+  - 0
+  - 0
+  - 2
+  - 0
+  - 0
+  - 0
+  miner_poison_wb_knight_eh:
+  - 0
+  - 1
+  - 2
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  xbow_30_tesla_archers_eh:
+  - 0
+  - 1
+  - 1
+  - 2
+  - 0
+  - 0
+  - 0
+  - 0
+  mortar_skellybarrel_bait_eh:
+  - 1
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  - 2
+  mortar_horde_furnace_knight_eh:
+  - 1
+  - 0
+  - 0
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  recruits_hogs_cage_fm_eh:
+  - 1
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  - 2
+  three_musk_pump_ebarbs_eh:
+  - 0
+  - 0
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+towers:
+  user_giant_sparky_pump_horde_hero_giant: King_PrincessTowers
+  giant_sparky_pump_evo_hero: King_PrincessTowers
+  giant_double_prince_chef: King_ChefTowers
+  gobgiant_sparky_rage_eh: King_ChefTowers
+  gobgiant_machine_witch_eh: King_PrincessTowers
+  golem_ronin_furnace_ebarbs_chef: King_ChefTowers
+  golem_nightwitch_edrag_pump: King_ChefTowers
+  egiant_bowler_tornado_eh: King_PrincessTowers
+  egolem_healer_edrag_eh: King_PrincessTowers
+  lavaloon_idrag_barbs_eh: King_PrincessTowers
+  lumberloon_freeze_ronin_chef: King_ChefTowers
+  pekka_bridgespam_ewiz_eh: King_PrincessTowers
+  mk_ramrider_ronin_eh: King_PrincessTowers
+  mk_wallbreakers_arrows_eh: King_PrincessTowers
+  giantskel_lumberjack_ewiz_eh: King_PrincessTowers
+  hog_26_musk_cannon_eh: King_PrincessTowers
+  hog_eq_firecracker_eh: King_PrincessTowers
+  hog_exenado_valk_rocket_eh: King_PrincessTowers
+  logbait_classic_inferno_eh: King_PrincessTowers
+  bait_valk_skarmy_wb_cannon_eh: King_PrincessTowers
+  bait_skellybarrel_wb_musk_eh: King_PrincessTowers
+  bait_princess_dart_arrows_valk_eh: King_KnifeTowers
+  rg_fisherman_hunter_ghost_eh: King_PrincessTowers
+  splashyard_icewiz_valk_poison_eh: King_PrincessTowers
+  graveyard_furnace_gobhut_valk_eh: King_PrincessTowers
+  drill_poison_tesla_snowball_eh: King_CannonTowers
+  miner_poison_wb_knight_eh: King_PrincessTowers
+  xbow_30_tesla_archers_eh: King_PrincessTowers
+  mortar_skellybarrel_bait_eh: King_PrincessTowers
+  mortar_horde_furnace_knight_eh: King_PrincessTowers
+  recruits_hogs_cage_fm_eh: King_KnifeTowers
+  three_musk_pump_ebarbs_eh: King_PrincessTowers

@@ -1,0 +1,232 @@
+version: 2
+decks:
+  user_giant_sparky_pump_horde_plain:
+  - ZapMachine
+  - Elixir Collector
+  - Wizard
+  - Rage
+  - Giant
+  - DarkPrince
+  - MiniPekka
+  - MinionHorde
+  eval_inpool_hog_26_eh:
+  - HogRider
+  - Musketeer
+  - Cannon
+  - IceGolemite
+  - Skeletons
+  - IceSpirits
+  - Fireball
+  - Log
+  eval_inpool_pekka_bs_eh:
+  - Pekka
+  - BattleRam
+  - Ghost
+  - ElectroWizard
+  - EliteArcher
+  - Assassin
+  - Zap
+  - Fireball
+  eval_inpool_golem_ronin_chef:
+  - Golem
+  - AngryBarbarians
+  - FirespiritHut
+  - MiniPekka
+  - Ronin
+  - Minions
+  - Fireball
+  - Rage
+  holdout_logbait_tesla_valk_eh:
+  - GoblinBarrel
+  - Princess
+  - Valkyrie
+  - Tesla
+  - GoblinGang
+  - IceSpirits
+  - Rocket
+  - Log
+  holdout_hog_eq_valk_tesla_eh:
+  - HogRider
+  - Firecracker
+  - Valkyrie
+  - Tesla
+  - Skeletons
+  - IceSpirits
+  - Earthquake
+  - Log
+  holdout_mk_miner_zapbait_eh:
+  - MegaKnight
+  - Miner
+  - InfernoDragon
+  - Bats
+  - GoblinGang
+  - SkeletonBalloon
+  - SpearGoblins
+  - Zap
+  holdout_giant_graveyard_bowler_chef:
+  - Giant
+  - Graveyard
+  - Bowler
+  - Minions
+  - Arrows
+  - Snowball
+  - Bats
+  - DarkWitch
+  holdout_rg_monk_fisherman_eh:
+  - RoyalGiant
+  - Monk
+  - Fisherman
+  - Hunter
+  - ElectroSpirit
+  - Skeletons
+  - Fireball
+  - Log
+  holdout_lavaloon_miner_guards_eh:
+  - LavaHound
+  - Balloon
+  - Miner
+  - SkeletonDragons
+  - MegaMinion
+  - Tombstone
+  - Arrows
+  - Zap
+  holdout_xbow_icebow_rocket_eh:
+  - Xbow
+  - Tesla
+  - IceWizard
+  - Knight
+  - Tornado
+  - Skeletons
+  - Rocket
+  - Log
+  holdout_recruits_wallbreakers_knife:
+  - RoyalRecruits
+  - Wallbreakers
+  - GoblinGang
+  - BlowdartGoblin
+  - Firecracker
+  - MightyMiner
+  - Arrows
+  - Log
+slots:
+  user_giant_sparky_pump_horde_plain:
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  eval_inpool_hog_26_eh:
+  - 0
+  - 2
+  - 1
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  eval_inpool_pekka_bs_eh:
+  - 1
+  - 1
+  - 0
+  - 2
+  - 0
+  - 0
+  - 0
+  - 0
+  eval_inpool_golem_ronin_chef:
+  - 0
+  - 1
+  - 1
+  - 2
+  - 0
+  - 0
+  - 0
+  - 0
+  holdout_logbait_tesla_valk_eh:
+  - 1
+  - 0
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  holdout_hog_eq_valk_tesla_eh:
+  - 0
+  - 1
+  - 2
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  holdout_mk_miner_zapbait_eh:
+  - 1
+  - 0
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  holdout_giant_graveyard_bowler_chef:
+  - 0
+  - 0
+  - 2
+  - 0
+  - 0
+  - 1
+  - 1
+  - 0
+  holdout_rg_monk_fisherman_eh:
+  - 1
+  - 0
+  - 0
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  holdout_lavaloon_miner_guards_eh:
+  - 0
+  - 2
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  - 1
+  holdout_xbow_icebow_rocket_eh:
+  - 0
+  - 1
+  - 2
+  - 0
+  - 0
+  - 1
+  - 0
+  - 0
+  holdout_recruits_wallbreakers_knife:
+  - 1
+  - 1
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+  - 0
+towers:
+  user_giant_sparky_pump_horde_plain: King_PrincessTowers
+  eval_inpool_hog_26_eh: King_PrincessTowers
+  eval_inpool_pekka_bs_eh: King_PrincessTowers
+  eval_inpool_golem_ronin_chef: King_ChefTowers
+  holdout_logbait_tesla_valk_eh: King_PrincessTowers
+  holdout_hog_eq_valk_tesla_eh: King_PrincessTowers
+  holdout_mk_miner_zapbait_eh: King_PrincessTowers
+  holdout_giant_graveyard_bowler_chef: King_ChefTowers
+  holdout_rg_monk_fisherman_eh: King_PrincessTowers
+  holdout_lavaloon_miner_guards_eh: King_PrincessTowers
+  holdout_xbow_icebow_rocket_eh: King_PrincessTowers
+  holdout_recruits_wallbreakers_knife: King_KnifeTowers

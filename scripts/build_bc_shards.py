@@ -35,8 +35,8 @@ def main():
         "--registry",
         type=Path,
         help=(
-            "Shared replay/deck registry across all source shards. "
-            "Defaults to <out>/replay_registry.json."
+            "Shared replay/deck registry across all source shards. Defaults to "
+            "<out>/replay_registry.json."
         ),
     )
     args = parser.parse_args()
@@ -47,7 +47,6 @@ def main():
     target = args.target or sys.maxsize
     args.out.mkdir(parents=True, exist_ok=True)
     registry_path = args.registry or (args.out / "replay_registry.json")
-    registry_path.parent.mkdir(parents=True, exist_ok=True)
     sources = [
         (
             "Cochon123/clash-royale-replays",
@@ -96,21 +95,12 @@ def main():
     metadata = json.loads(metadata_path.read_text()) if metadata_path.exists() else None
     if metadata is not None and not metadata.get("additional_deduplication", False):
         raise ValueError(
-            "Existing dataset was built without the shared replay registry; "
-            "use a new output directory"
+            "Existing dataset was built without the shared replay registry; use a new output directory"
         )
-    if metadata is not None and metadata.get("additional_deduplication", False):
-        if not registry_path.exists():
-            raise ValueError(
-                "Existing registry-backed dataset is missing its replay registry; "
-                "restore the registry before resuming"
-            )
 
     def publish():
         atomic_json(state_path, status)
         copy_verified(state_path, args.drive / state_path.name)
-        if registry_path.exists():
-            copy_verified(registry_path, args.drive / registry_path.name)
         if metadata is None:
             return
         atomic_json(metadata_path, metadata)
@@ -206,15 +196,8 @@ def main():
                             for s in sources
                         ],
                     }
-                for key in (
-                    "schema",
-                    "vocabulary",
-                    "backend_commit",
-                    "content_sha",
-                    "level",
-                    "backend_patch_sha256",
-                ):
-                    if metadata.get(key) != shard_meta.get(key):
+                for key in ("schema", "vocabulary", "backend_commit", "content_sha", "level"):
+                    if metadata[key] != shard_meta[key]:
                         raise ValueError(f"Incompatible shard {key}")
                 relative = data_path.relative_to(args.out)
                 record = copy_verified(data_path, args.drive / relative)

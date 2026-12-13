@@ -1,0 +1,105 @@
+{
+  "arm_dir": "/content/crrl_training/runs/phase4_u2080_20261210/LEAGUE_DB_u2080_Exploiters_RS20_32u",
+  "total_episodes": 16384,
+  "total_exploiter_episodes": 3287,
+  "total_exploiter_share": 0.2006,
+  "overall_specialist_compliance_rate": 0.995437,
+  "per_exploiter": {
+    "opponent_exploiter_E1.safetensors": {
+      "policy_id": 1073744976,
+      "role": "historical",
+      "is_exploiter": true,
+      "specialist_decks_count": 8,
+      "episodes_sampled": 565,
+      "episode_share": 0.0345,
+      "unique_decks_used": 9,
+      "top5_decks": [
+        [
+          "meta_megaknight_wallbreakers_lp",
+          77
+        ],
+        [
+          "bc_0036_f108_princess_112a3589",
+          76
+        ],
+        [
+          "meta_hog_exenado_valk",
+          75
+        ],
+        [
+          "bc_0007_f181_princess_5d02cf13",
+          74
+        ],
+        [
+          "bc_0002_f347_princess_fc180dfe",
+          73
+        ]
+      ],
+      "specialist_compliance_rate": 0.99115
+    },
+    "opponent_exploiter_E2.safetensors": {
+      "policy_id": 1073744977,
+      "role": "historical",
+      "is_exploiter": true,
+      "specialist_decks_count": 8,
+      "episodes_sampled": 1321,
+      "episode_share": 0.0806,
+      "unique_decks_used": 9,
+      "top5_decks": [
+        [
+          "bc_0030_f118_chef_1d524003",
+          175
+        ],
+        [
+          "bc_0008_f177_princess_9e993a50",
+          171
+        ],
+        [
+          "meta_lumberloon_freeze_ronin",
+          170
+        ],
+        [
+          "user_giant_sparky_pump_horde_evo_hero_giant",
+          162
+        ],
+        [
+          "meta_lavaloon_idrag_barbs",
+          159
+        ]
+      ],
+      "specialist_compliance_rate": 0.99243
+    },
+    "opponent_exploiter_E3.safetensors": {
+      "policy_id": 1073744978,
+      "role": "historical",
+      "is_exploiter": true,
+      "specialist_decks_count": 151,
+      "episodes_sampled": 1401,
+      "episode_share": 0.0855,
+      "unique_decks_used": 150,
+      "top5_decks": [
+        [
+          "replay_general_opp",
+          667
+        ],
+        [
+          "bc_0036_f108_princess_112a3589",
+          10
+        ],
+        [
+          "bc_0071_f65_princess_68c01b7e",
+          10
+        ],
+        [
+          "bc_0067_f66_princess_64cf8e8c",
+          9
+        ],
+        [
+          "bc_0023_f132_princess_f0dec20b",
+          9
+        ]
+      ],
+      "specialist_compliance_rate": 1.0
+    }
+  }
+}

@@ -1,0 +1,3870 @@
+{
+  "arm_name": "MED42M_u2080_RS20_24u",
+  "wall_seconds": 3212.58,
+  "budget_by_update": {
+    "u002085": {
+      "updates": 1,
+      "end_update": 2085,
+      "actor_training_samples": 171834,
+      "actor_choice_samples": 85917,
+      "gpu_wall_seconds": 122.4
+    },
+    "u002086": {
+      "updates": 2,
+      "end_update": 2086,
+      "actor_training_samples": 338896,
+      "actor_choice_samples": 169448,
+      "gpu_wall_seconds": 241.4
+    },
+    "u002087": {
+      "updates": 3,
+      "end_update": 2087,
+      "actor_training_samples": 514916,
+      "actor_choice_samples": 257458,
+      "gpu_wall_seconds": 365.4
+    },
+    "u002088": {
+      "updates": 4,
+      "end_update": 2088,
+      "actor_training_samples": 682638,
+      "actor_choice_samples": 341319,
+      "gpu_wall_seconds": 497.8
+    },
+    "u002089": {
+      "updates": 5,
+      "end_update": 2089,
+      "actor_training_samples": 862250,
+      "actor_choice_samples": 431125,
+      "gpu_wall_seconds": 623.2
+    },
+    "u002090": {
+      "updates": 6,
+      "end_update": 2090,
+      "actor_training_samples": 1034842,
+      "actor_choice_samples": 517421,
+      "gpu_wall_seconds": 745.7
+    },
+    "u002091": {
+      "updates": 7,
+      "end_update": 2091,
+      "actor_training_samples": 1216326,
+      "actor_choice_samples": 608163,
+      "gpu_wall_seconds": 868.7
+    },
+    "u002092": {
+      "updates": 8,
+      "end_update": 2092,
+      "actor_training_samples": 1396896,
+      "actor_choice_samples": 698448,
+      "gpu_wall_seconds": 1003.2
+    },
+    "u002093": {
+      "updates": 9,
+      "end_update": 2093,
+      "actor_training_samples": 1573214,
+      "actor_choice_samples": 786607,
+      "gpu_wall_seconds": 1123.2
+    },
+    "u002094": {
+      "updates": 10,
+      "end_update": 2094,
+      "actor_training_samples": 1751444,
+      "actor_choice_samples": 875722,
+      "gpu_wall_seconds": 1246.4
+    },
+    "u002095": {
+      "updates": 11,
+      "end_update": 2095,
+      "actor_training_samples": 1925444,
+      "actor_choice_samples": 962722,
+      "gpu_wall_seconds": 1370.5
+    },
+    "u002096": {
+      "updates": 12,
+      "end_update": 2096,
+      "actor_training_samples": 2108816,
+      "actor_choice_samples": 1054408,
+      "gpu_wall_seconds": 1500.9
+    },
+    "u002097": {
+      "updates": 13,
+      "end_update": 2097,
+      "actor_training_samples": 2287520,
+      "actor_choice_samples": 1143760,
+      "gpu_wall_seconds": 1621.6
+    },
+    "u002098": {
+      "updates": 14,
+      "end_update": 2098,
+      "actor_training_samples": 2471898,
+      "actor_choice_samples": 1235949,
+      "gpu_wall_seconds": 1747.3
+    },
+    "u002099": {
+      "updates": 15,
+      "end_update": 2099,
+      "actor_training_samples": 2656646,
+      "actor_choice_samples": 1328323,
+      "gpu_wall_seconds": 1870.6
+    },
+    "u002100": {
+      "updates": 16,
+      "end_update": 2100,
+      "actor_training_samples": 2839726,
+      "actor_choice_samples": 1419863,
+      "gpu_wall_seconds": 2005.5
+    },
+    "u002101": {
+      "updates": 17,
+      "end_update": 2101,
+      "actor_training_samples": 3027940,
+      "actor_choice_samples": 1513970,
+      "gpu_wall_seconds": 2128.9
+    },
+    "u002102": {
+      "updates": 18,
+      "end_update": 2102,
+      "actor_training_samples": 3214648,
+      "actor_choice_samples": 1607324,
+      "gpu_wall_seconds": 2251.8
+    },
+    "u002103": {
+      "updates": 19,
+      "end_update": 2103,
+      "actor_training_samples": 3403044,
+      "actor_choice_samples": 1701522,
+      "gpu_wall_seconds": 2373.3
+    },
+    "u002104": {
+      "updates": 20,
+      "end_update": 2104,
+      "actor_training_samples": 3593602,
+      "actor_choice_samples": 1796801,
+      "gpu_wall_seconds": 2503.9
+    },
+    "u002105": {
+      "updates": 21,
+      "end_update": 2105,
+      "actor_training_samples": 3788796,
+      "actor_choice_samples": 1894398,
+      "gpu_wall_seconds": 2622.5
+    },
+    "u002106": {
+      "updates": 22,
+      "end_update": 2106,
+      "actor_training_samples": 3981102,
+      "actor_choice_samples": 1990551,
+      "gpu_wall_seconds": 2738.5
+    },
+    "u002107": {
+      "updates": 23,
+      "end_update": 2107,
+      "actor_training_samples": 4178398,
+      "actor_choice_samples": 2089199,
+      "gpu_wall_seconds": 2859.0
+    },
+    "u002108": {
+      "updates": 24,
+      "end_update": 2108,
+      "actor_training_samples": 4371748,
+      "actor_choice_samples": 2185874,
+      "gpu_wall_seconds": 2989.3
+    }
+  },
+  "all_milestone_probes": {
+    "MED42M_u2080_RS20_24u_u002084": {
+      "empty_8": {
+        "Wizard": 8.0,
+        "DarkPrince": 27.1,
+        "MiniPekka": 29.3,
+        "MinionHorde": 35.6,
+        "Elixir Collector": 7.3,
+        "ZapMachine": 52.9,
+        "Giant": 35.3,
+        "Rage": 4.5
+      },
+      "horde_vs_wiz": 47.5,
+      "vs_wiz": {
+        "Wizard": 6.8,
+        "DarkPrince": 22.2,
+        "MiniPekka": 23.5,
+        "MinionHorde": 47.5
+      },
+      "vs_bal": {
+        "Wizard": 12.5,
+        "DarkPrince": 20.1,
+        "MiniPekka": 19.5,
+        "MinionHorde": 47.9
+      },
+      "wait_5e": 89.5
+    },
+    "MED42M_u2080_RS20_24u_u002096": {
+      "empty_8": {
+        "Wizard": 7.3,
+        "DarkPrince": 27.3,
+        "MiniPekka": 29.2,
+        "MinionHorde": 36.2,
+        "Elixir Collector": 6.6,
+        "ZapMachine": 53.9,
+        "Giant": 36.0,
+        "Rage": 3.6
+      },
+      "horde_vs_wiz": 49.1,
+      "vs_wiz": {
+        "Wizard": 5.8,
+        "DarkPrince": 21.3,
+        "MiniPekka": 23.9,
+        "MinionHorde": 49.1
+      },
+      "vs_bal": {
+        "Wizard": 11.3,
+        "DarkPrince": 20.1,
+        "MiniPekka": 20.0,
+        "MinionHorde": 48.6
+      },
+      "wait_5e": 92.3
+    },
+    "MED42M_u2080_RS20_24u_u002100": {
+      "empty_8": {
+        "Wizard": 7.1,
+        "DarkPrince": 27.4,
+        "MiniPekka": 29.3,
+        "MinionHorde": 36.2,
+        "Elixir Collector": 6.3,
+        "ZapMachine": 54.0,
+        "Giant": 36.3,
+        "Rage": 3.4
+      },
+      "horde_vs_wiz": 49.0,
+      "vs_wiz": {
+        "Wizard": 5.5,
+        "DarkPrince": 21.3,
+        "MiniPekka": 24.3,
+        "MinionHorde": 49.0
+      },
+      "vs_bal": {
+        "Wizard": 10.3,
+        "DarkPrince": 20.0,
+        "MiniPekka": 20.5,
+        "MinionHorde": 49.2
+      },
+      "wait_5e": 93.1
+    },
+    "MED42M_u2080_RS20_24u_u002104": {
+      "empty_8": {
+        "Wizard": 6.9,
+        "DarkPrince": 27.2,
+        "MiniPekka": 29.4,
+        "MinionHorde": 36.5,
+        "Elixir Collector": 6.0,
+        "ZapMachine": 54.0,
+        "Giant": 36.9,
+        "Rage": 3.1
+      },
+      "horde_vs_wiz": 49.8,
+      "vs_wiz": {
+        "Wizard": 5.2,
+        "DarkPrince": 20.6,
+        "MiniPekka": 24.4,
+        "MinionHorde": 49.8
+      },
+      "vs_bal": {
+        "Wizard": 9.2,
+        "DarkPrince": 19.9,
+        "MiniPekka": 21.4,
+        "MinionHorde": 49.6
+      },
+      "wait_5e": 94.2
+    },
+    "MED42M_u2080_RS20_24u_u002108": {
+      "empty_8": {
+        "Wizard": 6.8,
+        "DarkPrince": 27.1,
+        "MiniPekka": 29.6,
+        "MinionHorde": 36.5,
+        "Elixir Collector": 5.8,
+        "ZapMachine": 54.4,
+        "Giant": 37.0,
+        "Rage": 2.8
+      },
+      "horde_vs_wiz": 50.2,
+      "vs_wiz": {
+        "Wizard": 5.0,
+        "DarkPrince": 20.1,
+        "MiniPekka": 24.7,
+        "MinionHorde": 50.2
+      },
+      "vs_bal": {
+        "Wizard": 8.8,
+        "DarkPrince": 19.7,
+        "MiniPekka": 21.6,
+        "MinionHorde": 49.9
+      },
+      "wait_5e": 95.2
+    }
+  },
+  "pool_and_probes": {
+    "MED42M_u2080_RS20_24u_u002084": {
+      "budget": null,
+      "probe": {
+        "empty_8": {
+          "Wizard": 8.0,
+          "DarkPrince": 27.1,
+          "MiniPekka": 29.3,
+          "MinionHorde": 35.6,
+          "Elixir Collector": 7.3,
+          "ZapMachine": 52.9,
+          "Giant": 35.3,
+          "Rage": 4.5
+        },
+        "horde_vs_wiz": 47.5,
+        "vs_wiz": {
+          "Wizard": 6.8,
+          "DarkPrince": 22.2,
+          "MiniPekka": 23.5,
+          "MinionHorde": 47.5
+        },
+        "vs_bal": {
+          "Wizard": 12.5,
+          "DarkPrince": 20.1,
+          "MiniPekka": 19.5,
+          "MinionHorde": 47.9
+        },
+        "wait_5e": 89.5
+      },
+      "fixed4_sel_512g": 0.5977,
+      "fixed4_holdout_512g": 0.5977,
+      "fixed4_1024g_mean": 0.5977,
+      "pfsp6_384g": 0.5703,
+      "pfsp6_ci95": [
+        0.5273,
+        0.612
+      ],
+      "pfsp6_per_opponent": {
+        "v3_u21": {
+          "games": 64,
+          "wins": 41,
+          "draws": 9,
+          "losses": 14,
+          "score_rate": 0.7109,
+          "ci95": [
+            0.6094,
+            0.8047
+          ]
+        },
+        "v7f_u100": {
+          "games": 64,
+          "wins": 39,
+          "draws": 5,
+          "losses": 20,
+          "score_rate": 0.6484,
+          "ci95": [
+            0.5781,
+            0.7188
+          ]
+        },
+        "v7g_u100": {
+          "games": 64,
+          "wins": 28,
+          "draws": 5,
+          "losses": 31,
+          "score_rate": 0.4766,
+          "ci95": [
+            0.3906,
+            0.5625
+          ]
+        },
+        "v7h_u100": {
+          "games": 64,
+          "wins": 41,
+          "draws": 1,
+          "losses": 22,
+          "score_rate": 0.6484,
+          "ci95": [
+            0.5625,
+            0.7266
+          ]
+        },
+        "u2140": {
+          "games": 64,
+          "wins": 23,
+          "draws": 5,
+          "losses": 36,
+          "score_rate": 0.3984,
+          "ci95": [
+            0.3047,
+            0.4922
+          ]
+        },
+        "hist_2753": {
+          "games": 64,
+          "wins": 31,
+          "draws": 7,
+          "losses": 26,
+          "score_rate": 0.5391,
+          "ci95": [
+            0.4375,
+            0.6408
+          ]
+        }
+      }
+    },
+    "MED42M_u2080_RS20_24u_u002096": {
+      "budget": {
+        "updates": 12,
+        "end_update": 2096,
+        "actor_training_samples": 2108816,
+        "actor_choice_samples": 1054408,
+        "gpu_wall_seconds": 1500.9
+      },
+      "probe": {
+        "empty_8": {
+          "Wizard": 7.3,
+          "DarkPrince": 27.3,
+          "MiniPekka": 29.2,
+          "MinionHorde": 36.2,
+          "Elixir Collector": 6.6,
+          "ZapMachine": 53.9,
+          "Giant": 36.0,
+          "Rage": 3.6
+        },
+        "horde_vs_wiz": 49.1,
+        "vs_wiz": {
+          "Wizard": 5.8,
+          "DarkPrince": 21.3,
+          "MiniPekka": 23.9,
+          "MinionHorde": 49.1
+        },
+        "vs_bal": {
+          "Wizard": 11.3,
+          "DarkPrince": 20.1,
+          "MiniPekka": 20.0,
+          "MinionHorde": 48.6
+        },
+        "wait_5e": 92.3
+      },
+      "fixed4_sel_512g": 0.6172,
+      "fixed4_holdout_512g": 0.5996,
+      "fixed4_1024g_mean": 0.6084,
+      "pfsp6_384g": 0.6263,
+      "pfsp6_ci95": [
+        0.5846,
+        0.6667
+      ],
+      "pfsp6_per_opponent": {
+        "v3_u21": {
+          "games": 64,
+          "wins": 44,
+          "draws": 10,
+          "losses": 10,
+          "score_rate": 0.7656,
+          "ci95": [
+            0.6719,
+            0.8516
+          ]
+        },
+        "v7f_u100": {
+          "games": 64,
+          "wins": 37,
+          "draws": 4,
+          "losses": 23,
+          "score_rate": 0.6094,
+          "ci95": [
+            0.4922,
+            0.7188
+          ]
+        },
+        "v7g_u100": {
+          "games": 64,
+          "wins": 37,
+          "draws": 6,
+          "losses": 21,
+          "score_rate": 0.625,
+          "ci95": [
+            0.5391,
+            0.7188
+          ]
+        },
+        "v7h_u100": {
+          "games": 64,
+          "wins": 41,
+          "draws": 2,
+          "losses": 21,
+          "score_rate": 0.6562,
+          "ci95": [
+            0.5547,
+            0.7578
+          ]
+        },
+        "u2140": {
+          "games": 64,
+          "wins": 27,
+          "draws": 3,
+          "losses": 34,
+          "score_rate": 0.4453,
+          "ci95": [
+            0.3516,
+            0.5312
+          ]
+        },
+        "hist_2753": {
+          "games": 64,
+          "wins": 39,
+          "draws": 6,
+          "losses": 19,
+          "score_rate": 0.6562,
+          "ci95": [
+            0.5625,
+            0.75
+          ]
+        }
+      }
+    },
+    "MED42M_u2080_RS20_24u_u002100": {
+      "budget": {
+        "updates": 16,
+        "end_update": 2100,
+        "actor_training_samples": 2839726,
+        "actor_choice_samples": 1419863,
+        "gpu_wall_seconds": 2005.5
+      },
+      "probe": {
+        "empty_8": {
+          "Wizard": 7.1,
+          "DarkPrince": 27.4,
+          "MiniPekka": 29.3,
+          "MinionHorde": 36.2,
+          "Elixir Collector": 6.3,
+          "ZapMachine": 54.0,
+          "Giant": 36.3,
+          "Rage": 3.4
+        },
+        "horde_vs_wiz": 49.0,
+        "vs_wiz": {
+          "Wizard": 5.5,
+          "DarkPrince": 21.3,
+          "MiniPekka": 24.3,
+          "MinionHorde": 49.0
+        },
+        "vs_bal": {
+          "Wizard": 10.3,
+          "DarkPrince": 20.0,
+          "MiniPekka": 20.5,
+          "MinionHorde": 49.2
+        },
+        "wait_5e": 93.1
+      },
+      "fixed4_sel_512g": 0.6094,
+      "fixed4_holdout_512g": 0.625,
+      "fixed4_1024g_mean": 0.6172,
+      "pfsp6_384g": 0.6315,
+      "pfsp6_ci95": [
+        0.5911,
+        0.6719
+      ],
+      "pfsp6_per_opponent": {
+        "v3_u21": {
+          "games": 64,
+          "wins": 41,
+          "draws": 3,
+          "losses": 20,
+          "score_rate": 0.6641,
+          "ci95": [
+            0.5547,
+            0.7578
+          ]
+        },
+        "v7f_u100": {
+          "games": 64,
+          "wins": 34,
+          "draws": 5,
+          "losses": 25,
+          "score_rate": 0.5703,
+          "ci95": [
+            0.4766,
+            0.6562
+          ]
+        },
+        "v7g_u100": {
+          "games": 64,
+          "wins": 37,
+          "draws": 7,
+          "losses": 20,
+          "score_rate": 0.6328,
+          "ci95": [
+            0.5469,
+            0.7266
+          ]
+        },
+        "v7h_u100": {
+          "games": 64,
+          "wins": 41,
+          "draws": 5,
+          "losses": 18,
+          "score_rate": 0.6797,
+          "ci95": [
+            0.5938,
+            0.7656
+          ]
+        },
+        "u2140": {
+          "games": 64,
+          "wins": 30,
+          "draws": 3,
+          "losses": 31,
+          "score_rate": 0.4922,
+          "ci95": [
+            0.375,
+            0.6094
+          ]
+        },
+        "hist_2753": {
+          "games": 64,
+          "wins": 46,
+          "draws": 4,
+          "losses": 14,
+          "score_rate": 0.75,
+          "ci95": [
+            0.6719,
+            0.8359
+          ]
+        }
+      }
+    },
+    "MED42M_u2080_RS20_24u_u002104": {
+      "budget": {
+        "updates": 20,
+        "end_update": 2104,
+        "actor_training_samples": 3593602,
+        "actor_choice_samples": 1796801,
+        "gpu_wall_seconds": 2503.9
+      },
+      "probe": {
+        "empty_8": {
+          "Wizard": 6.9,
+          "DarkPrince": 27.2,
+          "MiniPekka": 29.4,
+          "MinionHorde": 36.5,
+          "Elixir Collector": 6.0,
+          "ZapMachine": 54.0,
+          "Giant": 36.9,
+          "Rage": 3.1
+        },
+        "horde_vs_wiz": 49.8,
+        "vs_wiz": {
+          "Wizard": 5.2,
+          "DarkPrince": 20.6,
+          "MiniPekka": 24.4,
+          "MinionHorde": 49.8
+        },
+        "vs_bal": {
+          "Wizard": 9.2,
+          "DarkPrince": 19.9,
+          "MiniPekka": 21.4,
+          "MinionHorde": 49.6
+        },
+        "wait_5e": 94.2
+      },
+      "fixed4_sel_512g": 0.6152,
+      "fixed4_holdout_512g": 0.6201,
+      "fixed4_1024g_mean": 0.6177,
+      "pfsp6_384g": 0.582,
+      "pfsp6_ci95": [
+        0.5443,
+        0.6185
+      ],
+      "pfsp6_per_opponent": {
+        "v3_u21": {
+          "games": 64,
+          "wins": 42,
+          "draws": 7,
+          "losses": 15,
+          "score_rate": 0.7109,
+          "ci95": [
+            0.625,
+            0.7969
+          ]
+        },
+        "v7f_u100": {
+          "games": 64,
+          "wins": 32,
+          "draws": 4,
+          "losses": 28,
+          "score_rate": 0.5312,
+          "ci95": [
+            0.4375,
+            0.6328
+          ]
+        },
+        "v7g_u100": {
+          "games": 64,
+          "wins": 30,
+          "draws": 8,
+          "losses": 26,
+          "score_rate": 0.5312,
+          "ci95": [
+            0.4375,
+            0.6252
+          ]
+        },
+        "v7h_u100": {
+          "games": 64,
+          "wins": 38,
+          "draws": 6,
+          "losses": 20,
+          "score_rate": 0.6406,
+          "ci95": [
+            0.5547,
+            0.7266
+          ]
+        },
+        "u2140": {
+          "games": 64,
+          "wins": 27,
+          "draws": 2,
+          "losses": 35,
+          "score_rate": 0.4375,
+          "ci95": [
+            0.3514,
+            0.5234
+          ]
+        },
+        "hist_2753": {
+          "games": 64,
+          "wins": 38,
+          "draws": 6,
+          "losses": 20,
+          "score_rate": 0.6406,
+          "ci95": [
+            0.5703,
+            0.7109
+          ]
+        }
+      }
+    },
+    "MED42M_u2080_RS20_24u_u002108": {
+      "budget": {
+        "updates": 24,
+        "end_update": 2108,
+        "actor_training_samples": 4371748,
+        "actor_choice_samples": 2185874,
+        "gpu_wall_seconds": 2989.3
+      },
+      "probe": {
+        "empty_8": {
+          "Wizard": 6.8,
+          "DarkPrince": 27.1,
+          "MiniPekka": 29.6,
+          "MinionHorde": 36.5,
+          "Elixir Collector": 5.8,
+          "ZapMachine": 54.4,
+          "Giant": 37.0,
+          "Rage": 2.8
+        },
+        "horde_vs_wiz": 50.2,
+        "vs_wiz": {
+          "Wizard": 5.0,
+          "DarkPrince": 20.1,
+          "MiniPekka": 24.7,
+          "MinionHorde": 50.2
+        },
+        "vs_bal": {
+          "Wizard": 8.8,
+          "DarkPrince": 19.7,
+          "MiniPekka": 21.6,
+          "MinionHorde": 49.9
+        },
+        "wait_5e": 95.2
+      },
+      "fixed4_sel_512g": 0.668,
+      "fixed4_holdout_512g": 0.626,
+      "fixed4_1024g_mean": 0.647,
+      "pfsp6_384g": 0.6276,
+      "pfsp6_ci95": [
+        0.5846,
+        0.668
+      ],
+      "pfsp6_per_opponent": {
+        "v3_u21": {
+          "games": 64,
+          "wins": 40,
+          "draws": 8,
+          "losses": 16,
+          "score_rate": 0.6875,
+          "ci95": [
+            0.5857,
+            0.7891
+          ]
+        },
+        "v7f_u100": {
+          "games": 64,
+          "wins": 36,
+          "draws": 3,
+          "losses": 25,
+          "score_rate": 0.5859,
+          "ci95": [
+            0.4766,
+            0.6875
+          ]
+        },
+        "v7g_u100": {
+          "games": 64,
+          "wins": 39,
+          "draws": 1,
+          "losses": 24,
+          "score_rate": 0.6172,
+          "ci95": [
+            0.5076,
+            0.7344
+          ]
+        },
+        "v7h_u100": {
+          "games": 64,
+          "wins": 37,
+          "draws": 3,
+          "losses": 24,
+          "score_rate": 0.6016,
+          "ci95": [
+            0.5154,
+            0.6953
+          ]
+        },
+        "u2140": {
+          "games": 64,
+          "wins": 33,
+          "draws": 5,
+          "losses": 26,
+          "score_rate": 0.5547,
+          "ci95": [
+            0.4688,
+            0.6408
+          ]
+        },
+        "hist_2753": {
+          "games": 64,
+          "wins": 44,
+          "draws": 4,
+          "losses": 16,
+          "score_rate": 0.7188,
+          "ci95": [
+            0.625,
+            0.8125
+          ]
+        }
+      }
+    }
+  },
+  "tier2_human_benchmarks": {
+    "validation": {
+      "models_summary": {
+        "MED42M_u2080_RS20_24u_u002084": {
+          "high_fidelity_primary_cluster_ci": {
+            "mean": 0.5783,
+            "cluster_ci95": [
+              0.527,
+              0.6306
+            ],
+            "n_obs": 182,
+            "n_clusters": 49
+          },
+          "medium_fidelity_cluster_ci": {
+            "mean": 0.4034,
+            "cluster_ci95": [
+              0.2961,
+              0.5046
+            ],
+            "n_obs": 44,
+            "n_clusters": 16
+          },
+          "low_fidelity_diverged_cluster_ci": {
+            "mean": 0.5917,
+            "cluster_ci95": [
+              0.3958,
+              0.7647
+            ],
+            "n_obs": 30,
+            "n_clusters": 10
+          },
+          "overall_512_takeovers_cluster_ci": {
+            "mean": 0.5498,
+            "cluster_ci95": [
+              0.5059,
+              0.5945
+            ],
+            "n_obs": 256,
+            "n_clusters": 58
+          },
+          "overall_512_takeovers_naive_cutpoint_ci": {
+            "mean": 0.5498,
+            "ci95": [
+              0.499,
+              0.6006
+            ],
+            "n": 256
+          },
+          "vs_Human_BC": {
+            "mean": 0.6719,
+            "cluster_ci95": [
+              0.6069,
+              0.7359
+            ],
+            "n_obs": 128,
+            "n_clusters": 58
+          },
+          "vs_u2080": {
+            "mean": 0.4277,
+            "cluster_ci95": [
+              0.3691,
+              0.4845
+            ],
+            "n_obs": 128,
+            "n_clusters": 58
+          },
+          "unseen_human_decks_cluster_ci": {
+            "mean": 0.4682,
+            "cluster_ci95": [
+              0.3836,
+              0.5568
+            ],
+            "n_obs": 118,
+            "n_clusters": 43
+          },
+          "high_fidelity_unseen_decks_cluster_ci": {
+            "mean": 0.5393,
+            "cluster_ci95": [
+              0.4268,
+              0.6508
+            ],
+            "n_obs": 70,
+            "n_clusters": 28
+          },
+          "seen_archetype_decks_cluster_ci": {
+            "mean": 0.6196,
+            "cluster_ci95": [
+              0.5567,
+              0.681
+            ],
+            "n_obs": 138,
+            "n_clusters": 48
+          },
+          "mid_game_takeovers_cluster_ci": {
+            "mean": 0.5632,
+            "cluster_ci95": [
+              0.5042,
+              0.6192
+            ],
+            "n_obs": 174,
+            "n_clusters": 53
+          },
+          "late_overtime_takeovers_cluster_ci": {
+            "mean": 0.5213,
+            "cluster_ci95": [
+              0.4359,
+              0.6058
+            ],
+            "n_obs": 82,
+            "n_clusters": 29
+          },
+          "hp_deficit_takeovers_cluster_ci": {
+            "mean": 0.4775,
+            "cluster_ci95": [
+              0.3856,
+              0.5703
+            ],
+            "n_obs": 100,
+            "n_clusters": 40
+          },
+          "prefix_legality_rate": 1.0,
+          "wall_seconds": 86.59
+        },
+        "MED42M_u2080_RS20_24u_u002096": {
+          "high_fidelity_primary_cluster_ci": {
+            "mean": 0.5783,
+            "cluster_ci95": [
+              0.5272,
+              0.6331
+            ],
+            "n_obs": 182,
+            "n_clusters": 49
+          },
+          "medium_fidelity_cluster_ci": {
+            "mean": 0.5341,
+            "cluster_ci95": [
+              0.3988,
+              0.6539
+            ],
+            "n_obs": 44,
+            "n_clusters": 16
+          },
+          "low_fidelity_diverged_cluster_ci": {
+            "mean": 0.5583,
+            "cluster_ci95": [
+              0.3828,
+              0.7206
+            ],
+            "n_obs": 30,
+            "n_clusters": 10
+          },
+          "overall_512_takeovers_cluster_ci": {
+            "mean": 0.5684,
+            "cluster_ci95": [
+              0.5235,
+              0.6136
+            ],
+            "n_obs": 256,
+            "n_clusters": 58
+          },
+          "overall_512_takeovers_naive_cutpoint_ci": {
+            "mean": 0.5684,
+            "ci95": [
+              0.5176,
+              0.6191
+            ],
+            "n": 256
+          },
+          "vs_Human_BC": {
+            "mean": 0.6738,
+            "cluster_ci95": [
+              0.6161,
+              0.729
+            ],
+            "n_obs": 128,
+            "n_clusters": 58
+          },
+          "vs_u2080": {
+            "mean": 0.4629,
+            "cluster_ci95": [
+              0.4043,
+              0.5224
+            ],
+            "n_obs": 128,
+            "n_clusters": 58
+          },
+          "unseen_human_decks_cluster_ci": {
+            "mean": 0.5233,
+            "cluster_ci95": [
+              0.4447,
+              0.6054
+            ],
+            "n_obs": 118,
+            "n_clusters": 43
+          },
+          "high_fidelity_unseen_decks_cluster_ci": {
+            "mean": 0.5679,
+            "cluster_ci95": [
+              0.4551,
+              0.6856
+            ],
+            "n_obs": 70,
+            "n_clusters": 28
+          },
+          "seen_archetype_decks_cluster_ci": {
+            "mean": 0.6069,
+            "cluster_ci95": [
+              0.5398,
+              0.6735
+            ],
+            "n_obs": 138,
+            "n_clusters": 48
+          },
+          "mid_game_takeovers_cluster_ci": {
+            "mean": 0.5704,
+            "cluster_ci95": [
+              0.5126,
+              0.6265
+            ],
+            "n_obs": 174,
+            "n_clusters": 53
+          },
+          "late_overtime_takeovers_cluster_ci": {
+            "mean": 0.564,
+            "cluster_ci95": [
+              0.4817,
+              0.6536
+            ],
+            "n_obs": 82,
+            "n_clusters": 29
+          },
+          "hp_deficit_takeovers_cluster_ci": {
+            "mean": 0.48,
+            "cluster_ci95": [
+              0.3986,
+              0.5602
+            ],
+            "n_obs": 100,
+            "n_clusters": 40
+          },
+          "prefix_legality_rate": 1.0,
+          "wall_seconds": 78.09
+        },
+        "MED42M_u2080_RS20_24u_u002100": {
+          "high_fidelity_primary_cluster_ci": {
+            "mean": 0.5865,
+            "cluster_ci95": [
+              0.5339,
+              0.6403
+            ],
+            "n_obs": 182,
+            "n_clusters": 49
+          },
+          "medium_fidelity_cluster_ci": {
+            "mean": 0.6477,
+            "cluster_ci95": [
+              0.5202,
+              0.7772
+            ],
+            "n_obs": 44,
+            "n_clusters": 16
+          },
+          "low_fidelity_diverged_cluster_ci": {
+            "mean": 0.6,
+            "cluster_ci95": [
+              0.3571,
+              0.8125
+            ],
+            "n_obs": 30,
+            "n_clusters": 10
+          },
+          "overall_512_takeovers_cluster_ci": {
+            "mean": 0.5986,
+            "cluster_ci95": [
+              0.5531,
+              0.6443
+            ],
+            "n_obs": 256,
+            "n_clusters": 58
+          },
+          "overall_512_takeovers_naive_cutpoint_ci": {
+            "mean": 0.5986,
+            "ci95": [
+              0.5498,
+              0.6494
+            ],
+            "n": 256
+          },
+          "vs_Human_BC": {
+            "mean": 0.7051,
+            "cluster_ci95": [
+              0.6457,
+              0.7635
+            ],
+            "n_obs": 128,
+            "n_clusters": 58
+          },
+          "vs_u2080": {
+            "mean": 0.4922,
+            "cluster_ci95": [
+              0.432,
+              0.552
+            ],
+            "n_obs": 128,
+            "n_clusters": 58
+          },
+          "unseen_human_decks_cluster_ci": {
+            "mean": 0.5297,
+            "cluster_ci95": [
+              0.4542,
+              0.6104
+            ],
+            "n_obs": 118,
+            "n_clusters": 43
+          },
+          "high_fidelity_unseen_decks_cluster_ci": {
+            "mean": 0.5321,
+            "cluster_ci95": [
+              0.4166,
+              0.65
+            ],
+            "n_obs": 70,
+            "n_clusters": 28
+          },
+          "seen_archetype_decks_cluster_ci": {
+            "mean": 0.6576,
+            "cluster_ci95": [
+              0.5871,
+              0.7258
+            ],
+            "n_obs": 138,
+            "n_clusters": 48
+          },
+          "mid_game_takeovers_cluster_ci": {
+            "mean": 0.6121,
+            "cluster_ci95": [
+              0.5625,
+              0.6624
+            ],
+            "n_obs": 174,
+            "n_clusters": 53
+          },
+          "late_overtime_takeovers_cluster_ci": {
+            "mean": 0.5701,
+            "cluster_ci95": [
+              0.468,
+              0.6776
+            ],
+            "n_obs": 82,
+            "n_clusters": 29
+          },
+          "hp_deficit_takeovers_cluster_ci": {
+            "mean": 0.54,
+            "cluster_ci95": [
+              0.4475,
+              0.633
+            ],
+            "n_obs": 100,
+            "n_clusters": 40
+          },
+          "prefix_legality_rate": 1.0,
+          "wall_seconds": 77.85
+        },
+        "MED42M_u2080_RS20_24u_u002104": {
+          "high_fidelity_primary_cluster_ci": {
+            "mean": 0.5701,
+            "cluster_ci95": [
+              0.5226,
+              0.6169
+            ],
+            "n_obs": 182,
+            "n_clusters": 49
+          },
+          "medium_fidelity_cluster_ci": {
+            "mean": 0.5909,
+            "cluster_ci95": [
+              0.4762,
+              0.7083
+            ],
+            "n_obs": 44,
+            "n_clusters": 16
+          },
+          "low_fidelity_diverged_cluster_ci": {
+            "mean": 0.5583,
+            "cluster_ci95": [
+              0.3076,
+              0.7812
+            ],
+            "n_obs": 30,
+            "n_clusters": 10
+          },
+          "overall_512_takeovers_cluster_ci": {
+            "mean": 0.5723,
+            "cluster_ci95": [
+              0.5298,
+              0.6161
+            ],
+            "n_obs": 256,
+            "n_clusters": 58
+          },
+          "overall_512_takeovers_naive_cutpoint_ci": {
+            "mean": 0.5723,
+            "ci95": [
+              0.5225,
+              0.623
+            ],
+            "n": 256
+          },
+          "vs_Human_BC": {
+            "mean": 0.7227,
+            "cluster_ci95": [
+              0.6589,
+              0.786
+            ],
+            "n_obs": 128,
+            "n_clusters": 58
+          },
+          "vs_u2080": {
+            "mean": 0.4219,
+            "cluster_ci95": [
+              0.3636,
+              0.4793
+            ],
+            "n_obs": 128,
+            "n_clusters": 58
+          },
+          "unseen_human_decks_cluster_ci": {
+            "mean": 0.5487,
+            "cluster_ci95": [
+              0.4678,
+              0.6314
+            ],
+            "n_obs": 118,
+            "n_clusters": 43
+          },
+          "high_fidelity_unseen_decks_cluster_ci": {
+            "mean": 0.5964,
+            "cluster_ci95": [
+              0.4857,
+              0.6929
+            ],
+            "n_obs": 70,
+            "n_clusters": 28
+          },
+          "seen_archetype_decks_cluster_ci": {
+            "mean": 0.5924,
+            "cluster_ci95": [
+              0.5219,
+              0.661
+            ],
+            "n_obs": 138,
+            "n_clusters": 48
+          },
+          "mid_game_takeovers_cluster_ci": {
+            "mean": 0.5776,
+            "cluster_ci95": [
+              0.5281,
+              0.6236
+            ],
+            "n_obs": 174,
+            "n_clusters": 53
+          },
+          "late_overtime_takeovers_cluster_ci": {
+            "mean": 0.561,
+            "cluster_ci95": [
+              0.4631,
+              0.6618
+            ],
+            "n_obs": 82,
+            "n_clusters": 29
+          },
+          "hp_deficit_takeovers_cluster_ci": {
+            "mean": 0.545,
+            "cluster_ci95": [
+              0.4559,
+              0.6348
+            ],
+            "n_obs": 100,
+            "n_clusters": 40
+          },
+          "prefix_legality_rate": 1.0,
+          "wall_seconds": 75.85
+        },
+        "MED42M_u2080_RS20_24u_u002108": {
+          "high_fidelity_primary_cluster_ci": {
+            "mean": 0.5907,
+            "cluster_ci95": [
+              0.5458,
+              0.6356
+            ],
+            "n_obs": 182,
+            "n_clusters": 49
+          },
+          "medium_fidelity_cluster_ci": {
+            "mean": 0.5852,
+            "cluster_ci95": [
+              0.475,
+              0.6937
+            ],
+            "n_obs": 44,
+            "n_clusters": 16
+          },
+          "low_fidelity_diverged_cluster_ci": {
+            "mean": 0.6,
+            "cluster_ci95": [
+              0.4423,
+              0.7344
+            ],
+            "n_obs": 30,
+            "n_clusters": 10
+          },
+          "overall_512_takeovers_cluster_ci": {
+            "mean": 0.5908,
+            "cluster_ci95": [
+              0.5544,
+              0.627
+            ],
+            "n_obs": 256,
+            "n_clusters": 58
+          },
+          "overall_512_takeovers_naive_cutpoint_ci": {
+            "mean": 0.5908,
+            "ci95": [
+              0.5439,
+              0.6396
+            ],
+            "n": 256
+          },
+          "vs_Human_BC": {
+            "mean": 0.707,
+            "cluster_ci95": [
+              0.6518,
+              0.7619
+            ],
+            "n_obs": 128,
+            "n_clusters": 58
+          },
+          "vs_u2080": {
+            "mean": 0.4746,
+            "cluster_ci95": [
+              0.4231,
+              0.521
+            ],
+            "n_obs": 128,
+            "n_clusters": 58
+          },
+          "unseen_human_decks_cluster_ci": {
+            "mean": 0.5466,
+            "cluster_ci95": [
+              0.4654,
+              0.6313
+            ],
+            "n_obs": 118,
+            "n_clusters": 43
+          },
+          "high_fidelity_unseen_decks_cluster_ci": {
+            "mean": 0.5786,
+            "cluster_ci95": [
+              0.4524,
+              0.7014
+            ],
+            "n_obs": 70,
+            "n_clusters": 28
+          },
+          "seen_archetype_decks_cluster_ci": {
+            "mean": 0.6286,
+            "cluster_ci95": [
+              0.5634,
+              0.6893
+            ],
+            "n_obs": 138,
+            "n_clusters": 48
+          },
+          "mid_game_takeovers_cluster_ci": {
+            "mean": 0.5733,
+            "cluster_ci95": [
+              0.5276,
+              0.6157
+            ],
+            "n_obs": 174,
+            "n_clusters": 53
+          },
+          "late_overtime_takeovers_cluster_ci": {
+            "mean": 0.628,
+            "cluster_ci95": [
+              0.5393,
+              0.7209
+            ],
+            "n_obs": 82,
+            "n_clusters": 29
+          },
+          "hp_deficit_takeovers_cluster_ci": {
+            "mean": 0.54,
+            "cluster_ci95": [
+              0.4534,
+              0.625
+            ],
+            "n_obs": 100,
+            "n_clusters": 40
+          },
+          "prefix_legality_rate": 1.0,
+          "wall_seconds": 75.55
+        }
+      },
+      "paired_within_arm": {
+        "MED42M_u2080_RS20_24u_u002096_vs_MED42M_u2080_RS20_24u_u002084_high_fidelity_cluster": {
+          "delta": 0.0,
+          "cluster_ci95": [
+            -0.0471,
+            0.0474
+          ],
+          "p_gt_0": 0.5028,
+          "n_obs": 182,
+          "n_clusters": 49
+        },
+        "MED42M_u2080_RS20_24u_u002096_vs_MED42M_u2080_RS20_24u_u002084_all_strata_cluster": {
+          "delta": 0.0186,
+          "cluster_ci95": [
+            -0.0248,
+            0.063
+          ],
+          "p_gt_0": 0.7953,
+          "n_obs": 256,
+          "n_clusters": 58
+        },
+        "MED42M_u2080_RS20_24u_u002100_vs_MED42M_u2080_RS20_24u_u002084_high_fidelity_cluster": {
+          "delta": 0.0082,
+          "cluster_ci95": [
+            -0.0379,
+            0.0583
+          ],
+          "p_gt_0": 0.617,
+          "n_obs": 182,
+          "n_clusters": 49
+        },
+        "MED42M_u2080_RS20_24u_u002100_vs_MED42M_u2080_RS20_24u_u002084_all_strata_cluster": {
+          "delta": 0.0488,
+          "cluster_ci95": [
+            0.0031,
+            0.1004
+          ],
+          "p_gt_0": 0.9792,
+          "n_obs": 256,
+          "n_clusters": 58
+        },
+        "MED42M_u2080_RS20_24u_u002100_vs_MED42M_u2080_RS20_24u_u002096_high_fidelity_cluster": {
+          "delta": 0.0082,
+          "cluster_ci95": [
+            -0.0403,
+            0.0548
+          ],
+          "p_gt_0": 0.6212,
+          "n_obs": 182,
+          "n_clusters": 49
+        },
+        "MED42M_u2080_RS20_24u_u002100_vs_MED42M_u2080_RS20_24u_u002096_all_strata_cluster": {
+          "delta": 0.0303,
+          "cluster_ci95": [
+            -0.0107,
+            0.0735
+          ],
+          "p_gt_0": 0.92,
+          "n_obs": 256,
+          "n_clusters": 58
+        },
+        "MED42M_u2080_RS20_24u_u002104_vs_MED42M_u2080_RS20_24u_u002084_high_fidelity_cluster": {
+          "delta": -0.0082,
+          "cluster_ci95": [
+            -0.0638,
+            0.0444
+          ],
+          "p_gt_0": 0.3852,
+          "n_obs": 182,
+          "n_clusters": 49
+        },
+        "MED42M_u2080_RS20_24u_u002104_vs_MED42M_u2080_RS20_24u_u002084_all_strata_cluster": {
+          "delta": 0.0225,
+          "cluster_ci95": [
+            -0.0248,
+            0.0691
+          ],
+          "p_gt_0": 0.8255,
+          "n_obs": 256,
+          "n_clusters": 58
+        },
+        "MED42M_u2080_RS20_24u_u002104_vs_MED42M_u2080_RS20_24u_u002096_high_fidelity_cluster": {
+          "delta": -0.0082,
+          "cluster_ci95": [
+            -0.0536,
+            0.0368
+          ],
+          "p_gt_0": 0.3455,
+          "n_obs": 182,
+          "n_clusters": 49
+        },
+        "MED42M_u2080_RS20_24u_u002104_vs_MED42M_u2080_RS20_24u_u002096_all_strata_cluster": {
+          "delta": 0.0039,
+          "cluster_ci95": [
+            -0.0329,
+            0.043
+          ],
+          "p_gt_0": 0.565,
+          "n_obs": 256,
+          "n_clusters": 58
+        },
+        "MED42M_u2080_RS20_24u_u002104_vs_MED42M_u2080_RS20_24u_u002100_high_fidelity_cluster": {
+          "delta": -0.0165,
+          "cluster_ci95": [
+            -0.0725,
+            0.0346
+          ],
+          "p_gt_0": 0.2615,
+          "n_obs": 182,
+          "n_clusters": 49
+        },
+        "MED42M_u2080_RS20_24u_u002104_vs_MED42M_u2080_RS20_24u_u002100_all_strata_cluster": {
+          "delta": -0.0264,
+          "cluster_ci95": [
+            -0.0693,
+            0.0153
+          ],
+          "p_gt_0": 0.1027,
+          "n_obs": 256,
+          "n_clusters": 58
+        },
+        "MED42M_u2080_RS20_24u_u002108_vs_MED42M_u2080_RS20_24u_u002084_high_fidelity_cluster": {
+          "delta": 0.0124,
+          "cluster_ci95": [
+            -0.0372,
+            0.0632
+          ],
+          "p_gt_0": 0.682,
+          "n_obs": 182,
+          "n_clusters": 49
+        },
+        "MED42M_u2080_RS20_24u_u002108_vs_MED42M_u2080_RS20_24u_u002084_all_strata_cluster": {
+          "delta": 0.041,
+          "cluster_ci95": [
+            -0.001,
+            0.084
+          ],
+          "p_gt_0": 0.971,
+          "n_obs": 256,
+          "n_clusters": 58
+        },
+        "MED42M_u2080_RS20_24u_u002108_vs_MED42M_u2080_RS20_24u_u002096_high_fidelity_cluster": {
+          "delta": 0.0124,
+          "cluster_ci95": [
+            -0.0351,
+            0.0595
+          ],
+          "p_gt_0": 0.6767,
+          "n_obs": 182,
+          "n_clusters": 49
+        },
+        "MED42M_u2080_RS20_24u_u002108_vs_MED42M_u2080_RS20_24u_u002096_all_strata_cluster": {
+          "delta": 0.0225,
+          "cluster_ci95": [
+            -0.0238,
+            0.0669
+          ],
+          "p_gt_0": 0.8325,
+          "n_obs": 256,
+          "n_clusters": 58
+        },
+        "MED42M_u2080_RS20_24u_u002108_vs_MED42M_u2080_RS20_24u_u002100_high_fidelity_cluster": {
+          "delta": 0.0041,
+          "cluster_ci95": [
+            -0.0441,
+            0.0511
+          ],
+          "p_gt_0": 0.537,
+          "n_obs": 182,
+          "n_clusters": 49
+        },
+        "MED42M_u2080_RS20_24u_u002108_vs_MED42M_u2080_RS20_24u_u002100_all_strata_cluster": {
+          "delta": -0.0078,
+          "cluster_ci95": [
+            -0.0516,
+            0.0335
+          ],
+          "p_gt_0": 0.3412,
+          "n_obs": 256,
+          "n_clusters": 58
+        },
+        "MED42M_u2080_RS20_24u_u002108_vs_MED42M_u2080_RS20_24u_u002104_high_fidelity_cluster": {
+          "delta": 0.0206,
+          "cluster_ci95": [
+            -0.0305,
+            0.0724
+          ],
+          "p_gt_0": 0.767,
+          "n_obs": 182,
+          "n_clusters": 49
+        },
+        "MED42M_u2080_RS20_24u_u002108_vs_MED42M_u2080_RS20_24u_u002104_all_strata_cluster": {
+          "delta": 0.0186,
+          "cluster_ci95": [
+            -0.0278,
+            0.0645
+          ],
+          "p_gt_0": 0.7662,
+          "n_obs": 256,
+          "n_clusters": 58
+        }
+      },
+      "paired_vs_phase4_baselines": {}
+    },
+    "heldout": {
+      "models_summary": {
+        "MED42M_u2080_RS20_24u_u002084": {
+          "high_fidelity_primary_cluster_ci": {
+            "mean": 0.5406,
+            "cluster_ci95": [
+              0.4812,
+              0.5982
+            ],
+            "n_obs": 160,
+            "n_clusters": 45
+          },
+          "medium_fidelity_cluster_ci": {
+            "mean": 0.5096,
+            "cluster_ci95": [
+              0.405,
+              0.615
+            ],
+            "n_obs": 52,
+            "n_clusters": 19
+          },
+          "low_fidelity_diverged_cluster_ci": {
+            "mean": 0.6136,
+            "cluster_ci95": [
+              0.4702,
+              0.7639
+            ],
+            "n_obs": 44,
+            "n_clusters": 16
+          },
+          "overall_512_takeovers_cluster_ci": {
+            "mean": 0.5469,
+            "cluster_ci95": [
+              0.5038,
+              0.5916
+            ],
+            "n_obs": 256,
+            "n_clusters": 59
+          },
+          "overall_512_takeovers_naive_cutpoint_ci": {
+            "mean": 0.5469,
+            "ci95": [
+              0.4951,
+              0.5986
+            ],
+            "n": 256
+          },
+          "vs_Human_BC": {
+            "mean": 0.6055,
+            "cluster_ci95": [
+              0.5439,
+              0.6667
+            ],
+            "n_obs": 128,
+            "n_clusters": 59
+          },
+          "vs_u2080": {
+            "mean": 0.4883,
+            "cluster_ci95": [
+              0.4267,
+              0.5504
+            ],
+            "n_obs": 128,
+            "n_clusters": 59
+          },
+          "unseen_human_decks_cluster_ci": {
+            "mean": 0.5284,
+            "cluster_ci95": [
+              0.4625,
+              0.5956
+            ],
+            "n_obs": 132,
+            "n_clusters": 45
+          },
+          "high_fidelity_unseen_decks_cluster_ci": {
+            "mean": 0.5031,
+            "cluster_ci95": [
+              0.4211,
+              0.5688
+            ],
+            "n_obs": 80,
+            "n_clusters": 28
+          },
+          "seen_archetype_decks_cluster_ci": {
+            "mean": 0.5665,
+            "cluster_ci95": [
+              0.494,
+              0.6377
+            ],
+            "n_obs": 124,
+            "n_clusters": 44
+          },
+          "mid_game_takeovers_cluster_ci": {
+            "mean": 0.5259,
+            "cluster_ci95": [
+              0.4643,
+              0.5862
+            ],
+            "n_obs": 164,
+            "n_clusters": 48
+          },
+          "late_overtime_takeovers_cluster_ci": {
+            "mean": 0.5842,
+            "cluster_ci95": [
+              0.5054,
+              0.6707
+            ],
+            "n_obs": 92,
+            "n_clusters": 33
+          },
+          "hp_deficit_takeovers_cluster_ci": {
+            "mean": 0.4706,
+            "cluster_ci95": [
+              0.375,
+              0.567
+            ],
+            "n_obs": 102,
+            "n_clusters": 45
+          },
+          "prefix_legality_rate": 1.0,
+          "wall_seconds": 79.27
+        },
+        "MED42M_u2080_RS20_24u_u002096": {
+          "high_fidelity_primary_cluster_ci": {
+            "mean": 0.5047,
+            "cluster_ci95": [
+              0.4482,
+              0.5547
+            ],
+            "n_obs": 160,
+            "n_clusters": 45
+          },
+          "medium_fidelity_cluster_ci": {
+            "mean": 0.5817,
+            "cluster_ci95": [
+              0.4907,
+              0.67
+            ],
+            "n_obs": 52,
+            "n_clusters": 19
+          },
+          "low_fidelity_diverged_cluster_ci": {
+            "mean": 0.5909,
+            "cluster_ci95": [
+              0.4737,
+              0.7065
+            ],
+            "n_obs": 44,
+            "n_clusters": 16
+          },
+          "overall_512_takeovers_cluster_ci": {
+            "mean": 0.5352,
+            "cluster_ci95": [
+              0.497,
+              0.5723
+            ],
+            "n_obs": 256,
+            "n_clusters": 59
+          },
+          "overall_512_takeovers_naive_cutpoint_ci": {
+            "mean": 0.5352,
+            "ci95": [
+              0.4873,
+              0.585
+            ],
+            "n": 256
+          },
+          "vs_Human_BC": {
+            "mean": 0.6152,
+            "cluster_ci95": [
+              0.5645,
+              0.6635
+            ],
+            "n_obs": 128,
+            "n_clusters": 59
+          },
+          "vs_u2080": {
+            "mean": 0.4551,
+            "cluster_ci95": [
+              0.4034,
+              0.5038
+            ],
+            "n_obs": 128,
+            "n_clusters": 59
+          },
+          "unseen_human_decks_cluster_ci": {
+            "mean": 0.5019,
+            "cluster_ci95": [
+              0.4375,
+              0.5697
+            ],
+            "n_obs": 132,
+            "n_clusters": 45
+          },
+          "high_fidelity_unseen_decks_cluster_ci": {
+            "mean": 0.4469,
+            "cluster_ci95": [
+              0.3714,
+              0.5179
+            ],
+            "n_obs": 80,
+            "n_clusters": 28
+          },
+          "seen_archetype_decks_cluster_ci": {
+            "mean": 0.5706,
+            "cluster_ci95": [
+              0.5018,
+              0.6371
+            ],
+            "n_obs": 124,
+            "n_clusters": 44
+          },
+          "mid_game_takeovers_cluster_ci": {
+            "mean": 0.5198,
+            "cluster_ci95": [
+              0.4609,
+              0.5735
+            ],
+            "n_obs": 164,
+            "n_clusters": 48
+          },
+          "late_overtime_takeovers_cluster_ci": {
+            "mean": 0.5625,
+            "cluster_ci95": [
+              0.4755,
+              0.6495
+            ],
+            "n_obs": 92,
+            "n_clusters": 33
+          },
+          "hp_deficit_takeovers_cluster_ci": {
+            "mean": 0.4534,
+            "cluster_ci95": [
+              0.363,
+              0.5408
+            ],
+            "n_obs": 102,
+            "n_clusters": 45
+          },
+          "prefix_legality_rate": 1.0,
+          "wall_seconds": 78.99
+        },
+        "MED42M_u2080_RS20_24u_u002100": {
+          "high_fidelity_primary_cluster_ci": {
+            "mean": 0.4969,
+            "cluster_ci95": [
+              0.4326,
+              0.5567
+            ],
+            "n_obs": 160,
+            "n_clusters": 45
+          },
+          "medium_fidelity_cluster_ci": {
+            "mean": 0.6298,
+            "cluster_ci95": [
+              0.5217,
+              0.73
+            ],
+            "n_obs": 52,
+            "n_clusters": 19
+          },
+          "low_fidelity_diverged_cluster_ci": {
+            "mean": 0.5739,
+            "cluster_ci95": [
+              0.4886,
+              0.6625
+            ],
+            "n_obs": 44,
+            "n_clusters": 16
+          },
+          "overall_512_takeovers_cluster_ci": {
+            "mean": 0.5371,
+            "cluster_ci95": [
+              0.4911,
+              0.5794
+            ],
+            "n_obs": 256,
+            "n_clusters": 59
+          },
+          "overall_512_takeovers_naive_cutpoint_ci": {
+            "mean": 0.5371,
+            "ci95": [
+              0.4873,
+              0.5859
+            ],
+            "n": 256
+          },
+          "vs_Human_BC": {
+            "mean": 0.627,
+            "cluster_ci95": [
+              0.5709,
+              0.6806
+            ],
+            "n_obs": 128,
+            "n_clusters": 59
+          },
+          "vs_u2080": {
+            "mean": 0.4473,
+            "cluster_ci95": [
+              0.3876,
+              0.502
+            ],
+            "n_obs": 128,
+            "n_clusters": 59
+          },
+          "unseen_human_decks_cluster_ci": {
+            "mean": 0.4962,
+            "cluster_ci95": [
+              0.4351,
+              0.56
+            ],
+            "n_obs": 132,
+            "n_clusters": 45
+          },
+          "high_fidelity_unseen_decks_cluster_ci": {
+            "mean": 0.4594,
+            "cluster_ci95": [
+              0.3811,
+              0.5305
+            ],
+            "n_obs": 80,
+            "n_clusters": 28
+          },
+          "seen_archetype_decks_cluster_ci": {
+            "mean": 0.5806,
+            "cluster_ci95": [
+              0.506,
+              0.6528
+            ],
+            "n_obs": 124,
+            "n_clusters": 44
+          },
+          "mid_game_takeovers_cluster_ci": {
+            "mean": 0.5,
+            "cluster_ci95": [
+              0.4399,
+              0.5544
+            ],
+            "n_obs": 164,
+            "n_clusters": 48
+          },
+          "late_overtime_takeovers_cluster_ci": {
+            "mean": 0.6033,
+            "cluster_ci95": [
+              0.5199,
+              0.6835
+            ],
+            "n_obs": 92,
+            "n_clusters": 33
+          },
+          "hp_deficit_takeovers_cluster_ci": {
+            "mean": 0.4755,
+            "cluster_ci95": [
+              0.3856,
+              0.56
+            ],
+            "n_obs": 102,
+            "n_clusters": 45
+          },
+          "prefix_legality_rate": 1.0,
+          "wall_seconds": 78.98
+        },
+        "MED42M_u2080_RS20_24u_u002104": {
+          "high_fidelity_primary_cluster_ci": {
+            "mean": 0.5359,
+            "cluster_ci95": [
+              0.4659,
+              0.6006
+            ],
+            "n_obs": 160,
+            "n_clusters": 45
+          },
+          "medium_fidelity_cluster_ci": {
+            "mean": 0.6298,
+            "cluster_ci95": [
+              0.5336,
+              0.725
+            ],
+            "n_obs": 52,
+            "n_clusters": 19
+          },
+          "low_fidelity_diverged_cluster_ci": {
+            "mean": 0.5852,
+            "cluster_ci95": [
+              0.5,
+              0.6786
+            ],
+            "n_obs": 44,
+            "n_clusters": 16
+          },
+          "overall_512_takeovers_cluster_ci": {
+            "mean": 0.5635,
+            "cluster_ci95": [
+              0.5163,
+              0.6077
+            ],
+            "n_obs": 256,
+            "n_clusters": 59
+          },
+          "overall_512_takeovers_naive_cutpoint_ci": {
+            "mean": 0.5635,
+            "ci95": [
+              0.5127,
+              0.6133
+            ],
+            "n": 256
+          },
+          "vs_Human_BC": {
+            "mean": 0.6758,
+            "cluster_ci95": [
+              0.6154,
+              0.7328
+            ],
+            "n_obs": 128,
+            "n_clusters": 59
+          },
+          "vs_u2080": {
+            "mean": 0.4512,
+            "cluster_ci95": [
+              0.3947,
+              0.5077
+            ],
+            "n_obs": 128,
+            "n_clusters": 59
+          },
+          "unseen_human_decks_cluster_ci": {
+            "mean": 0.5265,
+            "cluster_ci95": [
+              0.4542,
+              0.5968
+            ],
+            "n_obs": 132,
+            "n_clusters": 45
+          },
+          "high_fidelity_unseen_decks_cluster_ci": {
+            "mean": 0.5031,
+            "cluster_ci95": [
+              0.4006,
+              0.5976
+            ],
+            "n_obs": 80,
+            "n_clusters": 28
+          },
+          "seen_archetype_decks_cluster_ci": {
+            "mean": 0.6028,
+            "cluster_ci95": [
+              0.5322,
+              0.6712
+            ],
+            "n_obs": 124,
+            "n_clusters": 44
+          },
+          "mid_game_takeovers_cluster_ci": {
+            "mean": 0.5442,
+            "cluster_ci95": [
+              0.4766,
+              0.6063
+            ],
+            "n_obs": 164,
+            "n_clusters": 48
+          },
+          "late_overtime_takeovers_cluster_ci": {
+            "mean": 0.5978,
+            "cluster_ci95": [
+              0.5139,
+              0.6806
+            ],
+            "n_obs": 92,
+            "n_clusters": 33
+          },
+          "hp_deficit_takeovers_cluster_ci": {
+            "mean": 0.5245,
+            "cluster_ci95": [
+              0.4282,
+              0.615
+            ],
+            "n_obs": 102,
+            "n_clusters": 45
+          },
+          "prefix_legality_rate": 1.0,
+          "wall_seconds": 77.05
+        },
+        "MED42M_u2080_RS20_24u_u002108": {
+          "high_fidelity_primary_cluster_ci": {
+            "mean": 0.5687,
+            "cluster_ci95": [
+              0.5019,
+              0.6297
+            ],
+            "n_obs": 160,
+            "n_clusters": 45
+          },
+          "medium_fidelity_cluster_ci": {
+            "mean": 0.6587,
+            "cluster_ci95": [
+              0.5647,
+              0.7619
+            ],
+            "n_obs": 52,
+            "n_clusters": 19
+          },
+          "low_fidelity_diverged_cluster_ci": {
+            "mean": 0.5568,
+            "cluster_ci95": [
+              0.4286,
+              0.6957
+            ],
+            "n_obs": 44,
+            "n_clusters": 16
+          },
+          "overall_512_takeovers_cluster_ci": {
+            "mean": 0.585,
+            "cluster_ci95": [
+              0.542,
+              0.63
+            ],
+            "n_obs": 256,
+            "n_clusters": 59
+          },
+          "overall_512_takeovers_naive_cutpoint_ci": {
+            "mean": 0.585,
+            "ci95": [
+              0.5332,
+              0.6357
+            ],
+            "n": 256
+          },
+          "vs_Human_BC": {
+            "mean": 0.6914,
+            "cluster_ci95": [
+              0.6351,
+              0.75
+            ],
+            "n_obs": 128,
+            "n_clusters": 59
+          },
+          "vs_u2080": {
+            "mean": 0.4785,
+            "cluster_ci95": [
+              0.4238,
+              0.5341
+            ],
+            "n_obs": 128,
+            "n_clusters": 59
+          },
+          "unseen_human_decks_cluster_ci": {
+            "mean": 0.5568,
+            "cluster_ci95": [
+              0.4877,
+              0.6233
+            ],
+            "n_obs": 132,
+            "n_clusters": 45
+          },
+          "high_fidelity_unseen_decks_cluster_ci": {
+            "mean": 0.5344,
+            "cluster_ci95": [
+              0.4418,
+              0.6219
+            ],
+            "n_obs": 80,
+            "n_clusters": 28
+          },
+          "seen_archetype_decks_cluster_ci": {
+            "mean": 0.6149,
+            "cluster_ci95": [
+              0.5403,
+              0.6898
+            ],
+            "n_obs": 124,
+            "n_clusters": 44
+          },
+          "mid_game_takeovers_cluster_ci": {
+            "mean": 0.5793,
+            "cluster_ci95": [
+              0.5094,
+              0.6458
+            ],
+            "n_obs": 164,
+            "n_clusters": 48
+          },
+          "late_overtime_takeovers_cluster_ci": {
+            "mean": 0.5951,
+            "cluster_ci95": [
+              0.5213,
+              0.6744
+            ],
+            "n_obs": 92,
+            "n_clusters": 33
+          },
+          "hp_deficit_takeovers_cluster_ci": {
+            "mean": 0.5392,
+            "cluster_ci95": [
+              0.435,
+              0.6364
+            ],
+            "n_obs": 102,
+            "n_clusters": 45
+          },
+          "prefix_legality_rate": 1.0,
+          "wall_seconds": 75.42
+        }
+      },
+      "paired_within_arm": {
+        "MED42M_u2080_RS20_24u_u002096_vs_MED42M_u2080_RS20_24u_u002084_high_fidelity_cluster": {
+          "delta": -0.0359,
+          "cluster_ci95": [
+            -0.093,
+            0.0223
+          ],
+          "p_gt_0": 0.1035,
+          "n_obs": 160,
+          "n_clusters": 45
+        },
+        "MED42M_u2080_RS20_24u_u002096_vs_MED42M_u2080_RS20_24u_u002084_all_strata_cluster": {
+          "delta": -0.0117,
+          "cluster_ci95": [
+            -0.0571,
+            0.0337
+          ],
+          "p_gt_0": 0.3053,
+          "n_obs": 256,
+          "n_clusters": 59
+        },
+        "MED42M_u2080_RS20_24u_u002100_vs_MED42M_u2080_RS20_24u_u002084_high_fidelity_cluster": {
+          "delta": -0.0437,
+          "cluster_ci95": [
+            -0.096,
+            0.0117
+          ],
+          "p_gt_0": 0.0575,
+          "n_obs": 160,
+          "n_clusters": 45
+        },
+        "MED42M_u2080_RS20_24u_u002100_vs_MED42M_u2080_RS20_24u_u002084_all_strata_cluster": {
+          "delta": -0.0098,
+          "cluster_ci95": [
+            -0.0558,
+            0.0381
+          ],
+          "p_gt_0": 0.3453,
+          "n_obs": 256,
+          "n_clusters": 59
+        },
+        "MED42M_u2080_RS20_24u_u002100_vs_MED42M_u2080_RS20_24u_u002096_high_fidelity_cluster": {
+          "delta": -0.0078,
+          "cluster_ci95": [
+            -0.0641,
+            0.0477
+          ],
+          "p_gt_0": 0.4032,
+          "n_obs": 160,
+          "n_clusters": 45
+        },
+        "MED42M_u2080_RS20_24u_u002100_vs_MED42M_u2080_RS20_24u_u002096_all_strata_cluster": {
+          "delta": 0.002,
+          "cluster_ci95": [
+            -0.036,
+            0.0391
+          ],
+          "p_gt_0": 0.5285,
+          "n_obs": 256,
+          "n_clusters": 59
+        },
+        "MED42M_u2080_RS20_24u_u002104_vs_MED42M_u2080_RS20_24u_u002084_high_fidelity_cluster": {
+          "delta": -0.0047,
+          "cluster_ci95": [
+            -0.0601,
+            0.0503
+          ],
+          "p_gt_0": 0.4295,
+          "n_obs": 160,
+          "n_clusters": 45
+        },
+        "MED42M_u2080_RS20_24u_u002104_vs_MED42M_u2080_RS20_24u_u002084_all_strata_cluster": {
+          "delta": 0.0166,
+          "cluster_ci95": [
+            -0.0315,
+            0.0639
+          ],
+          "p_gt_0": 0.752,
+          "n_obs": 256,
+          "n_clusters": 59
+        },
+        "MED42M_u2080_RS20_24u_u002104_vs_MED42M_u2080_RS20_24u_u002096_high_fidelity_cluster": {
+          "delta": 0.0312,
+          "cluster_ci95": [
+            -0.0225,
+            0.0822
+          ],
+          "p_gt_0": 0.8778,
+          "n_obs": 160,
+          "n_clusters": 45
+        },
+        "MED42M_u2080_RS20_24u_u002104_vs_MED42M_u2080_RS20_24u_u002096_all_strata_cluster": {
+          "delta": 0.0283,
+          "cluster_ci95": [
+            -0.0087,
+            0.065
+          ],
+          "p_gt_0": 0.9317,
+          "n_obs": 256,
+          "n_clusters": 59
+        },
+        "MED42M_u2080_RS20_24u_u002104_vs_MED42M_u2080_RS20_24u_u002100_high_fidelity_cluster": {
+          "delta": 0.0391,
+          "cluster_ci95": [
+            -0.0108,
+            0.0906
+          ],
+          "p_gt_0": 0.9345,
+          "n_obs": 160,
+          "n_clusters": 45
+        },
+        "MED42M_u2080_RS20_24u_u002104_vs_MED42M_u2080_RS20_24u_u002100_all_strata_cluster": {
+          "delta": 0.0264,
+          "cluster_ci95": [
+            -0.0092,
+            0.0616
+          ],
+          "p_gt_0": 0.9265,
+          "n_obs": 256,
+          "n_clusters": 59
+        },
+        "MED42M_u2080_RS20_24u_u002108_vs_MED42M_u2080_RS20_24u_u002084_high_fidelity_cluster": {
+          "delta": 0.0281,
+          "cluster_ci95": [
+            -0.0316,
+            0.0867
+          ],
+          "p_gt_0": 0.7993,
+          "n_obs": 160,
+          "n_clusters": 45
+        },
+        "MED42M_u2080_RS20_24u_u002108_vs_MED42M_u2080_RS20_24u_u002084_all_strata_cluster": {
+          "delta": 0.0381,
+          "cluster_ci95": [
+            -0.004,
+            0.0824
+          ],
+          "p_gt_0": 0.9623,
+          "n_obs": 256,
+          "n_clusters": 59
+        },
+        "MED42M_u2080_RS20_24u_u002108_vs_MED42M_u2080_RS20_24u_u002096_high_fidelity_cluster": {
+          "delta": 0.0641,
+          "cluster_ci95": [
+            0.0061,
+            0.1219
+          ],
+          "p_gt_0": 0.9832,
+          "n_obs": 160,
+          "n_clusters": 45
+        },
+        "MED42M_u2080_RS20_24u_u002108_vs_MED42M_u2080_RS20_24u_u002096_all_strata_cluster": {
+          "delta": 0.0498,
+          "cluster_ci95": [
+            0.0071,
+            0.0911
+          ],
+          "p_gt_0": 0.99,
+          "n_obs": 256,
+          "n_clusters": 59
+        },
+        "MED42M_u2080_RS20_24u_u002108_vs_MED42M_u2080_RS20_24u_u002100_high_fidelity_cluster": {
+          "delta": 0.0719,
+          "cluster_ci95": [
+            0.0083,
+            0.1296
+          ],
+          "p_gt_0": 0.9885,
+          "n_obs": 160,
+          "n_clusters": 45
+        },
+        "MED42M_u2080_RS20_24u_u002108_vs_MED42M_u2080_RS20_24u_u002100_all_strata_cluster": {
+          "delta": 0.0479,
+          "cluster_ci95": [
+            0.004,
+            0.0921
+          ],
+          "p_gt_0": 0.9835,
+          "n_obs": 256,
+          "n_clusters": 59
+        },
+        "MED42M_u2080_RS20_24u_u002108_vs_MED42M_u2080_RS20_24u_u002104_high_fidelity_cluster": {
+          "delta": 0.0328,
+          "cluster_ci95": [
+            -0.0233,
+            0.0876
+          ],
+          "p_gt_0": 0.8615,
+          "n_obs": 160,
+          "n_clusters": 45
+        },
+        "MED42M_u2080_RS20_24u_u002108_vs_MED42M_u2080_RS20_24u_u002104_all_strata_cluster": {
+          "delta": 0.0215,
+          "cluster_ci95": [
+            -0.0226,
+            0.064
+          ],
+          "p_gt_0": 0.837,
+          "n_obs": 256,
+          "n_clusters": 59
+        }
+      },
+      "paired_vs_phase4_baselines": {}
+    },
+    "blind_holdout_v2": {
+      "models_summary": {
+        "MED42M_u2080_RS20_24u_u002084": {
+          "high_fidelity_primary_cluster_ci": {
+            "mean": 0.5449,
+            "cluster_ci95": [
+              0.497,
+              0.5928
+            ],
+            "n_obs": 256,
+            "n_clusters": 64
+          },
+          "medium_fidelity_cluster_ci": {
+            "mean": null,
+            "ci95": [
+              null,
+              null
+            ],
+            "n_obs": 0,
+            "n_clusters": 0
+          },
+          "low_fidelity_diverged_cluster_ci": {
+            "mean": null,
+            "ci95": [
+              null,
+              null
+            ],
+            "n_obs": 0,
+            "n_clusters": 0
+          },
+          "overall_512_takeovers_cluster_ci": {
+            "mean": 0.5449,
+            "cluster_ci95": [
+              0.497,
+              0.5928
+            ],
+            "n_obs": 256,
+            "n_clusters": 64
+          },
+          "overall_512_takeovers_naive_cutpoint_ci": {
+            "mean": 0.5449,
+            "ci95": [
+              0.4941,
+              0.5957
+            ],
+            "n": 256
+          },
+          "vs_Human_BC": {
+            "mean": 0.6582,
+            "cluster_ci95": [
+              0.6016,
+              0.7109
+            ],
+            "n_obs": 128,
+            "n_clusters": 64
+          },
+          "vs_u2080": {
+            "mean": 0.4316,
+            "cluster_ci95": [
+              0.375,
+              0.4863
+            ],
+            "n_obs": 128,
+            "n_clusters": 64
+          },
+          "unseen_human_decks_cluster_ci": {
+            "mean": 0.5482,
+            "cluster_ci95": [
+              0.4819,
+              0.6147
+            ],
+            "n_obs": 140,
+            "n_clusters": 53
+          },
+          "high_fidelity_unseen_decks_cluster_ci": {
+            "mean": 0.5482,
+            "cluster_ci95": [
+              0.4819,
+              0.6147
+            ],
+            "n_obs": 140,
+            "n_clusters": 53
+          },
+          "seen_archetype_decks_cluster_ci": {
+            "mean": 0.5409,
+            "cluster_ci95": [
+              0.4556,
+              0.6272
+            ],
+            "n_obs": 116,
+            "n_clusters": 47
+          },
+          "mid_game_takeovers_cluster_ci": {
+            "mean": 0.5706,
+            "cluster_ci95": [
+              0.5043,
+              0.6406
+            ],
+            "n_obs": 124,
+            "n_clusters": 43
+          },
+          "late_overtime_takeovers_cluster_ci": {
+            "mean": 0.5208,
+            "cluster_ci95": [
+              0.4438,
+              0.5966
+            ],
+            "n_obs": 132,
+            "n_clusters": 45
+          },
+          "hp_deficit_takeovers_cluster_ci": {
+            "mean": 0.424,
+            "cluster_ci95": [
+              0.3275,
+              0.526
+            ],
+            "n_obs": 102,
+            "n_clusters": 48
+          },
+          "prefix_legality_rate": 1.0,
+          "wall_seconds": 81.88
+        },
+        "MED42M_u2080_RS20_24u_u002096": {
+          "high_fidelity_primary_cluster_ci": {
+            "mean": 0.5635,
+            "cluster_ci95": [
+              0.5205,
+              0.6055
+            ],
+            "n_obs": 256,
+            "n_clusters": 64
+          },
+          "medium_fidelity_cluster_ci": {
+            "mean": null,
+            "ci95": [
+              null,
+              null
+            ],
+            "n_obs": 0,
+            "n_clusters": 0
+          },
+          "low_fidelity_diverged_cluster_ci": {
+            "mean": null,
+            "ci95": [
+              null,
+              null
+            ],
+            "n_obs": 0,
+            "n_clusters": 0
+          },
+          "overall_512_takeovers_cluster_ci": {
+            "mean": 0.5635,
+            "cluster_ci95": [
+              0.5205,
+              0.6055
+            ],
+            "n_obs": 256,
+            "n_clusters": 64
+          },
+          "overall_512_takeovers_naive_cutpoint_ci": {
+            "mean": 0.5635,
+            "ci95": [
+              0.5146,
+              0.6113
+            ],
+            "n": 256
+          },
+          "vs_Human_BC": {
+            "mean": 0.6641,
+            "cluster_ci95": [
+              0.6093,
+              0.7227
+            ],
+            "n_obs": 128,
+            "n_clusters": 64
+          },
+          "vs_u2080": {
+            "mean": 0.4629,
+            "cluster_ci95": [
+              0.418,
+              0.5059
+            ],
+            "n_obs": 128,
+            "n_clusters": 64
+          },
+          "unseen_human_decks_cluster_ci": {
+            "mean": 0.5804,
+            "cluster_ci95": [
+              0.5189,
+              0.6413
+            ],
+            "n_obs": 140,
+            "n_clusters": 53
+          },
+          "high_fidelity_unseen_decks_cluster_ci": {
+            "mean": 0.5804,
+            "cluster_ci95": [
+              0.5189,
+              0.6413
+            ],
+            "n_obs": 140,
+            "n_clusters": 53
+          },
+          "seen_archetype_decks_cluster_ci": {
+            "mean": 0.5431,
+            "cluster_ci95": [
+              0.4606,
+              0.6229
+            ],
+            "n_obs": 116,
+            "n_clusters": 47
+          },
+          "mid_game_takeovers_cluster_ci": {
+            "mean": 0.5766,
+            "cluster_ci95": [
+              0.5121,
+              0.6391
+            ],
+            "n_obs": 124,
+            "n_clusters": 43
+          },
+          "late_overtime_takeovers_cluster_ci": {
+            "mean": 0.5511,
+            "cluster_ci95": [
+              0.4798,
+              0.6268
+            ],
+            "n_obs": 132,
+            "n_clusters": 45
+          },
+          "hp_deficit_takeovers_cluster_ci": {
+            "mean": 0.4755,
+            "cluster_ci95": [
+              0.3846,
+              0.5721
+            ],
+            "n_obs": 102,
+            "n_clusters": 48
+          },
+          "prefix_legality_rate": 1.0,
+          "wall_seconds": 80.16
+        },
+        "MED42M_u2080_RS20_24u_u002100": {
+          "high_fidelity_primary_cluster_ci": {
+            "mean": 0.5791,
+            "cluster_ci95": [
+              0.5381,
+              0.623
+            ],
+            "n_obs": 256,
+            "n_clusters": 64
+          },
+          "medium_fidelity_cluster_ci": {
+            "mean": null,
+            "ci95": [
+              null,
+              null
+            ],
+            "n_obs": 0,
+            "n_clusters": 0
+          },
+          "low_fidelity_diverged_cluster_ci": {
+            "mean": null,
+            "ci95": [
+              null,
+              null
+            ],
+            "n_obs": 0,
+            "n_clusters": 0
+          },
+          "overall_512_takeovers_cluster_ci": {
+            "mean": 0.5791,
+            "cluster_ci95": [
+              0.5381,
+              0.623
+            ],
+            "n_obs": 256,
+            "n_clusters": 64
+          },
+          "overall_512_takeovers_naive_cutpoint_ci": {
+            "mean": 0.5791,
+            "ci95": [
+              0.5283,
+              0.6279
+            ],
+            "n": 256
+          },
+          "vs_Human_BC": {
+            "mean": 0.6699,
+            "cluster_ci95": [
+              0.6211,
+              0.7188
+            ],
+            "n_obs": 128,
+            "n_clusters": 64
+          },
+          "vs_u2080": {
+            "mean": 0.4883,
+            "cluster_ci95": [
+              0.4355,
+              0.543
+            ],
+            "n_obs": 128,
+            "n_clusters": 64
+          },
+          "unseen_human_decks_cluster_ci": {
+            "mean": 0.6196,
+            "cluster_ci95": [
+              0.5595,
+              0.6818
+            ],
+            "n_obs": 140,
+            "n_clusters": 53
+          },
+          "high_fidelity_unseen_decks_cluster_ci": {
+            "mean": 0.6196,
+            "cluster_ci95": [
+              0.5595,
+              0.6818
+            ],
+            "n_obs": 140,
+            "n_clusters": 53
+          },
+          "seen_archetype_decks_cluster_ci": {
+            "mean": 0.5302,
+            "cluster_ci95": [
+              0.4423,
+              0.6161
+            ],
+            "n_obs": 116,
+            "n_clusters": 47
+          },
+          "mid_game_takeovers_cluster_ci": {
+            "mean": 0.5847,
+            "cluster_ci95": [
+              0.5143,
+              0.6557
+            ],
+            "n_obs": 124,
+            "n_clusters": 43
+          },
+          "late_overtime_takeovers_cluster_ci": {
+            "mean": 0.5739,
+            "cluster_ci95": [
+              0.5037,
+              0.6442
+            ],
+            "n_obs": 132,
+            "n_clusters": 45
+          },
+          "hp_deficit_takeovers_cluster_ci": {
+            "mean": 0.4706,
+            "cluster_ci95": [
+              0.3796,
+              0.5651
+            ],
+            "n_obs": 102,
+            "n_clusters": 48
+          },
+          "prefix_legality_rate": 1.0,
+          "wall_seconds": 79.95
+        },
+        "MED42M_u2080_RS20_24u_u002104": {
+          "high_fidelity_primary_cluster_ci": {
+            "mean": 0.5869,
+            "cluster_ci95": [
+              0.542,
+              0.6328
+            ],
+            "n_obs": 256,
+            "n_clusters": 64
+          },
+          "medium_fidelity_cluster_ci": {
+            "mean": null,
+            "ci95": [
+              null,
+              null
+            ],
+            "n_obs": 0,
+            "n_clusters": 0
+          },
+          "low_fidelity_diverged_cluster_ci": {
+            "mean": null,
+            "ci95": [
+              null,
+              null
+            ],
+            "n_obs": 0,
+            "n_clusters": 0
+          },
+          "overall_512_takeovers_cluster_ci": {
+            "mean": 0.5869,
+            "cluster_ci95": [
+              0.542,
+              0.6328
+            ],
+            "n_obs": 256,
+            "n_clusters": 64
+          },
+          "overall_512_takeovers_naive_cutpoint_ci": {
+            "mean": 0.5869,
+            "ci95": [
+              0.5361,
+              0.6377
+            ],
+            "n": 256
+          },
+          "vs_Human_BC": {
+            "mean": 0.6758,
+            "cluster_ci95": [
+              0.6191,
+              0.7324
+            ],
+            "n_obs": 128,
+            "n_clusters": 64
+          },
+          "vs_u2080": {
+            "mean": 0.498,
+            "cluster_ci95": [
+              0.4375,
+              0.5566
+            ],
+            "n_obs": 128,
+            "n_clusters": 64
+          },
+          "unseen_human_decks_cluster_ci": {
+            "mean": 0.6125,
+            "cluster_ci95": [
+              0.5411,
+              0.6781
+            ],
+            "n_obs": 140,
+            "n_clusters": 53
+          },
+          "high_fidelity_unseen_decks_cluster_ci": {
+            "mean": 0.6125,
+            "cluster_ci95": [
+              0.5411,
+              0.6781
+            ],
+            "n_obs": 140,
+            "n_clusters": 53
+          },
+          "seen_archetype_decks_cluster_ci": {
+            "mean": 0.556,
+            "cluster_ci95": [
+              0.4727,
+              0.6396
+            ],
+            "n_obs": 116,
+            "n_clusters": 47
+          },
+          "mid_game_takeovers_cluster_ci": {
+            "mean": 0.5625,
+            "cluster_ci95": [
+              0.4956,
+              0.625
+            ],
+            "n_obs": 124,
+            "n_clusters": 43
+          },
+          "late_overtime_takeovers_cluster_ci": {
+            "mean": 0.6098,
+            "cluster_ci95": [
+              0.5317,
+              0.6901
+            ],
+            "n_obs": 132,
+            "n_clusters": 45
+          },
+          "hp_deficit_takeovers_cluster_ci": {
+            "mean": 0.4755,
+            "cluster_ci95": [
+              0.3801,
+              0.576
+            ],
+            "n_obs": 102,
+            "n_clusters": 48
+          },
+          "prefix_legality_rate": 1.0,
+          "wall_seconds": 79.7
+        },
+        "MED42M_u2080_RS20_24u_u002108": {
+          "high_fidelity_primary_cluster_ci": {
+            "mean": 0.5732,
+            "cluster_ci95": [
+              0.5225,
+              0.625
+            ],
+            "n_obs": 256,
+            "n_clusters": 64
+          },
+          "medium_fidelity_cluster_ci": {
+            "mean": null,
+            "ci95": [
+              null,
+              null
+            ],
+            "n_obs": 0,
+            "n_clusters": 0
+          },
+          "low_fidelity_diverged_cluster_ci": {
+            "mean": null,
+            "ci95": [
+              null,
+              null
+            ],
+            "n_obs": 0,
+            "n_clusters": 0
+          },
+          "overall_512_takeovers_cluster_ci": {
+            "mean": 0.5732,
+            "cluster_ci95": [
+              0.5225,
+              0.625
+            ],
+            "n_obs": 256,
+            "n_clusters": 64
+          },
+          "overall_512_takeovers_naive_cutpoint_ci": {
+            "mean": 0.5732,
+            "ci95": [
+              0.5215,
+              0.625
+            ],
+            "n": 256
+          },
+          "vs_Human_BC": {
+            "mean": 0.6582,
+            "cluster_ci95": [
+              0.5938,
+              0.7188
+            ],
+            "n_obs": 128,
+            "n_clusters": 64
+          },
+          "vs_u2080": {
+            "mean": 0.4883,
+            "cluster_ci95": [
+              0.4297,
+              0.5488
+            ],
+            "n_obs": 128,
+            "n_clusters": 64
+          },
+          "unseen_human_decks_cluster_ci": {
+            "mean": 0.5893,
+            "cluster_ci95": [
+              0.5165,
+              0.6588
+            ],
+            "n_obs": 140,
+            "n_clusters": 53
+          },
+          "high_fidelity_unseen_decks_cluster_ci": {
+            "mean": 0.5893,
+            "cluster_ci95": [
+              0.5165,
+              0.6588
+            ],
+            "n_obs": 140,
+            "n_clusters": 53
+          },
+          "seen_archetype_decks_cluster_ci": {
+            "mean": 0.5539,
+            "cluster_ci95": [
+              0.4655,
+              0.6417
+            ],
+            "n_obs": 116,
+            "n_clusters": 47
+          },
+          "mid_game_takeovers_cluster_ci": {
+            "mean": 0.6169,
+            "cluster_ci95": [
+              0.5575,
+              0.6738
+            ],
+            "n_obs": 124,
+            "n_clusters": 43
+          },
+          "late_overtime_takeovers_cluster_ci": {
+            "mean": 0.5322,
+            "cluster_ci95": [
+              0.441,
+              0.6214
+            ],
+            "n_obs": 132,
+            "n_clusters": 45
+          },
+          "hp_deficit_takeovers_cluster_ci": {
+            "mean": 0.4338,
+            "cluster_ci95": [
+              0.3375,
+              0.5377
+            ],
+            "n_obs": 102,
+            "n_clusters": 48
+          },
+          "prefix_legality_rate": 1.0,
+          "wall_seconds": 78.26
+        }
+      },
+      "paired_within_arm": {
+        "MED42M_u2080_RS20_24u_u002096_vs_MED42M_u2080_RS20_24u_u002084_high_fidelity_cluster": {
+          "delta": 0.0186,
+          "cluster_ci95": [
+            -0.0195,
+            0.0586
+          ],
+          "p_gt_0": 0.8265,
+          "n_obs": 256,
+          "n_clusters": 64
+        },
+        "MED42M_u2080_RS20_24u_u002096_vs_MED42M_u2080_RS20_24u_u002084_all_strata_cluster": {
+          "delta": 0.0186,
+          "cluster_ci95": [
+            -0.0215,
+            0.0576
+          ],
+          "p_gt_0": 0.8213,
+          "n_obs": 256,
+          "n_clusters": 64
+        },
+        "MED42M_u2080_RS20_24u_u002100_vs_MED42M_u2080_RS20_24u_u002084_high_fidelity_cluster": {
+          "delta": 0.0342,
+          "cluster_ci95": [
+            -0.0078,
+            0.0781
+          ],
+          "p_gt_0": 0.9375,
+          "n_obs": 256,
+          "n_clusters": 64
+        },
+        "MED42M_u2080_RS20_24u_u002100_vs_MED42M_u2080_RS20_24u_u002084_all_strata_cluster": {
+          "delta": 0.0342,
+          "cluster_ci95": [
+            -0.0098,
+            0.0762
+          ],
+          "p_gt_0": 0.9423,
+          "n_obs": 256,
+          "n_clusters": 64
+        },
+        "MED42M_u2080_RS20_24u_u002100_vs_MED42M_u2080_RS20_24u_u002096_high_fidelity_cluster": {
+          "delta": 0.0156,
+          "cluster_ci95": [
+            -0.0215,
+            0.0508
+          ],
+          "p_gt_0": 0.781,
+          "n_obs": 256,
+          "n_clusters": 64
+        },
+        "MED42M_u2080_RS20_24u_u002100_vs_MED42M_u2080_RS20_24u_u002096_all_strata_cluster": {
+          "delta": 0.0156,
+          "cluster_ci95": [
+            -0.0205,
+            0.0518
+          ],
+          "p_gt_0": 0.7957,
+          "n_obs": 256,
+          "n_clusters": 64
+        },
+        "MED42M_u2080_RS20_24u_u002104_vs_MED42M_u2080_RS20_24u_u002084_high_fidelity_cluster": {
+          "delta": 0.042,
+          "cluster_ci95": [
+            0.0039,
+            0.083
+          ],
+          "p_gt_0": 0.9838,
+          "n_obs": 256,
+          "n_clusters": 64
+        },
+        "MED42M_u2080_RS20_24u_u002104_vs_MED42M_u2080_RS20_24u_u002084_all_strata_cluster": {
+          "delta": 0.042,
+          "cluster_ci95": [
+            0.0039,
+            0.0801
+          ],
+          "p_gt_0": 0.9852,
+          "n_obs": 256,
+          "n_clusters": 64
+        },
+        "MED42M_u2080_RS20_24u_u002104_vs_MED42M_u2080_RS20_24u_u002096_high_fidelity_cluster": {
+          "delta": 0.0234,
+          "cluster_ci95": [
+            -0.0156,
+            0.0615
+          ],
+          "p_gt_0": 0.8772,
+          "n_obs": 256,
+          "n_clusters": 64
+        },
+        "MED42M_u2080_RS20_24u_u002104_vs_MED42M_u2080_RS20_24u_u002096_all_strata_cluster": {
+          "delta": 0.0234,
+          "cluster_ci95": [
+            -0.0156,
+            0.0625
+          ],
+          "p_gt_0": 0.867,
+          "n_obs": 256,
+          "n_clusters": 64
+        },
+        "MED42M_u2080_RS20_24u_u002104_vs_MED42M_u2080_RS20_24u_u002100_high_fidelity_cluster": {
+          "delta": 0.0078,
+          "cluster_ci95": [
+            -0.0332,
+            0.0488
+          ],
+          "p_gt_0": 0.6385,
+          "n_obs": 256,
+          "n_clusters": 64
+        },
+        "MED42M_u2080_RS20_24u_u002104_vs_MED42M_u2080_RS20_24u_u002100_all_strata_cluster": {
+          "delta": 0.0078,
+          "cluster_ci95": [
+            -0.0332,
+            0.0498
+          ],
+          "p_gt_0": 0.644,
+          "n_obs": 256,
+          "n_clusters": 64
+        },
+        "MED42M_u2080_RS20_24u_u002108_vs_MED42M_u2080_RS20_24u_u002084_high_fidelity_cluster": {
+          "delta": 0.0283,
+          "cluster_ci95": [
+            -0.0146,
+            0.0723
+          ],
+          "p_gt_0": 0.9083,
+          "n_obs": 256,
+          "n_clusters": 64
+        },
+        "MED42M_u2080_RS20_24u_u002108_vs_MED42M_u2080_RS20_24u_u002084_all_strata_cluster": {
+          "delta": 0.0283,
+          "cluster_ci95": [
+            -0.0127,
+            0.0713
+          ],
+          "p_gt_0": 0.9042,
+          "n_obs": 256,
+          "n_clusters": 64
+        },
+        "MED42M_u2080_RS20_24u_u002108_vs_MED42M_u2080_RS20_24u_u002096_high_fidelity_cluster": {
+          "delta": 0.0098,
+          "cluster_ci95": [
+            -0.0342,
+            0.0527
+          ],
+          "p_gt_0": 0.673,
+          "n_obs": 256,
+          "n_clusters": 64
+        },
+        "MED42M_u2080_RS20_24u_u002108_vs_MED42M_u2080_RS20_24u_u002096_all_strata_cluster": {
+          "delta": 0.0098,
+          "cluster_ci95": [
+            -0.0312,
+            0.0518
+          ],
+          "p_gt_0": 0.676,
+          "n_obs": 256,
+          "n_clusters": 64
+        },
+        "MED42M_u2080_RS20_24u_u002108_vs_MED42M_u2080_RS20_24u_u002100_high_fidelity_cluster": {
+          "delta": -0.0059,
+          "cluster_ci95": [
+            -0.0469,
+            0.0391
+          ],
+          "p_gt_0": 0.3745,
+          "n_obs": 256,
+          "n_clusters": 64
+        },
+        "MED42M_u2080_RS20_24u_u002108_vs_MED42M_u2080_RS20_24u_u002100_all_strata_cluster": {
+          "delta": -0.0059,
+          "cluster_ci95": [
+            -0.0469,
+            0.0381
+          ],
+          "p_gt_0": 0.3835,
+          "n_obs": 256,
+          "n_clusters": 64
+        },
+        "MED42M_u2080_RS20_24u_u002108_vs_MED42M_u2080_RS20_24u_u002104_high_fidelity_cluster": {
+          "delta": -0.0137,
+          "cluster_ci95": [
+            -0.0518,
+            0.0264
+          ],
+          "p_gt_0": 0.2452,
+          "n_obs": 256,
+          "n_clusters": 64
+        },
+        "MED42M_u2080_RS20_24u_u002108_vs_MED42M_u2080_RS20_24u_u002104_all_strata_cluster": {
+          "delta": -0.0137,
+          "cluster_ci95": [
+            -0.0518,
+            0.0264
+          ],
+          "p_gt_0": 0.2452,
+          "n_obs": 256,
+          "n_clusters": 64
+        }
+      },
+      "paired_vs_phase4_baselines": {}
+    }
+  },
+  "handicap_stress_test": {
+    "bonuses": [
+      0,
+      1,
+      2
+    ],
+    "n_pairs_per_opp": 32,
+    "models": {
+      "R0_u2080": {
+        "+0": {
+          "games": 256,
+          "score_rate": 0.6328,
+          "ci95": [
+            0.584,
+            0.6855
+          ],
+          "per_opponent": {
+            "Human_BC": 0.8281,
+            "v3_u80": 0.5,
+            "v7l_u112": 0.6484,
+            "u2080": 0.5547
+          }
+        },
+        "+1": {
+          "games": 256,
+          "score_rate": 0.3359,
+          "ci95": [
+            0.2891,
+            0.3848
+          ],
+          "per_opponent": {
+            "Human_BC": 0.4844,
+            "v3_u80": 0.3281,
+            "v7l_u112": 0.3047,
+            "u2080": 0.2266
+          }
+        },
+        "+2": {
+          "games": 256,
+          "score_rate": 0.125,
+          "ci95": [
+            0.0918,
+            0.1621
+          ],
+          "per_opponent": {
+            "Human_BC": 0.1719,
+            "v3_u80": 0.1016,
+            "v7l_u112": 0.1406,
+            "u2080": 0.0859
+          }
+        }
+      },
+      "R2_u2080_PPO_HumanRS20": {
+        "+0": {
+          "games": 256,
+          "score_rate": 0.6855,
+          "ci95": [
+            0.6367,
+            0.7344
+          ],
+          "per_opponent": {
+            "Human_BC": 0.8438,
+            "v3_u80": 0.6562,
+            "v7l_u112": 0.6484,
+            "u2080": 0.5938
+          }
+        },
+        "+1": {
+          "games": 256,
+          "score_rate": 0.3223,
+          "ci95": [
+            0.2773,
+            0.3691
+          ],
+          "per_opponent": {
+            "Human_BC": 0.4531,
+            "v3_u80": 0.2891,
+            "v7l_u112": 0.3438,
+            "u2080": 0.2031
+          }
+        },
+        "+2": {
+          "games": 256,
+          "score_rate": 0.1113,
+          "ci95": [
+            0.0781,
+            0.1465
+          ],
+          "per_opponent": {
+            "Human_BC": 0.2422,
+            "v3_u80": 0.1328,
+            "v7l_u112": 0.0469,
+            "u2080": 0.0234
+          }
+        }
+      },
+      "MED42M_u2080_RS20_24u_u002084": {
+        "+0": {
+          "games": 256,
+          "score_rate": 0.6113,
+          "ci95": [
+            0.5625,
+            0.6582
+          ],
+          "per_opponent": {
+            "Human_BC": 0.7656,
+            "v3_u80": 0.625,
+            "v7l_u112": 0.5859,
+            "u2080": 0.4688
+          }
+        },
+        "+1": {
+          "games": 256,
+          "score_rate": 0.2773,
+          "ci95": [
+            0.2324,
+            0.3242
+          ],
+          "per_opponent": {
+            "Human_BC": 0.3672,
+            "v3_u80": 0.2812,
+            "v7l_u112": 0.2266,
+            "u2080": 0.2344
+          }
+        },
+        "+2": {
+          "games": 256,
+          "score_rate": 0.0781,
+          "ci95": [
+            0.0508,
+            0.1094
+          ],
+          "per_opponent": {
+            "Human_BC": 0.0781,
+            "v3_u80": 0.1328,
+            "v7l_u112": 0.0391,
+            "u2080": 0.0625
+          }
+        }
+      },
+      "MED42M_u2080_RS20_24u_u002096": {
+        "+0": {
+          "games": 256,
+          "score_rate": 0.627,
+          "ci95": [
+            0.5781,
+            0.6719
+          ],
+          "per_opponent": {
+            "Human_BC": 0.7734,
+            "v3_u80": 0.6328,
+            "v7l_u112": 0.6094,
+            "u2080": 0.4922
+          }
+        },
+        "+1": {
+          "games": 256,
+          "score_rate": 0.293,
+          "ci95": [
+            0.2422,
+            0.3496
+          ],
+          "per_opponent": {
+            "Human_BC": 0.3672,
+            "v3_u80": 0.375,
+            "v7l_u112": 0.2422,
+            "u2080": 0.1875
+          }
+        },
+        "+2": {
+          "games": 256,
+          "score_rate": 0.0957,
+          "ci95": [
+            0.0625,
+            0.1289
+          ],
+          "per_opponent": {
+            "Human_BC": 0.1172,
+            "v3_u80": 0.0859,
+            "v7l_u112": 0.0781,
+            "u2080": 0.1016
+          }
+        }
+      },
+      "MED42M_u2080_RS20_24u_u002100": {
+        "+0": {
+          "games": 256,
+          "score_rate": 0.6152,
+          "ci95": [
+            0.5723,
+            0.6621
+          ],
+          "per_opponent": {
+            "Human_BC": 0.6562,
+            "v3_u80": 0.6562,
+            "v7l_u112": 0.5938,
+            "u2080": 0.5547
+          }
+        },
+        "+1": {
+          "games": 256,
+          "score_rate": 0.3223,
+          "ci95": [
+            0.2754,
+            0.373
+          ],
+          "per_opponent": {
+            "Human_BC": 0.4531,
+            "v3_u80": 0.3281,
+            "v7l_u112": 0.2578,
+            "u2080": 0.25
+          }
+        },
+        "+2": {
+          "games": 256,
+          "score_rate": 0.1211,
+          "ci95": [
+            0.0879,
+            0.1562
+          ],
+          "per_opponent": {
+            "Human_BC": 0.1953,
+            "v3_u80": 0.1641,
+            "v7l_u112": 0.0703,
+            "u2080": 0.0547
+          }
+        }
+      },
+      "MED42M_u2080_RS20_24u_u002104": {
+        "+0": {
+          "games": 256,
+          "score_rate": 0.6504,
+          "ci95": [
+            0.6074,
+            0.6973
+          ],
+          "per_opponent": {
+            "Human_BC": 0.7734,
+            "v3_u80": 0.6328,
+            "v7l_u112": 0.6406,
+            "u2080": 0.5547
+          }
+        },
+        "+1": {
+          "games": 256,
+          "score_rate": 0.375,
+          "ci95": [
+            0.3242,
+            0.4219
+          ],
+          "per_opponent": {
+            "Human_BC": 0.4688,
+            "v3_u80": 0.4297,
+            "v7l_u112": 0.3516,
+            "u2080": 0.25
+          }
+        },
+        "+2": {
+          "games": 256,
+          "score_rate": 0.1621,
+          "ci95": [
+            0.125,
+            0.2031
+          ],
+          "per_opponent": {
+            "Human_BC": 0.1953,
+            "v3_u80": 0.1641,
+            "v7l_u112": 0.1875,
+            "u2080": 0.1016
+          }
+        }
+      },
+      "MED42M_u2080_RS20_24u_u002108": {
+        "+0": {
+          "games": 256,
+          "score_rate": 0.6211,
+          "ci95": [
+            0.5762,
+            0.666
+          ],
+          "per_opponent": {
+            "Human_BC": 0.7109,
+            "v3_u80": 0.6641,
+            "v7l_u112": 0.6016,
+            "u2080": 0.5078
+          }
+        },
+        "+1": {
+          "games": 256,
+          "score_rate": 0.3418,
+          "ci95": [
+            0.293,
+            0.3945
+          ],
+          "per_opponent": {
+            "Human_BC": 0.4219,
+            "v3_u80": 0.4062,
+            "v7l_u112": 0.3281,
+            "u2080": 0.2109
+          }
+        },
+        "+2": {
+          "games": 256,
+          "score_rate": 0.1211,
+          "ci95": [
+            0.0859,
+            0.1562
+          ],
+          "per_opponent": {
+            "Human_BC": 0.1328,
+            "v3_u80": 0.1406,
+            "v7l_u112": 0.1172,
+            "u2080": 0.0938
+          }
+        }
+      }
+    },
+    "paired_deltas": {
+      "MED42M_u2080_RS20_24u_u002084_vs_R0_u2080_+0": {
+        "n_pairs": 128,
+        "delta": -0.0215,
+        "ci95": [
+          -0.082,
+          0.043
+        ],
+        "p_positive": 0.2385
+      },
+      "MED42M_u2080_RS20_24u_u002084_vs_R0_u2080_+1": {
+        "n_pairs": 128,
+        "delta": -0.0586,
+        "ci95": [
+          -0.1191,
+          0.0
+        ],
+        "p_positive": 0.025
+      },
+      "MED42M_u2080_RS20_24u_u002084_vs_R0_u2080_+2": {
+        "n_pairs": 128,
+        "delta": -0.0469,
+        "ci95": [
+          -0.0899,
+          -0.0039
+        ],
+        "p_positive": 0.015
+      },
+      "MED42M_u2080_RS20_24u_u002096_vs_R0_u2080_+0": {
+        "n_pairs": 128,
+        "delta": -0.0059,
+        "ci95": [
+          -0.0625,
+          0.0547
+        ],
+        "p_positive": 0.4115
+      },
+      "MED42M_u2080_RS20_24u_u002096_vs_R0_u2080_+1": {
+        "n_pairs": 128,
+        "delta": -0.043,
+        "ci95": [
+          -0.1074,
+          0.0215
+        ],
+        "p_positive": 0.0895
+      },
+      "MED42M_u2080_RS20_24u_u002096_vs_R0_u2080_+2": {
+        "n_pairs": 128,
+        "delta": -0.0293,
+        "ci95": [
+          -0.0703,
+          0.0117
+        ],
+        "p_positive": 0.0675
+      },
+      "MED42M_u2080_RS20_24u_u002100_vs_R0_u2080_+0": {
+        "n_pairs": 128,
+        "delta": -0.0176,
+        "ci95": [
+          -0.0801,
+          0.0488
+        ],
+        "p_positive": 0.275
+      },
+      "MED42M_u2080_RS20_24u_u002100_vs_R0_u2080_+1": {
+        "n_pairs": 128,
+        "delta": -0.0137,
+        "ci95": [
+          -0.0684,
+          0.043
+        ],
+        "p_positive": 0.322
+      },
+      "MED42M_u2080_RS20_24u_u002100_vs_R0_u2080_+2": {
+        "n_pairs": 128,
+        "delta": -0.0039,
+        "ci95": [
+          -0.0469,
+          0.0371
+        ],
+        "p_positive": 0.4135
+      },
+      "MED42M_u2080_RS20_24u_u002104_vs_R0_u2080_+0": {
+        "n_pairs": 128,
+        "delta": 0.0176,
+        "ci95": [
+          -0.0469,
+          0.084
+        ],
+        "p_positive": 0.6995
+      },
+      "MED42M_u2080_RS20_24u_u002104_vs_R0_u2080_+1": {
+        "n_pairs": 128,
+        "delta": 0.0391,
+        "ci95": [
+          -0.0195,
+          0.0977
+        ],
+        "p_positive": 0.892
+      },
+      "MED42M_u2080_RS20_24u_u002104_vs_R0_u2080_+2": {
+        "n_pairs": 128,
+        "delta": 0.0371,
+        "ci95": [
+          -0.0078,
+          0.084
+        ],
+        "p_positive": 0.938
+      },
+      "MED42M_u2080_RS20_24u_u002108_vs_R0_u2080_+0": {
+        "n_pairs": 128,
+        "delta": -0.0117,
+        "ci95": [
+          -0.0801,
+          0.0508
+        ],
+        "p_positive": 0.3435
+      },
+      "MED42M_u2080_RS20_24u_u002108_vs_R0_u2080_+1": {
+        "n_pairs": 128,
+        "delta": 0.0059,
+        "ci95": [
+          -0.0566,
+          0.0703
+        ],
+        "p_positive": 0.5355
+      },
+      "MED42M_u2080_RS20_24u_u002108_vs_R0_u2080_+2": {
+        "n_pairs": 128,
+        "delta": -0.0039,
+        "ci95": [
+          -0.0488,
+          0.0391
+        ],
+        "p_positive": 0.405
+      },
+      "MED42M_u2080_RS20_24u_u002084_vs_R2_u2080_PPO_HumanRS20_+0": {
+        "n_pairs": 128,
+        "delta": -0.0742,
+        "ci95": [
+          -0.1387,
+          -0.0098
+        ],
+        "p_positive": 0.0115
+      },
+      "MED42M_u2080_RS20_24u_u002084_vs_R2_u2080_PPO_HumanRS20_+1": {
+        "n_pairs": 128,
+        "delta": -0.0449,
+        "ci95": [
+          -0.1055,
+          0.0157
+        ],
+        "p_positive": 0.068
+      },
+      "MED42M_u2080_RS20_24u_u002084_vs_R2_u2080_PPO_HumanRS20_+2": {
+        "n_pairs": 128,
+        "delta": -0.0332,
+        "ci95": [
+          -0.0742,
+          0.0078
+        ],
+        "p_positive": 0.0565
+      },
+      "MED42M_u2080_RS20_24u_u002096_vs_R2_u2080_PPO_HumanRS20_+0": {
+        "n_pairs": 128,
+        "delta": -0.0586,
+        "ci95": [
+          -0.1152,
+          0.0
+        ],
+        "p_positive": 0.0225
+      },
+      "MED42M_u2080_RS20_24u_u002096_vs_R2_u2080_PPO_HumanRS20_+1": {
+        "n_pairs": 128,
+        "delta": -0.0293,
+        "ci95": [
+          -0.0938,
+          0.0371
+        ],
+        "p_positive": 0.1905
+      },
+      "MED42M_u2080_RS20_24u_u002096_vs_R2_u2080_PPO_HumanRS20_+2": {
+        "n_pairs": 128,
+        "delta": -0.0156,
+        "ci95": [
+          -0.0625,
+          0.0293
+        ],
+        "p_positive": 0.2205
+      },
+      "MED42M_u2080_RS20_24u_u002100_vs_R2_u2080_PPO_HumanRS20_+0": {
+        "n_pairs": 128,
+        "delta": -0.0703,
+        "ci95": [
+          -0.1329,
+          -0.0059
+        ],
+        "p_positive": 0.015
+      },
+      "MED42M_u2080_RS20_24u_u002100_vs_R2_u2080_PPO_HumanRS20_+1": {
+        "n_pairs": 128,
+        "delta": 0.0,
+        "ci95": [
+          -0.0567,
+          0.0625
+        ],
+        "p_positive": 0.495
+      },
+      "MED42M_u2080_RS20_24u_u002100_vs_R2_u2080_PPO_HumanRS20_+2": {
+        "n_pairs": 128,
+        "delta": 0.0098,
+        "ci95": [
+          -0.0352,
+          0.0547
+        ],
+        "p_positive": 0.6565
+      },
+      "MED42M_u2080_RS20_24u_u002104_vs_R2_u2080_PPO_HumanRS20_+0": {
+        "n_pairs": 128,
+        "delta": -0.0352,
+        "ci95": [
+          -0.0977,
+          0.0254
+        ],
+        "p_positive": 0.135
+      },
+      "MED42M_u2080_RS20_24u_u002104_vs_R2_u2080_PPO_HumanRS20_+1": {
+        "n_pairs": 128,
+        "delta": 0.0527,
+        "ci95": [
+          -0.0039,
+          0.1113
+        ],
+        "p_positive": 0.9605
+      },
+      "MED42M_u2080_RS20_24u_u002104_vs_R2_u2080_PPO_HumanRS20_+2": {
+        "n_pairs": 128,
+        "delta": 0.0508,
+        "ci95": [
+          0.0059,
+          0.0938
+        ],
+        "p_positive": 0.9865
+      },
+      "MED42M_u2080_RS20_24u_u002108_vs_R2_u2080_PPO_HumanRS20_+0": {
+        "n_pairs": 128,
+        "delta": -0.0645,
+        "ci95": [
+          -0.1309,
+          0.002
+        ],
+        "p_positive": 0.0265
+      },
+      "MED42M_u2080_RS20_24u_u002108_vs_R2_u2080_PPO_HumanRS20_+1": {
+        "n_pairs": 128,
+        "delta": 0.0195,
+        "ci95": [
+          -0.043,
+          0.0801
+        ],
+        "p_positive": 0.714
+      },
+      "MED42M_u2080_RS20_24u_u002108_vs_R2_u2080_PPO_HumanRS20_+2": {
+        "n_pairs": 128,
+        "delta": 0.0098,
+        "ci95": [
+          -0.041,
+          0.0566
+        ],
+        "p_positive": 0.6275
+      }
+    }
+  }
+}

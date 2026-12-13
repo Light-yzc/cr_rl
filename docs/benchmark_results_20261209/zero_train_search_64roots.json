@@ -1,0 +1,191 @@
+{
+  "benchmark": "Zero_Training_Omniscient_Counterfactual_Search_v2_ClusterFidelityGated",
+  "ppo_ckpt": "/content/crrl_training/runs/exp_lambda_20261210/arm_B_lam0995_s1/ppo_latest.safetensors",
+  "opp_ckpt": "/content/crrl_training/runs/seed_u2396_readonly/opponents/opponent_u2080.safetensors",
+  "n_roots": 64,
+  "n_unique_source_matches": 37,
+  "root_fidelity_strata": {
+    "high_fidelity": 64,
+    "medium_fidelity": 0,
+    "low_fidelity_diverged": 0
+  },
+  "k_search": 2,
+  "k_eval_independent": 16,
+  "total_independent_eval_games_equivalent": 1024,
+  "bugs_fixed": [
+    "E4 critic.use_multi_head_critic=True + tower_phi_weights=(0.15, 0.20, 0.15)",
+    "Real enemy_priv passed during prefix burn-in & leaf forward_state",
+    "GAMMA=0.9997 + RewardConfig(0.15, 0.20, 0.15) exact potential cancellation",
+    "Independent RNG seed K_eval=16 full-to-terminal evaluation (never internal Q)"
+  ],
+  "wall_seconds": 1020.5,
+  "methods": {
+    "S0_RawActor": {
+      "win_score_rate_cluster_ci": {
+        "mean": 0.4155,
+        "cluster_ci95": [
+          0.3594,
+          0.4688
+        ],
+        "n_obs": 64,
+        "n_clusters": 37
+      },
+      "win_score_rate_root_ci": {
+        "mean": 0.4155,
+        "ci95": [
+          0.3433,
+          0.4888
+        ],
+        "n": 64
+      },
+      "mean_Q_win": -0.1689,
+      "disagree_roots_vs_S0": "0/64",
+      "disagree_rate_vs_S0": 0.0,
+      "mean_latency_ms_per_root": 0.0
+    },
+    "S1_H20_8s": {
+      "win_score_rate_cluster_ci": {
+        "mean": 0.4434,
+        "cluster_ci95": [
+          0.3839,
+          0.4968
+        ],
+        "n_obs": 64,
+        "n_clusters": 37
+      },
+      "win_score_rate_root_ci": {
+        "mean": 0.4434,
+        "ci95": [
+          0.3711,
+          0.52
+        ],
+        "n": 64
+      },
+      "mean_Q_win": -0.1133,
+      "disagree_roots_vs_S0": "46/64",
+      "disagree_rate_vs_S0": 0.7188,
+      "mean_latency_ms_per_root": 168.9
+    },
+    "S2_H60_24s": {
+      "win_score_rate_cluster_ci": {
+        "mean": 0.4282,
+        "cluster_ci95": [
+          0.3715,
+          0.4852
+        ],
+        "n_obs": 64,
+        "n_clusters": 37
+      },
+      "win_score_rate_root_ci": {
+        "mean": 0.4282,
+        "ci95": [
+          0.354,
+          0.5029
+        ],
+        "n": 64
+      },
+      "mean_Q_win": -0.1436,
+      "disagree_roots_vs_S0": "41/64",
+      "disagree_rate_vs_S0": 0.6406,
+      "mean_latency_ms_per_root": 577.7
+    },
+    "S2_BlindPriv": {
+      "win_score_rate_cluster_ci": {
+        "mean": 0.4248,
+        "cluster_ci95": [
+          0.371,
+          0.4771
+        ],
+        "n_obs": 64,
+        "n_clusters": 37
+      },
+      "win_score_rate_root_ci": {
+        "mean": 0.4248,
+        "ci95": [
+          0.3525,
+          0.4995
+        ],
+        "n": 64
+      },
+      "mean_Q_win": -0.1504,
+      "disagree_roots_vs_S0": "44/64",
+      "disagree_rate_vs_S0": 0.6875,
+      "mean_latency_ms_per_root": 0.0
+    },
+    "S3_Macro2Card_H60": {
+      "win_score_rate_cluster_ci": {
+        "mean": 0.4146,
+        "cluster_ci95": [
+          0.3637,
+          0.462
+        ],
+        "n_obs": 64,
+        "n_clusters": 37
+      },
+      "win_score_rate_root_ci": {
+        "mean": 0.4146,
+        "ci95": [
+          0.3472,
+          0.4854
+        ],
+        "n": 64
+      },
+      "mean_Q_win": -0.1709,
+      "disagree_roots_vs_S0": "36/64",
+      "disagree_rate_vs_S0": 0.5625,
+      "mean_latency_ms_per_root": 770.2
+    }
+  },
+  "paired_comparisons": {
+    "S1_H20_vs_S0_Raw_cluster": {
+      "delta": 0.0278,
+      "cluster_ci95": [
+        -0.0031,
+        0.062
+      ],
+      "p_gt_0": 0.9587,
+      "n_obs": 64,
+      "n_clusters": 37
+    },
+    "S2_H60_vs_S0_Raw_cluster": {
+      "delta": 0.0127,
+      "cluster_ci95": [
+        -0.0111,
+        0.0381
+      ],
+      "p_gt_0": 0.8425,
+      "n_obs": 64,
+      "n_clusters": 37
+    },
+    "S2_H60_vs_S1_H20_cluster": {
+      "delta": -0.0151,
+      "cluster_ci95": [
+        -0.0516,
+        0.0225
+      ],
+      "p_gt_0": 0.2065,
+      "n_obs": 64,
+      "n_clusters": 37
+    },
+    "S2_Priv_vs_S2_BlindPriv_Bug2_cluster": {
+      "delta": 0.0034,
+      "cluster_ci95": [
+        -0.0109,
+        0.0176
+      ],
+      "p_gt_0": 0.6775,
+      "n_obs": 64,
+      "n_clusters": 37
+    },
+    "S3_Macro2Card_vs_S0_Raw_cluster": {
+      "delta": -0.001,
+      "cluster_ci95": [
+        -0.018,
+        0.0169
+      ],
+      "p_gt_0": 0.4385,
+      "n_obs": 64,
+      "n_clusters": 37
+    }
+  }
+}
