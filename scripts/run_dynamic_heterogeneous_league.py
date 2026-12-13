@@ -56,7 +56,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from cr_rl.checkpoint_io import load_checkpoint, save_safetensors_checkpoint
+from cr_rl.checkpoint_io import load_checkpoint, load_checkpoint_header, save_safetensors_checkpoint
 from cr_rl.data.observations import CrForgeObservationAdapter
 from cr_rl.envs.crforge import CrForgeVector
 from cr_rl.models.actor_downsizing import (
@@ -1298,6 +1298,19 @@ def train_and_evaluate_exploiter_candidate(
                     except OSError:
                         shutil.copyfile(ck_p, dst_link)
                 ent.checkpoint = str(dst_link.resolve())
+                # Reset per-learner observation counters & version stamp so new League Exploiter's PFSP
+                # decays properly from `base_exp_u` instead of inheriting Main's `u=390` version stamp!
+                ent.ema_score = round(0.5 * float(ent.ema_score) + 0.25, 4)
+                ent.games = 0
+                if hasattr(ent, "wins"):
+                    ent.wins = 0
+                if hasattr(ent, "losses"):
+                    ent.losses = 0
+                if hasattr(ent, "draws"):
+                    ent.draws = 0
+                if hasattr(ent, "matchup_scores") and isinstance(ent.matchup_scores, dict):
+                    ent.matchup_scores = {}
+                ent.last_learner_version = int(base_exp_u)
                 resolved_entries.append(ent)
         le_pool.entries = resolved_entries
         le_pool._known_policy_ids = {int(e.policy_id) for e in resolved_entries}
@@ -1839,7 +1852,14 @@ def evaluate_milestone_guardrail(cycle_record: dict[str, Any], origin_dev_scores
     slope = health.get("mean_slope")
     card_ent = health.get("last_card_entropy")
     play_frac = health.get("last_play_frac")
-    giant_prob = ((probe.get("summary") or {}).get("giant_open_prob")) if isinstance(probe.get("summary"), dict) else probe.get("giant_open_prob")
+    raw_giant = None
+    if isinstance(probe.get("empty_8"), dict) and probe["empty_8"].get("Giant") is not None:
+        raw_giant = float(probe["empty_8"]["Giant"])
+    elif isinstance(probe.get("summary"), dict) and probe["summary"].get("giant_open_prob") is not None:
+        raw_giant = float(probe["summary"]["giant_open_prob"])
+    elif probe.get("giant_open_prob") is not None:
+        raw_giant = float(probe["giant_open_prob"])
+    giant_prob = (raw_giant / 100.0 if raw_giant > 1.0 else raw_giant) if raw_giant is not None else None
 
     critic_ok = bool(slope is None or (0.68 <= float(slope) <= 1.35))
     policy_ok = bool(
@@ -1860,6 +1880,8 @@ def evaluate_milestone_guardrail(cycle_record: dict[str, Any], origin_dev_scores
     return {
         "critic_calibration_ok": critic_ok,
         "policy_distribution_ok": policy_ok,
+        "giant_probe_measured": giant_prob is not None,
+        "giant_empty8_cond_prob": round(float(giant_prob), 4) if giant_prob is not None else None,
         "monopoly_free_ok": monopoly_ok,
         "dev_non_degradation_ok": dev_ok,
         "dev_deltas_vs_origin": dev_deltas,
@@ -2361,6 +2383,25 @@ def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
     current_actor_lr: float | None = (
         float(args.main_actor_lr) if getattr(args, "main_actor_lr", None) is not None else None
     )
+    for past_cyc in evo_log.get("cycles", []):
+        dt_rec = past_cyc.get("dynamic_pressure_trigger") or {}
+        if dt_rec:
+            if dt_rec.get("train_main_exploiter"):
+                consecutive_skipped_exp_cycles = 0
+            else:
+                consecutive_skipped_exp_cycles += 1
+        g_rec = past_cyc.get("guardrail")
+        if isinstance(g_rec, dict):
+            if not g_rec.get("all_healthy", True):
+                consecutive_dev_warnings += 1
+            else:
+                consecutive_dev_warnings = 0
+        ga = str(past_cyc.get("guardrail_action") or "")
+        if ga.startswith("dampened_actor_lr_to_"):
+            try:
+                current_actor_lr = float(ga.replace("dampened_actor_lr_to_", ""))
+            except ValueError:
+                pass
     use_turbo = bool(getattr(args, "turbo_44m", False))
     use_bf16 = bool(getattr(args, "use_bf16_actor", False))
     use_joint_scales = bool(getattr(args, "joint_bc_lr_scales", False))
@@ -2437,17 +2478,18 @@ def run_dynamic_heterogeneous_league(args: argparse.Namespace) -> int:
                 cmd_m.append("--skip-drive")
             subprocess.run(cmd_m, cwd=str(crrl_root), check=True)
 
-        # Snapshot frozen Main actor `actor_u{expected_target_u:06d}.safetensors`
+        if cyc in completed_cycle_idxs:
+            continue
+
+        cur_u_after = int(load_checkpoint_header(main_ppo).get("updates", cur_u))
+        # Snapshot frozen Main actor `actor_u{expected_target_u:06d}.safetensors` strictly when version matches!
         snap_actor_p = main_dir / f"actor_u{expected_target_u:06d}.safetensors"
-        if not snap_actor_p.is_file():
+        if not snap_actor_p.is_file() and cur_u_after == expected_target_u:
             abl.export_actor_only(main_ppo, snap_actor_p)
         # Preserve periodic full PPO backup for rollback safety
         backup_ppo_p = main_dir / f"milestone_ppo_u{expected_target_u:06d}.safetensors"
-        if not backup_ppo_p.is_file() and ((cyc + 1) % 2 == 0 or cyc == num_cycles - 1):
+        if not backup_ppo_p.is_file() and cur_u_after == expected_target_u and ((cyc + 1) % 2 == 0 or cyc == num_cycles - 1):
             shutil.copyfile(main_ppo, backup_ppo_p)
-
-        if cyc in completed_cycle_idxs:
-            continue
 
         cycle_record: dict[str, Any] = {
             "cycle_idx": cyc,

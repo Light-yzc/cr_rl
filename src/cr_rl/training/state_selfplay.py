@@ -180,32 +180,38 @@ def _build_actor_param_groups(
         and math.isclose(b_scale, 1.0, rel_tol=1e-9, abs_tol=1e-12)
         and math.isclose(td_scale, 1.0, rel_tol=1e-9, abs_tol=1e-12)
     ):
-        return list(actor.parameters())
-    trunk_params = []
-    head_params = []
-    bridge_params = []
-    td_params = []
+        all_named = list(actor.named_parameters())
+        return [{"params": [p for _, p in all_named], "param_names": [n for n, _ in all_named], "lr": float(base_lr), "lr_scale": 1.0}]
+    trunk_params, trunk_names = [], []
+    head_params, head_names = [], []
+    bridge_params, bridge_names = [], []
+    td_params, td_names = [], []
     use_separate_bridge = not math.isclose(b_scale, scale, rel_tol=1e-9, abs_tol=1e-12)
     use_separate_td = not math.isclose(td_scale, b_scale, rel_tol=1e-9, abs_tol=1e-12)
     for name, p in actor.named_parameters():
         if use_separate_td and name.startswith(_ACTOR_TACTICAL_DIRECT_PREFIXES):
             td_params.append(p)
+            td_names.append(name)
         elif use_separate_bridge and name.startswith(_ACTOR_BRIDGE_PREFIXES):
             bridge_params.append(p)
+            bridge_names.append(name)
         elif name.startswith(_ACTOR_HEAD_PREFIXES):
             head_params.append(p)
+            head_names.append(name)
         else:
             trunk_params.append(p)
+            trunk_names.append(name)
     if not trunk_params or (not head_params and not bridge_params and not td_params):
-        return list(actor.parameters())
-    groups = [{"params": trunk_params, "lr": float(base_lr), "lr_scale": 1.0}]
+        all_named = list(actor.named_parameters())
+        return [{"params": [p for _, p in all_named], "param_names": [n for n, _ in all_named], "lr": float(base_lr), "lr_scale": 1.0}]
+    groups = [{"params": trunk_params, "param_names": trunk_names, "lr": float(base_lr), "lr_scale": 1.0}]
     if head_params:
-        groups.append({"params": head_params, "lr": float(base_lr) * scale, "lr_scale": scale})
+        groups.append({"params": head_params, "param_names": head_names, "lr": float(base_lr) * scale, "lr_scale": scale})
     if bridge_params:
-        groups.append({"params": bridge_params, "lr": float(base_lr) * b_scale, "lr_scale": b_scale})
+        groups.append({"params": bridge_params, "param_names": bridge_names, "lr": float(base_lr) * b_scale, "lr_scale": b_scale})
     if td_params:
         groups.append(
-            {"params": td_params, "lr": float(base_lr) * td_scale, "lr_scale": td_scale, "weight_decay": 0.01}
+            {"params": td_params, "param_names": td_names, "lr": float(base_lr) * td_scale, "lr_scale": td_scale, "weight_decay": 0.01}
         )
     return groups
 
@@ -214,8 +220,56 @@ def restore_actor_optimizer(optimizer, state, actor):
     """Insert empty moments for newly-added additive modules and migrate across 1/2/3/4 param_groups."""
     groups = state["param_groups"]
     named_params = list(actor.named_parameters())
+    name_to_param = dict(named_params)
     names = [name for name, _ in named_params]
     flat_saved_ids = [pid for g in groups for pid in g["params"]]
+
+    # Priority 1: Explicit parameter-name identity mapping when `param_names` metadata was saved!
+    has_explicit_names = all(
+        isinstance(g.get("param_names"), (list, tuple)) and len(g["param_names"]) == len(g["params"])
+        for g in groups
+    )
+    if has_explicit_names:
+        param_to_key = {}
+        for g in groups:
+            for nm, pid in zip(g["param_names"], g["params"], strict=True):
+                p_obj = name_to_param.get(str(nm))
+                if p_obj is not None:
+                    param_to_key[id(p_obj)] = pid
+        next_id = max(flat_saved_ids, default=-1) + 1
+        for _, p in named_params:
+            if id(p) not in param_to_key:
+                param_to_key[id(p)] = next_id
+                next_id += 1
+        sav0_scale = float(groups[0].get("lr_scale", 1.0) or 1.0)
+        saved_base_lr = float(groups[0]["lr"]) / sav0_scale
+        base_template = {k: v for k, v in groups[0].items() if k not in ("params", "param_names")}
+        regrouped = []
+        for cur_g in optimizer.param_groups:
+            cur_scale = float(cur_g.get("lr_scale", 1.0) or 1.0)
+            merged_g = {
+                **base_template,
+                "lr": saved_base_lr * cur_scale,
+                "betas": cur_g.get("betas", base_template.get("betas", (0.9, 0.999))),
+                "weight_decay": cur_g.get("weight_decay", base_template.get("weight_decay", 0.0)),
+                "params": [param_to_key[id(p)] for p in cur_g["params"]],
+            }
+            if "lr_scale" in cur_g:
+                merged_g["lr_scale"] = cur_g["lr_scale"]
+            if "param_names" in cur_g:
+                merged_g["param_names"] = list(cur_g["param_names"])
+            regrouped.append(merged_g)
+        state = {**state, "param_groups": regrouped}
+        for group, saved in zip(optimizer.param_groups, state["param_groups"], strict=True):
+            for parameter, key in zip(group["params"], saved["params"], strict=True):
+                moments = state["state"].get(key, {})
+                for field in ("exp_avg", "exp_avg_sq"):
+                    if field in moments and tuple(moments[field].shape) != tuple(parameter.shape):
+                        raise ValueError(
+                            f"Named optimizer moment shape mismatch: {tuple(moments[field].shape)} != {tuple(parameter.shape)}"
+                        )
+        optimizer.load_state_dict(state)
+        return
 
     # Detect which optional additive prefixes were absent when `state` was saved.
     missing_prefixes: tuple[str, ...] = ()

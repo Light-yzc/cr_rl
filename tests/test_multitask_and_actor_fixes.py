@@ -245,3 +245,63 @@ def test_restore_actor_optimizer_three_group_td_vs_bridge_exact_moments():
             got_v = opt_dst.state[p]["exp_avg_sq"]
             assert torch.allclose(got_m, exp_m), f"exp_avg mismatch on {name} for scales={(h_s, b_s, td_s)}"
             assert torch.allclose(got_v, exp_v), f"exp_avg_sq mismatch on {name} for scales={(h_s, b_s, td_s)}"
+
+
+def test_replay_starts_seat1_hand_order_atomic_reload_and_live_separation(tmp_path):
+    """Verify hand_order1 uses seat 1's opening deal, maybe_reload preserves old pool on failure, and live_prob=0 never draws live."""
+    import json
+    from cr_rl.training.replay_starts import ReplayStartPool
+
+    header = {
+        "deck": list(range(0, 8)),
+        "deck_slot": list(range(8, 16)),
+        "hand_card": list(range(16, 20)),
+        "queue": list(range(20, 24)),
+    }
+    vocab = [f"Card{i}" for i in range(16)]
+    T = 80
+    shards = []
+    replays = []
+    for idx, cohort in enumerate(("sparky", "live_loss")):
+        obs = np.zeros((2 * T, 24), dtype=np.int32)
+        acts = np.zeros(2 * T, dtype=np.int32)
+        ticks = np.repeat(np.arange(T, dtype=np.int32) * 8, 2)
+        seats = np.tile(np.array([0, 1], dtype=np.int32), T)
+        # Seat 0 deck 0..7 with order (3,1,0,2,7,5,4,6); Seat 1 deck 8..15 with order (7,6,5,4,3,2,1,0)
+        order0 = [3, 1, 0, 2, 7, 5, 4, 6]
+        order1 = [7, 6, 5, 4, 3, 2, 1, 0]
+        obs[0::2, 0:8] = np.arange(0, 8)
+        obs[0::2, 16:24] = np.array([order0[k] for k in range(8)])
+        obs[1::2, 0:8] = np.arange(8, 16)
+        obs[1::2, 16:24] = np.array([8 + order1[k] for k in range(8)])
+        acts[20] = 10
+        acts[21] = 12
+        rel = f"shard_{idx}.npz"
+        np.savez(tmp_path / rel, observations=obs, actions=acts, ticks=ticks, seats=seats)
+        shards.append({"path": rel, "replay_offset": idx})
+        replays.append({"canonical_game_signature": f"sig_{idx}", "cohort": cohort})
+
+    (tmp_path / "meta.json").write_text(
+        json.dumps({"decision_ticks": 8, "schema": {"header": header}, "vocabulary": {"names": vocab}, "replays": replays}),
+        encoding="utf-8",
+    )
+    (tmp_path / "dataset.manifest.json").write_text(
+        json.dumps({"snapshot_id": "unit", "metadata": "meta.json", "shards": shards}),
+        encoding="utf-8",
+    )
+
+    pool = ReplayStartPool(tmp_path, live_prob=0.0, train_only=False)
+    assert pool.size == 2
+    assert pool.episodes[0].hand_order0 == (3, 1, 0, 2, 7, 5, 4, 6)
+    assert pool.episodes[0].hand_order1 == (7, 6, 5, 4, 3, 2, 1, 0)
+
+    # Even without a `general` cohort, `live_prob=0.0` must NEVER sample `live_loss` via fallback!
+    rng = np.random.default_rng(123)
+    sampled_cohorts = {pool.sample(rng).cohort for _ in range(200)}
+    assert sampled_cohorts == {"sparky"}
+
+    # Corrupt manifest on disk -> maybe_reload must return False AND preserve the existing 2-episode pool!
+    (tmp_path / "dataset.manifest.json").write_text("{corrupt json", encoding="utf-8")
+    assert pool.maybe_reload(check_interval_sec=0.0) is False
+    assert pool.size == 2
+    assert pool.sample(rng).cohort == "sparky"

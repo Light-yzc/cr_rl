@@ -200,16 +200,18 @@ class ReplayStartPool:
     def _load_all_roots(self) -> None:
         schema = self._schema_ref
         train_only = self._train_only
-        self.snapshot_ids: list[str] = []
-        self.episodes: list[ReplayEpisode] = []
-        self.by_cohort: dict[str, list[ReplayEpisode]] = {}
-        self.late_episodes: list[ReplayEpisode] = []
-        self.late_by_cohort: dict[str, list[ReplayEpisode]] = {}
-        self.live_episodes: list[ReplayEpisode] = []
-        self.late_live_episodes: list[ReplayEpisode] = []
+        new_snapshot_ids: list[str] = []
+        new_episodes: list[ReplayEpisode] = []
+        new_by_cohort: dict[str, list[ReplayEpisode]] = {}
+        new_late_episodes: list[ReplayEpisode] = []
+        new_late_by_cohort: dict[str, list[ReplayEpisode]] = {}
+        new_live_episodes: list[ReplayEpisode] = []
+        new_late_live_episodes: list[ReplayEpisode] = []
+        new_non_live_episodes: list[ReplayEpisode] = []
+        new_late_non_live_episodes: list[ReplayEpisode] = []
         skipped = 0
         global_shard_idx = 0
-        self._manifest_mtimes = self._current_manifest_mtimes()
+        candidate_mtimes = self._current_manifest_mtimes()
 
         for root_dir in self.roots:
             manifest = json.loads((root_dir / "dataset.manifest.json").read_text(encoding="utf-8"))
@@ -230,7 +232,7 @@ class ReplayStartPool:
                 raise ValueError("ReplayStartPool requires schema.header field mapping (pass schema=env.schema)")
             vocab_raw = metadata["vocabulary"]
             vocab = vocab_raw["names"] if isinstance(vocab_raw, dict) else vocab_raw
-            self.snapshot_ids.append(str(manifest.get("snapshot_id", root_dir.name)))
+            new_snapshot_ids.append(str(manifest.get("snapshot_id", root_dir.name)))
 
             for shard in manifest["shards"]:
                 shard_idx = global_shard_idx
@@ -326,7 +328,7 @@ class ReplayStartPool:
                     slots0=open0[1],
                     slots1=open1[1],
                     hand_order0=open0[2],
-                    hand_order1=open0[2],
+                    hand_order1=open1[2],
                     towers=(PRINCESS_TOWER_GROUP, PRINCESS_TOWER_GROUP),
                     actions0=acts0[: max_cut + 4],
                     actions1=acts1[: max_cut + 4],
@@ -336,21 +338,35 @@ class ReplayStartPool:
                     max_cut_step=int(max_cut),
                     seed=ep_seed,
                 )
-                self.episodes.append(ep)
-                self.by_cohort.setdefault(cohort, []).append(ep)
+                new_episodes.append(ep)
+                new_by_cohort.setdefault(cohort, []).append(ep)
                 is_live = cohort.startswith("live")
                 if is_live:
-                    self.live_episodes.append(ep)
+                    new_live_episodes.append(ep)
+                else:
+                    new_non_live_episodes.append(ep)
                 if max_cut >= self.late_min_steps:
-                    self.late_episodes.append(ep)
-                    self.late_by_cohort.setdefault(cohort, []).append(ep)
+                    new_late_episodes.append(ep)
+                    new_late_by_cohort.setdefault(cohort, []).append(ep)
                     if is_live:
-                        self.late_live_episodes.append(ep)
+                        new_late_live_episodes.append(ep)
+                    else:
+                        new_late_non_live_episodes.append(ep)
 
+        if not new_episodes:
+            raise ValueError(f"ReplayStartPool found no usable dual-seat replays in {self.roots}")
+        self.snapshot_ids = new_snapshot_ids
+        self.episodes = new_episodes
+        self.by_cohort = new_by_cohort
+        self.late_episodes = new_late_episodes
+        self.late_by_cohort = new_late_by_cohort
+        self.live_episodes = new_live_episodes
+        self.late_live_episodes = new_late_live_episodes
+        self.non_live_episodes = new_non_live_episodes
+        self.late_non_live_episodes = new_late_non_live_episodes
         self.snapshot_id = "+".join(self.snapshot_ids)
         self.skipped_shards = skipped
-        if not self.episodes:
-            raise ValueError(f"ReplayStartPool found no usable dual-seat replays in {self.roots}")
+        self._manifest_mtimes = candidate_mtimes
 
     @property
     def size(self) -> int:
@@ -377,9 +393,10 @@ class ReplayStartPool:
         """Sample a human/live replay episode, seat, and mid/late-game takeover cutpoint."""
         self.maybe_reload()
         want_late = bool(self.late_episodes and float(rng.random()) < self.late_game_prob)
-        want_live = bool(self.live_episodes and float(rng.random()) < self.live_prob)
+        has_live = bool(self.live_episodes)
+        has_non_live = bool(getattr(self, "non_live_episodes", None))
+        want_live = bool(has_live and (not has_non_live or float(rng.random()) < self.live_prob))
         cohort_map = self.late_by_cohort if want_late else self.by_cohort
-        fallback_pool = self.late_episodes if want_late else self.episodes
 
         if want_live:
             loss_pool = cohort_map.get("live_loss")
@@ -396,10 +413,17 @@ class ReplayStartPool:
         else:
             sparky_pool = cohort_map.get("sparky")
             general_pool = cohort_map.get("general")
+            non_live_all = getattr(self, "non_live_episodes", None) or self.episodes
+            late_non_live = getattr(self, "late_non_live_episodes", None)
+            non_live_fb = late_non_live if (want_late and late_non_live) else non_live_all
             if sparky_pool and general_pool:
                 pool = sparky_pool if float(rng.random()) < self.sparky_prob else general_pool
+            elif sparky_pool:
+                pool = sparky_pool
+            elif general_pool:
+                pool = general_pool
             else:
-                pool = fallback_pool
+                pool = non_live_fb
         ep = pool[int(rng.integers(len(pool)))]
 
         # On live_loss ("真机错题本"), put learner on our losing seat 90% of the time;
