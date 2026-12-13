@@ -305,3 +305,44 @@ def test_replay_starts_seat1_hand_order_atomic_reload_and_live_separation(tmp_pa
     assert pool.maybe_reload(check_interval_sec=0.0) is False
     assert pool.size == 2
     assert pool.sample(rng).cohort == "sparky"
+
+
+def test_pre_surrender_salvage_and_tactical_standoff_preservation():
+    """Verify early surrenders (>=18s, >=3 plays) are truncated right after last active opponent play and salvaged,
+    while mid-game 8s tactical 10-elixir standoffs followed by continued combat are NOT falsely truncated."""
+    import sys
+    from pathlib import Path
+    scripts_dir = str(Path(__file__).resolve().parents[1] / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    from build_live_replay_starts import truncate_crforge_afk_steps
+
+    # Case 1: Early surrender at step 85 (34s) after 5 opponent plays, followed by 75 steps of 10-elixir AFK leak
+    T = 160
+    obs0 = np.zeros((T, 8), dtype=np.int32)
+    obs1 = np.zeros((T, 8), dtype=np.int32)
+    acts0 = np.zeros(T, dtype=np.int32)
+    acts1 = np.zeros(T, dtype=np.int32)
+    for st in (12, 30, 48, 66, 85, 110, 135):
+        acts0[st] = 10
+    for st in (15, 33, 52, 70, 85):
+        acts1[st] = 12
+    obs1[92:, 0] = 99000  # opponent surrenders after step 85 and leaks >=9.5 elixir
+    t_clean, trunc, err = truncate_crforge_afk_steps(obs0, obs1, acts0, acts1, own_seat=0, elix_idx=0)
+    assert err is None
+    assert trunc is True
+    assert t_clean == 89  # exact `last_opp (85) + 4` salvage, zero post-surrender tail!
+
+    # Case 2: Mid-game 8s (20-step) 9.8-elixir tactical standoff at steps 55..75, then opponent plays 6 more cards!
+    obs1_b = np.zeros((220, 8), dtype=np.int32)
+    obs0_b = np.zeros((220, 8), dtype=np.int32)
+    a0_b = np.zeros(220, dtype=np.int32)
+    a1_b = np.zeros(220, dtype=np.int32)
+    for st in (14, 32, 80, 105, 130, 155, 180, 205):
+        a0_b[st] = 10
+        a1_b[st] = 12
+    obs1_b[55:75, 0] = 98000  # 20 steps (8.0s) waiting at full elixir before dropping heavy tank at step 80
+    t_clean_b, trunc_b, err_b = truncate_crforge_afk_steps(obs0_b, obs1_b, a0_b, a1_b, own_seat=0, elix_idx=0)
+    assert err_b is None
+    assert trunc_b is False
+    assert t_clean_b == 220

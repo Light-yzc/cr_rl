@@ -359,21 +359,22 @@ def detect_active_cutoff_ticks(
     end_tick: int,
     own_seat: int,
 ) -> tuple[int | None, bool, str | None]:
-    """Detect opponent AFK or mid/second-half give-ups and return `(cutoff_tick, truncated, err)`.
+    """Detect opponent AFK or early/mid/late give-ups and return `(cutoff_tick, truncated, err)`.
 
-    - Full AFK (`<4` opponent plays or `<4` own plays): rejected (`None`).
-    - Mid-game disconnect (`>=36s` idle in 1x elixir or `>=22s` idle in 2x+ elixir after combat starts):
-      truncates right after the last play preceding the disconnect (`+48` ticks = `2.4s`).
-    - Second-half give-up (`>=15s` tail idle, or `>=11s` tail idle while own seat played `>=2` more cards):
-      truncates right after the opponent's last real play (`+48` ticks = `2.4s`).
-    - If remaining active contested prefix is `<48s` (`<960` ticks) or `<4` plays per seat: rejected.
+    - Full AFK (`<3` opponent plays or `<3` own plays): rejected (`None`).
+    - Mid-game disconnect (`>=50s` gap in 1x elixir or `>=32s` gap in 2x+ elixir before subsequent plays):
+      truncates right after the last play preceding the disconnect (`+32` ticks = `1.6s`).
+    - Early/second-half give-up (`>=14s` tail idle, or `>=10s` tail idle while own seat played `>=2` more cards):
+      truncates right after the opponent's last real play (`+32` ticks = `1.6s`) so the clean pre-surrender
+      opening/mid-game prefix is salvaged!
+    - If remaining active contested prefix is `<18s` (`<360` ticks) or `<3` plays per seat: rejected.
     """
     opp_seat = 1 - int(own_seat)
     own_p = sorted(plays.get(own_seat, []), key=lambda x: int(x["submit_tick"]))
     opp_p = sorted(plays.get(opp_seat, []), key=lambda x: int(x["submit_tick"]))
-    if len(opp_p) < 4:
+    if len(opp_p) < 3:
         return None, False, "opponent_afk"
-    if len(own_p) < 4:
+    if len(own_p) < 3:
         return None, False, "too_few_own_plays"
 
     first_any = min(int(own_p[0]["submit_tick"]), int(opp_p[0]["submit_tick"]))
@@ -382,34 +383,32 @@ def detect_active_cutoff_ticks(
     cutoff = int(end_tick)
     truncated = False
 
-    # 1) Mid-game disconnect check on opponent (and own seat)
+    # 1) Mid-game disconnect check (only when plays resume after a massive >=22s/18s capped leak)
     for seq in (opp_p, own_p):
         tks = [int(x["submit_tick"]) for x in seq if int(x["submit_tick"]) >= combat_start]
         for a, b in zip(tks, tks[1:]):
-            # 1x elixir fills 0->10 in 28s (560 ticks); >=36s (720 ticks) guarantees >8s capped leak.
-            # 2x elixir (tick>=2400) fills 0->10 in 14s (280 ticks); >=22s (440 ticks) guarantees >8s capped leak.
-            gap_limit = 440 if a >= 2400 else 720
-            if (b - a) >= gap_limit and (a + 48) < cutoff:
-                cutoff = a + 48
+            gap_limit = 640 if a >= 2400 else 1000
+            if (b - a) >= gap_limit and (a + 32) < cutoff:
+                cutoff = a + 32
                 truncated = True
                 break
 
-    # 2) Second-half opponent give-up check within [0, cutoff]
+    # 2) Tail / early opponent give-up check within [0, cutoff]: salvage pre-surrender contested prefix!
     opp_before = [int(x["submit_tick"]) for x in opp_p if int(x["submit_tick"]) <= cutoff]
     own_before = [int(x["submit_tick"]) for x in own_p if int(x["submit_tick"]) <= cutoff]
-    if len(opp_before) < 4 or len(own_before) < 4:
+    if len(opp_before) < 3 or len(own_before) < 3:
         return None, False, "opponent_early_giveup"
 
     last_opp = opp_before[-1]
     tail_idle = cutoff - last_opp
     own_after = sum(1 for t in own_before if t > last_opp + 40)
-    if tail_idle >= 300 or (tail_idle >= 220 and own_after >= 2):
-        cutoff = min(cutoff, last_opp + 48)
+    if tail_idle >= 280 or (tail_idle >= 200 and own_after >= 2):
+        cutoff = min(cutoff, last_opp + 32)
         truncated = True
 
     opp_kept = sum(1 for t in opp_before if t <= cutoff)
     own_kept = sum(1 for t in own_before if t <= cutoff)
-    if cutoff < 960 or opp_kept < 4 or own_kept < 4:
+    if cutoff < 360 or opp_kept < 3 or own_kept < 3:
         return None, False, "opponent_early_giveup"
     return cutoff, truncated, None
 
@@ -423,9 +422,9 @@ def truncate_crforge_afk_steps(
     own_seat: int,
     elix_idx: int,
 ) -> tuple[int | None, bool, str | None]:
-    """Verify simulated CrForge elixir bars and truncate before any post-opening AFK 10-elixir leak."""
+    """Verify simulated CrForge elixir bars, salvage pre-surrender prefixes, and cut off any AFK/surrender tail."""
     T = min(len(obs_s0), len(obs_s1), len(acts_s0), len(acts_s1))
-    if T < 60:
+    if T < 40:
         return None, False, "too_short_in_crforge"
 
     opp_seat = 1 - int(own_seat)
@@ -435,48 +434,52 @@ def truncate_crforge_afk_steps(
 
     opp_steps = np.flatnonzero(acts_opp > 0)
     own_steps = np.flatnonzero(acts_own > 0)
-    if len(opp_steps) < 4 or len(own_steps) < 4:
+    if len(opp_steps) < 3 or len(own_steps) < 3:
         return None, False, "opponent_afk"
 
     first_any = min(int(opp_steps[0]), int(own_steps[0]))
     combat_step = max(first_any + 8, 45)
     leaking = obs_opp[:, elix_idx] >= 95000  # >=9.5 elixir bars
+    last_opp_all = int(opp_steps[-1])
 
     t_clean = T
     truncated = False
 
-    # 1) Continuous >=15 steps (6.0s) sitting at >=9.5 elixir without playing after combat started
+    # 1) Mid-game true disconnect BEFORE `last_opp_all` (where opponent later came back):
+    #    require >=45 steps (18.0s) continuous >=9.5e leak so normal 6-10s tactical 10-elixir standoffs are NEVER false-positived!
     cur_leak = 0
-    for t in range(combat_step, T):
+    for t in range(combat_step, last_opp_all):
         if acts_opp[t] > 0:
             cur_leak = 0
         elif leaking[t]:
             cur_leak += 1
-            if cur_leak >= 15:
+            if cur_leak >= 45:
                 leak_start = t - cur_leak + 1
-                t_clean = max(combat_step, leak_start + 2)
+                prev_opp = opp_steps[opp_steps < leak_start]
+                cut_pt = (int(prev_opp[-1]) + 4) if len(prev_opp) > 0 else leak_start
+                t_clean = max(40, cut_pt)
                 truncated = True
                 break
         else:
             cur_leak = 0
 
-    # 2) Tail give-up check within [0, t_clean)
+    # 2) Strict tail / early surrender cutoff right after the opponent's last real play within `[0, t_clean)`
     opp_valid = opp_steps[opp_steps < t_clean]
     own_valid = own_steps[own_steps < t_clean]
-    if len(opp_valid) < 4 or len(own_valid) < 4:
+    if len(opp_valid) < 3 or len(own_valid) < 3:
         return None, False, "opponent_early_giveup"
 
     last_opp = int(opp_valid[-1])
     tail_idle = (t_clean - 1) - last_opp
     tail_leak = int(leaking[last_opp + 1 : t_clean].sum()) if (last_opp + 1) < t_clean else 0
     own_after = int((own_valid > last_opp + 3).sum())
-    if tail_leak >= 6 or tail_idle >= 22 or (tail_idle >= 16 and own_after >= 2):
-        t_clean = min(t_clean, last_opp + 3)
+    if tail_leak >= 6 or tail_idle >= 20 or (tail_idle >= 14 and own_after >= 2):
+        t_clean = min(t_clean, last_opp + 4)
         truncated = True
 
     opp_final = int((acts_opp[:t_clean] > 0).sum())
     own_final = int((acts_own[:t_clean] > 0).sum())
-    if t_clean < 75 or opp_final < 4 or own_final < 4:
+    if t_clean < 38 or opp_final < 3 or own_final < 3:
         return None, False, "opponent_early_giveup"
     return int(t_clean), truncated, None
 
@@ -561,7 +564,7 @@ def _replay_in_crforge(vector, spec: dict, *, max_delay_ticks: int = 120):
 
     hand_idx = list(schema.header["hand_card"])
     pend_idx = list(schema.header["hand_pending"])
-    max_steps = min(750, max(60, spec["end_tick"] // 8 + 4))
+    max_steps = min(750, max(42, spec["end_tick"] // 8 + 4))
 
     obs_s0: list[np.ndarray] = []
     obs_s1: list[np.ndarray] = []
@@ -625,7 +628,7 @@ def _replay_in_crforge(vector, spec: dict, *, max_delay_ticks: int = 120):
     if vector.fault(0):
         return None, "crforge_fault"
     T = len(ticks_list)
-    if T < 60:
+    if T < 40:
         return None, "too_short_in_crforge"
 
     obs0_np = np.stack(obs_s0)
@@ -652,7 +655,7 @@ def _replay_in_crforge(vector, spec: dict, *, max_delay_ticks: int = 120):
     opp_plays = int(((acts1_np if own_s == 0 else acts0_np)[:t_clean] > 0).sum())
     if own_plays < 3:
         return None, "own_afk"
-    if opp_plays < 5:
+    if opp_plays < 3:
         return None, "opponent_afk"
 
     last_tk = ticks_list[t_clean - 1]
@@ -661,7 +664,7 @@ def _replay_in_crforge(vector, spec: dict, *, max_delay_ticks: int = 120):
         1 for seat in (0, 1) for ev in spec["plays"][seat] if int(ev["submit_tick"]) <= last_tk - 24
     )
     exec_ratio = exec_in_window / max(1, due_in_window)
-    if exec_in_window < 8 or exec_ratio < 0.80:
+    if exec_in_window < 6 or exec_ratio < 0.80:
         return None, f"low_exec_ratio:{exec_in_window}/{due_in_window}"
 
     obs_arr = np.concatenate([obs0_np[:t_clean], obs1_np[:t_clean]], axis=0).astype(np.int32)
@@ -795,9 +798,11 @@ def build_live_dataset(
                 "seed": sim_seed,
             }
             # Strictly clamp takeover cutpoints BEFORE any opponent/own surrender tail!
-            last_opp_st = int(replayed.get("last_opp_play_step", int(replayed["steps"]) - 15))
-            last_own_st = int(replayed.get("last_own_play_step", int(replayed["steps"]) - 15))
-            safe_active_cut = min(int(replayed["steps"]) - 12, last_opp_st + 2)
+            # Note: ReplayStartPool only replays prefix `0 .. cut_step-1` and hands BOTH seats over to live RL at `cut_step`.
+            last_opp_st = int(replayed.get("last_opp_play_step", int(replayed["steps"]) - 4))
+            last_own_st = int(replayed.get("last_own_play_step", int(replayed["steps"]) - 4))
+            tail_margin = 2 if was_trunc else 12
+            safe_active_cut = min(int(replayed["steps"]) - tail_margin, last_opp_st + 2)
             if is_loss:
                 safe_active_cut = min(safe_active_cut, last_own_st + 2)
             if safe_active_cut < 35:
