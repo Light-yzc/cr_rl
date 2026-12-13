@@ -53943,6 +53943,179 @@
         "all_healthy": false
       },
       "guardrail_action": "dampened_actor_lr_to_1.25e-06"
+    },
+    {
+      "cycle_idx": 14,
+      "main_u": 550,
+      "main_throughput_and_health": {
+        "updates": 480,
+        "total_wall_seconds": 57646.44,
+        "total_effective_samples": 147498828,
+        "mean_sec_per_update": 120.1,
+        "effective_samples_per_sec": 2558.68,
+        "gpu_minutes_per_1m_samples": 6.51,
+        "gpu_hours_per_1m_samples": 0.1086,
+        "peak_vram_gib": 82.92,
+        "phase_breakdown_sec": {
+          "rollout_sec": 67.2498,
+          "critic_eval_sec": 4.032,
+          "actor_update_sec": 20.6316,
+          "critic_update_sec": 23.8069,
+          "rnd_sec": null,
+          "checkpoint_sec": null
+        },
+        "critic_health": {
+          "mean_ev_mc": 0.3629,
+          "mean_slope": 0.9429,
+          "last_card_entropy": 0.19921353634618183,
+          "last_play_frac": 0.09056377547259746,
+          "max_initial_logp_error": 0.098127,
+          "mean_clip_fraction": 0.0001,
+          "last_anchor_kl": 0.07920472065289942,
+          "mean_approx_kl": 0.0
+        },
+        "tactical_coverage": {}
+      },
+      "sampling_audit": {
+        "total_episodes": 252922,
+        "total_exploiter_episodes": 50401,
+        "overall_exploiter_share": 0.1993,
+        "exploiter_role_shares": {
+          "main_exploiter": 0.6704,
+          "league_exploiter": 0.3296
+        },
+        "archetype_subpool_shares": {
+          "all_meta": 0.3296,
+          "macro_collector": 0.2159,
+          "heavy_beatdown": 0.1814,
+          "air_assault": 0.1561,
+          "control_siege": 0.1169
+        },
+        "max_single_exploiter_subpool_share": 0.3296,
+        "max_archetype_subpool_share": 0.3296,
+        "overall_specialist_compliance_rate": 0.988631,
+        "monopoly_free": true,
+        "per_exploiter": {
+          "opponent_main_exploiter_DYN_LEAGUE_Sat44M_64u_AsyncMainExp_r02_u000006_heavy_beatdown_u000006.safetensors": {
+            "policy_id": 1950000004,
+            "league_role": "main_exploiter",
+            "archetype": "heavy_beatdown",
+            "admitted_update": 6,
+            "ema_score_learner_persp": 0.8605797431997381,
+            "episodes_sampled": 6790,
+            "share_of_all_episodes": 0.0268,
+            "share_of_exploiter_subpool": 0.1347,
+            "specialist_compliance_rate": 0.987629
+          },
+          "opponent_main_exploiter_DYN_LEAGUE_Sat44M_64u_AsyncMainExp_r03_u000022_air_assault_u000022.safetensors": {
+            "policy_id": 1950000005,
+            "league_role": "main_exploiter",
+            "archetype": "air_assault",
+            "admitted_update": 22,
+            "ema_score_learner_persp": 0.9490494165474411,
+            "episodes_sampled": 6491,
+            "share_of_all_episodes": 0.0257,
+            "share_of_exploiter_subpool": 0.1288,
+            "specialist_compliance_rate": 0.99353
+          },
+          "opponent_league_exploiter_DYN_LEAGUE_Sat44M_64u_LeagueExp_c02_reset_u000038.safetensors": {
+            "policy_id": 1950000006,
+            "league_role": "league_exploiter",
+            "archetype": "all_meta",
+            "admitted_update": 38,
+            "ema_score_learner_persp": 0.8158663483546839,
+            "episodes_sampled": 16613,
+            "share_of_all_episodes": 0.0657,
+            "share_of_exploiter_subpool": 0.3296,
+            "specialist_compliance_rate": 1.0
+          },
+          "opponent_main_exploiter_DYN_LEAGUE_Sat44M_64u_MainExp_c03_macro_collector_u000054.safetensors": {
+            "policy_id": 1950000007,
+            "league_role": "main_exploiter",
+            "archetype": "macro_collector",
+            "admitted_update": 54,
+            "ema_score_learner_persp": 0.8261453556386578,
+            "episodes_sampled": 6803,
+            "share_of_all_episodes": 0.0269,
+            "share_of_exploiter_subpool": 0.135,
+            "specialist_compliance_rate": 0.989857
+          },
+          "opponent_main_exploiter_LONGRUN_LEAGUE_Sat44M_MainExp_c03_control_siege_u000166.safetensors": {
+            "policy_id": 1950000008,
+            "league_role": "main_exploiter",
+            "archetype": "control_siege",
+            "admitted_update": 166,
+            "ema_score_learner_persp": 0.8394527273816577,
+            "episodes_sampled": 4986,
+            "share_of_all_episodes": 0.0197,
+            "share_of_exploiter_subpool": 0.0989,
+            "specialist_compliance_rate": 0.954071
+          },
+          "opponent_main_exploiter_LONGRUN_LEAGUE_Sat44M_MainExp_c07_macro_collector_u000294.safetensors": {
+            "policy_id": 1950000010,
+            "league_role": "main_exploiter",
+            "archetype": "macro_collector",
+            "admitted_update": 294,
+            "ema_score_learner_persp": 0.730654713202757,
+            "episodes_sampled": 4081,
+            "share_of_all_episodes": 0.0161,
+            "share_of_exploiter_subpool": 0.081,
+            "specialist_compliance_rate": 0.985543
+          },
+          "opponent_main_exploiter_LONGRUN_LEAGUE_Sat44M_MainExp_c11_heavy_beatdown_u000422.safetensors": {
+            "policy_id": 1950000011,
+            "league_role": "main_exploiter",
+            "archetype": "heavy_beatdown",
+            "admitted_update": 422,
+            "ema_score_learner_persp": 0.6089328818498129,
+            "episodes_sampled": 2355,
+            "share_of_all_episodes": 0.0093,
+            "share_of_exploiter_subpool": 0.0467,
+            "specialist_compliance_rate": 0.974947
+          },
+          "opponent_main_exploiter_LONGRUN_LEAGUE_Sat44M_MainExp_c12_air_assault_u000454.safetensors": {
+            "policy_id": 1950000012,
+            "league_role": "main_exploiter",
+            "archetype": "air_assault",
+            "admitted_update": 454,
+            "ema_score_learner_persp": 0.6189177097236574,
+            "episodes_sampled": 1376,
+            "share_of_all_episodes": 0.0054,
+            "share_of_exploiter_subpool": 0.0273,
+            "specialist_compliance_rate": 0.994913
+          },
+          "opponent_main_exploiter_LONGRUN_LEAGUE_Sat44M_MainExp_c13_control_siege_u000486.safetensors": {
+            "policy_id": 1950000013,
+            "league_role": "main_exploiter",
+            "archetype": "control_siege",
+            "admitted_update": 486,
+            "ema_score_learner_persp": 0.6185923739588302,
+            "episodes_sampled": 906,
+            "share_of_all_episodes": 0.0036,
+            "share_of_exploiter_subpool": 0.018,
+            "specialist_compliance_rate": 0.97351
+          }
+        }
+      },
+      "exploiters_trained": [],
+      "dynamic_pressure_trigger": {
+        "train_main_exploiter": false,
+        "train_league_exploiter": false,
+        "reason": "existing_exploiters_still_near_50_50_pressure",
+        "selected_archetype": "fast_cycle",
+        "total_exploiters_in_pool": 9,
+        "competitive_exploiter_count": 3,
+        "near_5050_exploiter_count": 3,
+        "competitive_league_exploiter_count": 0,
+        "min_exploiter_learner_ema": 0.6089,
+        "mean_exploiter_learner_ema": 0.7631,
+        "best_learner_ema_by_archetype": {
+          "heavy_beatdown": 0.6089,
+          "air_assault": 0.6189,
+          "macro_collector": 0.7307,
+          "control_siege": 0.6186
+        }
+      }
     }
   ],
   "origin_dev_scores": {
@@ -53952,20 +54125,20 @@
     "blind_v3_hist_ref_128g": 0.8604
   },
   "six_longrun_entry_gates": {
-    "cycles_completed": 14,
+    "cycles_completed": 15,
     "total_exploiters_trained": 12,
     "total_exploiters_admitted": 5,
-    "throughput_cv": 0.0339,
-    "main_gpu_hours": 103.7556,
+    "throughput_cv": 0.0406,
+    "main_gpu_hours": 119.7685,
     "exploiter_gpu_hours": 0.0,
-    "total_ppo_gpu_hours": 103.7556,
+    "total_ppo_gpu_hours": 119.7685,
     "exploiter_to_main_gpu_ratio": 0.0,
-    "mean_league_dev_score": 0.9478,
+    "mean_league_dev_score": 0.0,
     "plain_ppo_dev_score": null,
     "gate_1_no_monopoly": true,
     "gate_2_repeated_exploiter_pressure": false,
     "gate_3_no_dev_degradation": true,
-    "gate_4_policy_and_critic_healthy": false,
+    "gate_4_policy_and_critic_healthy": true,
     "gate_5_throughput_and_resume_stable": true,
     "gate_6_dev_non_inferior": true,
     "gate_6_compute_roi_justified": true,
